@@ -124,7 +124,7 @@ def ensure_os2(font: TTFont) -> bool:
     return True
 
 
-def refuse_lost_mark_positioning(face: FontFace, codepoints) -> None:
+def refuse_lost_mark_positioning(face: FontFace, codepoints, material_index: int | None = None) -> None:
     """Assigned marks that were planned on this face only because of its GPOS can't survive dropping it."""
     assigned = set(codepoints)
     needed = explain_unshaped(face.codepoints, face.ot_gsub, ())
@@ -136,6 +136,7 @@ def refuse_lost_mark_positioning(face: FontFace, codepoints) -> None:
             face.display_name,
             f"{names} marks need this font's positioning rules, but its variable positioning data (GPOS) is "
             f"broken and has to be dropped. Let another font draw {names}.",
+            material_index=material_index,
         )
 
 
@@ -463,7 +464,7 @@ def prepare(
             # Some system fonts (e.g. Segoe UI Variable) carry GPOS variation indices that point
             # outside their VarStore; fontTools cannot instance those. Retry without GPOS.
             font.close()
-            refuse_lost_mark_positioning(face, codepoints)
+            refuse_lost_mark_positioning(face, codepoints, material_index=index)
             font = load_face(material)
             synthesized = ensure_os2(font) or synthesized
             if "GPOS" in font:
@@ -472,7 +473,10 @@ def prepare(
                 font = instance_variable(font, weight)
             except Exception as e:
                 raise ForgeError(
-                    "prepare", face.display_name, f"cannot instance this variable font: {type(e).__name__}: {e}"
+                    "prepare",
+                    face.display_name,
+                    f"cannot instance this variable font: {type(e).__name__}: {e}",
+                    material_index=index,
                 ) from e
             warnings.append(
                 "GPOS dropped: the font's variable positioning data is broken, so kerning and mark positioning are lost"
@@ -535,6 +539,7 @@ def prepare(
             face.display_name,
             f"scale {scale * 100:g}% pushes this font's coordinates past the TrueType limit; "
             f"use a smaller scale ({type(e).__name__}: {e})",
+            material_index=index,
         ) from e
     finally:
         font.close()
