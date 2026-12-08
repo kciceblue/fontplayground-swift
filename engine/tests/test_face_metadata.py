@@ -1,9 +1,10 @@
+import struct
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fontTools.ttLib import TTFont, newTable
+from fontTools.ttLib import TTFont, TTLibError, newTable
 from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
 
 from fpengine.face import (
@@ -14,6 +15,7 @@ from fpengine.face import (
     is_suspicious_coverage,
     read_faces,
     script_tags,
+    unicode_codepoints,
 )
 from fpengine.licence import normalise_notice, vendor_id_of
 from tests.fixtures import build_font, cps, fake_face
@@ -242,3 +244,182 @@ def test_header_and_fixture_metadata_overrides(font_dir: Path, tmp_path: Path) -
     face = read_faces(path)[0]
     assert face.font_revision == "2.125" and face.fs_type == 8 and face.embedding == "editable"
     assert read_faces(font_dir / "A.ttf")[0].font_revision == "1.000"
+
+
+def _pack_cmap(subtables: list[tuple[int, int, bytes]]) -> bytes:
+    header = struct.pack(">HH", 0, len(subtables))
+    offset = 4 + 8 * len(subtables)
+    directory = bytearray()
+    bodies = bytearray()
+    for platform_id, plat_enc_id, body in subtables:
+        directory += struct.pack(">HHL", platform_id, plat_enc_id, offset)
+        bodies += body
+        offset += len(body)
+    return bytes(header + directory + bodies)
+
+
+def _pack_format_4(
+    segments: list[tuple[int, int, int, int]],
+    glyph_index_array: list[int] = (),
+) -> bytes:
+    # segments: (start_code, end_code, id_delta, id_range_offset) including the 0xFFFF sentinel.
+    seg_count = len(segments)
+    seg_count_x2 = seg_count * 2
+    end_codes = [s[1] for s in segments]
+    start_codes = [s[0] for s in segments]
+    id_deltas = [s[2] & 0xFFFF for s in segments]
+    id_range_offsets = [s[3] for s in segments]
+    body = struct.pack(
+        f">{seg_count}HH{seg_count}H{seg_count}H{seg_count}H{len(glyph_index_array)}H",
+        *end_codes,
+        0,  # reservedPad
+        *start_codes,
+        *id_deltas,
+        *id_range_offsets,
+        *glyph_index_array,
+    )
+    length = 14 + len(body)
+    header = struct.pack(">7H", 4, length, 0, seg_count_x2, 0, 0, 0)
+    return header + body
+
+
+def _pack_format_12(groups: list[tuple[int, int, int]]) -> bytes:
+    body = b"".join(struct.pack(">3L", start, end, gid) for start, end, gid in groups)
+    length = 16 + len(body)
+    return struct.pack(">HHLLL", 12, 0, length, 0, len(groups)) + body
+
+
+def _assert_matches_best_cmap(path: Path, *, expect_unloaded: bool = True) -> frozenset[int]:
+    with TTFont(path, lazy=True) as raw_font, TTFont(path, lazy=True) as best_font:
+        got = unicode_codepoints(raw_font)
+        if expect_unloaded:
+            assert not raw_font.isLoaded("cmap")
+            assert not raw_font.isLoaded("post")
+            assert not raw_font.isLoaded("CFF ")
+        expected = frozenset(best_font.getBestCmap() or {})
+        assert got == expected
+        return got
+
+
+def test_unicode_codepoints_lazy_does_not_decompile_cff_post_or_cmap(tmp_path: Path) -> None:
+    otf_path = build_font(tmp_path / "lazy.otf", "Lazy OTF", "Regular", cps("abc一二"), cff=True)
+    ttf_path = build_font(tmp_path / "lazy.ttf", "Lazy TTF", "Regular", cps("abc一二"), cff=False)
+    for path in (otf_path, ttf_path):
+        got = _assert_matches_best_cmap(path, expect_unloaded=True)
+        assert got == cps("abc一二")
+
+
+def test_unicode_codepoints_format_4_delta_and_range_offset(tmp_path: Path) -> None:
+    base = build_font(tmp_path / "base.ttf", "Fmt4", "Regular", [0x41, 0x42, 0x43, 0x44, 0x45])
+    # Segment 0 (rangeOffset=0): 0x41..0x43 with delta=(-0x42)&0xFFFF -> 0x41->0xFFFF, 0x42->0 (skipped), 0x43->1.
+    # Segment 1 (rangeOffset!=0): 0x44..0x46 -> glyphIndexArray[0..2] = [2, 0, 3] with delta=0 -> 0x44, 0x46.
+    # Segment 2 (rangeOffset!=0): 0x47..0x48 -> glyphIndexArray[3..4] = [4, 2] with delta=(-2)&0xFFFF -> 0x47 only.
+    # Segment 3: 0xFFFF sentinel.
+    # For segment i starting at glyphIndexArray[start_idx], idRangeOffset = 2 * (start_idx + seg_count - i).
+    seg_count = 4
+    subtable = _pack_format_4(
+        [
+            (0x41, 0x43, (-0x42) & 0xFFFF, 0),
+            (0x44, 0x46, 0, 2 * (0 + seg_count - 1)),
+            (0x47, 0x48, (-2) & 0xFFFF, 2 * (3 + seg_count - 2)),
+            (0xFFFF, 0xFFFF, 1, 0),
+        ],
+        glyph_index_array=[2, 0, 3, 4, 2],
+    )
+    path = decorate(base, out=tmp_path / "fmt4.ttf", tables={"cmap": _pack_cmap([(3, 1, subtable)])})
+    got = _assert_matches_best_cmap(path, expect_unloaded=True)
+    assert got == frozenset({0x41, 0x43, 0x44, 0x46, 0x47})
+
+
+def test_unicode_codepoints_format_12_edge_cases(tmp_path: Path) -> None:
+    base = build_font(tmp_path / "base.ttf", "Fmt12", "Regular", [0x41, 0x42, 0x43, 0x44])
+    subtable = _pack_format_12(
+        [
+            (0x41, 0x43, 0),  # startGlyphID == 0 skips 0x41, keeps 0x42 and 0x43
+            (0x42, 0x44, 1),  # unsorted (start < lastEnd=0x43): skipped
+            (0x50, 0x4F, 1),  # inverted (start > end): skipped
+            (0x1F600, 0x1F602, 1),  # supplementary plane
+            (0x10FFFE, 0x110005, 1),  # clamped to 0x10FFFF
+        ]
+    )
+    path = decorate(base, out=tmp_path / "fmt12.ttf", tables={"cmap": _pack_cmap([(3, 10, subtable)])})
+    got = _assert_matches_best_cmap(path, expect_unloaded=True)
+    assert got == frozenset({0x42, 0x43, 0x1F600, 0x1F601, 0x1F602, 0x10FFFE, 0x10FFFF})
+
+
+def test_unicode_codepoints_preference_order_and_symbol_only(tmp_path: Path) -> None:
+    base = build_font(tmp_path / "base.ttf", "Pref", "Regular", [0x41, 0x42, 0x43])
+    sub_a = _pack_format_4([(0x41, 0x41, (1 - 0x41) & 0xFFFF, 0), (0xFFFF, 0xFFFF, 1, 0)])
+    sub_b = _pack_format_4([(0x42, 0x42, (2 - 0x42) & 0xFFFF, 0), (0xFFFF, 0xFFFF, 1, 0)])
+    sub_c = _pack_format_12([(0x1F600, 0x1F600, 1)])
+
+    # (3, 10) beats (0, 4) beats (3, 1) beats (0, 3); first duplicate (3, 1) wins.
+    path_pref = decorate(
+        base,
+        out=tmp_path / "pref.ttf",
+        tables={"cmap": _pack_cmap([(0, 3, sub_a), (3, 1, sub_b), (3, 10, sub_c)])},
+    )
+    assert _assert_matches_best_cmap(path_pref, expect_unloaded=True) == frozenset({0x1F600})
+
+    path_dup = decorate(
+        base,
+        out=tmp_path / "dup.ttf",
+        tables={"cmap": _pack_cmap([(3, 1, sub_a), (3, 1, sub_b)])},
+    )
+    assert _assert_matches_best_cmap(path_dup, expect_unloaded=True) == frozenset({0x41})
+
+    # Symbol-only (3, 0) returns empty frozenset without loading cmap.
+    path_sym = decorate(
+        base,
+        out=tmp_path / "sym.ttf",
+        tables={"cmap": _pack_cmap([(3, 0, sub_a)])},
+    )
+    assert _assert_matches_best_cmap(path_sym, expect_unloaded=True) == frozenset()
+
+
+@pytest.mark.parametrize("fmt", [0, 6, 13])
+def test_unicode_codepoints_falls_back_for_non_4_12_formats(tmp_path: Path, fmt: int) -> None:
+    path = tmp_path / f"fmt{fmt}.ttf"
+    base = build_font(tmp_path / f"base{fmt}.ttf", "Fallback", "Regular", [0x41, 0x42])
+    with TTFont(base) as font:
+        subtable = CmapSubtable.newSubtable(fmt)
+        subtable.platformID, subtable.platEncID, subtable.language = (0, 6, 0) if fmt == 13 else (3, 1, 0)
+        subtable.cmap = {0x41: "uni0041", 0x42: "uni0042"}
+        font["cmap"].tables = [subtable]
+        font.save(path)
+    got = _assert_matches_best_cmap(path, expect_unloaded=False)
+    assert got == frozenset({0x41, 0x42})
+
+
+def test_unicode_codepoints_falls_back_for_dmap_in_memory_and_malformed(tmp_path: Path) -> None:
+    # Presence of a DMAP table must bypass the raw cmap fast path and fall back to getBestCmap().
+    base = build_font(tmp_path / "base_dmap.ttf", "Dmap", "Regular", [0x41, 0x42])
+    dmap_path = decorate(base, out=tmp_path / "dmap.ttf", tables={"DMAP": b"\x00\x00\x00\x00"})
+    with TTFont(dmap_path, lazy=True) as dmap_font:
+        assert unicode_codepoints(dmap_font) == frozenset({0x41, 0x42})
+        assert dmap_font.isLoaded("cmap")
+
+    # In-memory TTFont without font.reader falls back to getBestCmap().
+    mem_font = TTFont()
+    assert mem_font.reader is None
+    with pytest.raises(KeyError):
+        unicode_codepoints(mem_font)
+    cmap = newTable("cmap")
+    cmap.tableVersion = 0
+    subtable = CmapSubtable.newSubtable(4)
+    subtable.platformID, subtable.platEncID, subtable.language = 3, 1, 0
+    subtable.cmap = {0x61: "a", 0x62: "b"}
+    cmap.tables = [subtable]
+    mem_font["cmap"] = cmap
+    assert unicode_codepoints(mem_font) == frozenset({0x61, 0x62})
+
+    # Loaded/mutated cmap on a disk-backed TTFont must use the loaded table, not stale reader bytes.
+    with TTFont(base, lazy=True) as mutated_font:
+        mutated_font["cmap"].getcmap(3, 1).cmap[0x43] = "uni0041"
+        assert mutated_font.isLoaded("cmap")
+        assert unicode_codepoints(mutated_font) == frozenset({0x41, 0x42, 0x43})
+
+    # Malformed raw cmap falls back to getBestCmap() and surfaces TTLibError.
+    bad_path = decorate(base, out=tmp_path / "bad_cmap.ttf", tables={"cmap": b"\x00\x00\x00\x01\x00\x03"})
+    with TTFont(bad_path, lazy=True) as bad_font, pytest.raises(TTLibError):
+        unicode_codepoints(bad_font)
