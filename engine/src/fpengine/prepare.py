@@ -45,6 +45,7 @@ PREPARE_TABLES = frozenset(KEEP_TABLES | {"CFF "})
 BITMAP_TABLES = frozenset({"EBDT", "EBLC", "EBSC", "bdat", "bloc", "bhed"})
 MAX_UPEM = 16384
 FORMAT4_MAX_BYTES = 65535
+_GLYPH_HEADER = struct.Struct(">hhhhh")
 
 
 @dataclass
@@ -233,6 +234,83 @@ def disable_hb_repacker(font: TTFont) -> None:
     font.cfg[USE_HARFBUZZ_REPACKER] = False
 
 
+def sync_bounds_from_headers(font: TTFont) -> None:
+    """Recompute head bounds, head.flags bit 1, and hhea extents from glyf headers without expanding outlines."""
+    if "glyf" not in font or "hmtx" not in font:
+        return
+    glyf = font["glyf"]
+    hmtx = font["hmtx"]
+    head = font["head"]
+    hhea = font["hhea"]
+    hhea.advanceWidthMax = max((adv for adv, _ in hmtx.metrics.values()), default=0)
+
+    has_bounds = False
+    x_min = y_min = x_max = y_max = 0
+    min_lsb = min_rsb = x_max_extent = 0
+    all_xmin_is_lsb = True
+    glyphs = glyf.glyphs
+    metrics = hmtx.metrics
+    unpack_header = _GLYPH_HEADER.unpack_from
+
+    for name in font.getGlyphOrder():
+        g = glyphs[name]
+        data = getattr(g, "data", None)
+        if data is not None:
+            if len(data) < 10:
+                continue
+            n_contours, gx_min, gy_min, gx_max, gy_max = unpack_header(data)
+            if n_contours == 0:
+                continue
+        else:
+            if g.numberOfContours == 0:
+                continue
+            if not hasattr(g, "xMax"):
+                g.recalcBounds(glyf)
+            gx_min, gy_min, gx_max, gy_max = g.xMin, g.yMin, g.xMax, g.yMax
+
+        advance, lsb = metrics[name]
+        if lsb != gx_min:
+            all_xmin_is_lsb = False
+        bounds_width = gx_max - gx_min
+        rsb = advance - lsb - bounds_width
+        extent = lsb + bounds_width
+        if not has_bounds:
+            has_bounds = True
+            x_min, y_min, x_max, y_max = gx_min, gy_min, gx_max, gy_max
+            min_lsb, min_rsb, x_max_extent = lsb, rsb, extent
+        else:
+            if gx_min < x_min:
+                x_min = gx_min
+            if gy_min < y_min:
+                y_min = gy_min
+            if gx_max > x_max:
+                x_max = gx_max
+            if gy_max > y_max:
+                y_max = gy_max
+            if lsb < min_lsb:
+                min_lsb = lsb
+            if rsb < min_rsb:
+                min_rsb = rsb
+            if extent > x_max_extent:
+                x_max_extent = extent
+
+    if has_bounds:
+        head.xMin, head.yMin, head.xMax, head.yMax = x_min, y_min, x_max, y_max
+        hhea.minLeftSideBearing = min_lsb
+        hhea.minRightSideBearing = min_rsb
+        hhea.xMaxExtent = x_max_extent
+    else:
+        head.xMin = head.yMin = head.xMax = head.yMax = 0
+        hhea.minLeftSideBearing = 0
+        hhea.minRightSideBearing = 0
+        hhea.xMaxExtent = 0
+
+    if all_xmin_is_lsb:
+        head.flags |= 0x2
+    else:
+        head.flags &= ~0x2
+
+
 def subset_font(font: TTFont, codepoints) -> None:
     options = subset_options()
     options.layout_features = kept_features(font)
@@ -342,12 +420,14 @@ def cff_to_glyf(font: TTFont) -> None:
     font.sfntVersion = "\x00\x01\x00\x00"
 
 
-def scale_font(font: TTFont, target_upem: int, scale: float) -> None:
-    """Scale outlines and metrics by `scale`, expressed in `target_upem` units."""
+def scale_font(font: TTFont, target_upem: int, scale: float) -> bool:
+    """Scale outlines and metrics by `scale`, expressed in `target_upem` units. Return whether outlines were scaled."""
     new_upem = round(target_upem * scale)
-    if font["head"].unitsPerEm != new_upem:
+    scaled = font["head"].unitsPerEm != new_upem
+    if scaled:
         scale_upem(font, new_upem)
     font["head"].unitsPerEm = target_upem
+    return scaled
 
 
 def strip_tables(font: TTFont) -> None:
@@ -363,6 +443,7 @@ def prepare(
     warnings: list[str] = []
     issues: list[Issue] = []
     bold_added_bytes = 0
+    outlines_modified = False
     font = load_face(material)
     notices = source_notices(font["name"])  # ADR-0012: read before instancing and subsetting change the font
     # ENGINE-7: inspect source capabilities before the early table filter removes AAT.
@@ -396,6 +477,7 @@ def prepare(
             warnings.append(
                 "GPOS dropped: the font's variable positioning data is broken, so kerning and mark positioning are lost"
             )
+        outlines_modified = True
     if synthesized:
         _note(
             warnings,
@@ -418,12 +500,14 @@ def prepare(
         aat_losses.add("kerning")
     if face.outline == "CFF":
         cff_to_glyf(font)
+        outlines_modified = True
     # Synthetic bold runs in the material's own units, before scaling, so the extra
     # stem thickness shrinks or grows together with the glyphs.
     if weight is not None and not face.has_wght_axis:
         delta = weight - face.weight_class
         if delta >= 50:
             result = embolden(font, delta)
+            outlines_modified = True
             bold_added_bytes = result.added_bytes
             _note(warnings, issues, "synthetic_bold", f"synthetic bold (+{result.delta})", index, face.display_name)
             if result.skipped:
@@ -435,11 +519,15 @@ def prepare(
                 _note(warnings, issues, "bold_glyphs_skipped", note, index, face.display_name)
         elif delta <= -50:
             warnings.append("cannot make lighter than source; weight left as is")
-    scale_font(font, target_upem, scale)
+    if scale_font(font, target_upem, scale):
+        outlines_modified = True
     strip_tables(font)
     out = Path(workdir) / f"{index}.ttf"
     try:
         disable_hb_repacker(font)
+        if not outlines_modified:
+            font.recalcBBoxes = False
+            sync_bounds_from_headers(font)
         font.save(str(out))
     except (struct.error, OverflowError, ValueError) as e:
         raise ForgeError(
