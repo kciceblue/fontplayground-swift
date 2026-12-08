@@ -13,7 +13,7 @@ from fontTools.ttLib import TTFont
 from fpengine.naming import FORGED_NOTICE as FORGED_NOTICE
 from fpengine.naming import ForgeStamp, clean_name, font_revision, unique_id, version_string
 from fpengine.naming import postscript_name as postscript_name
-from fpengine.prepare import disable_hb_repacker, normalize_cmap, subset_options
+from fpengine.prepare import disable_hb_repacker, normalize_cmap, subset_options, sync_bounds_from_headers
 from fpengine.spec import ForgeError, ForgeSpec
 
 STANDARD_STYLES = {"Regular", "Bold", "Italic", "Bold Italic"}
@@ -25,6 +25,7 @@ NAME_TABLE_LIMIT = 0xFFFF
 
 def merge_fonts(paths: list[str]) -> TTFont:
     font = Merger().merge(paths)
+    font.recalcBBoxes = False
     disable_hb_repacker(font)
     return font
 
@@ -176,6 +177,7 @@ def finish(
 ) -> None:
     notices = notices or {}
     final_subset(font, codepoints)
+    sync_bounds_from_headers(font)
     set_names(font, *_spec_names(spec), stamp, notices)
     font["head"].fontRevision = font_revision(stamp)
     if licence_description is not None:
