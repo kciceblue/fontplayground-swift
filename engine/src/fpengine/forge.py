@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import multiprocessing
+import os
 import queue
 import sys
 import tempfile
@@ -19,7 +21,7 @@ from fpengine.licence import EMBEDDING_NOTES, FS_LABELS, LICENCE_NOTES, NOTICE_I
 from fpengine.naming import ForgeStamp, clean_name, new_stamp, postscript_name
 from fpengine.planner import plan, source_of
 from fpengine.prepare import PreparedFont, prepare
-from fpengine.protocol import cancel
+from fpengine.protocol import cancel, watchdog
 from fpengine.scripts import GROUP_IDS, groups_covered
 from fpengine.shaping import SCRIPT_SHAPING, explain_unshaped, join_names, responsible_scripts, rule_errors
 from fpengine.spec import ForgeError, ForgeReport, ForgeSpec, Issue, LicenceNote, MaterialReport, MaterialSpec, Plan
@@ -98,51 +100,61 @@ def _should_parallel_prepare(spec: ForgeSpec, p: Plan, target_upem: int) -> bool
 
 def _prepare_worker(task_queue, result_queue, workdir_str: str, prepare_fn) -> None:
     """Top-level spawn worker: prepare disjoint materials and return PreparedFont metadata or structured errors."""
+    try:
+        os.dup2(sys.stderr.fileno(), 1)
+    except (OSError, ValueError, AttributeError):
+        pass
     sys.stdout = sys.stderr
+    log_level = os.environ.get("FPENGINE_LOG", "info").lower()
+    logging.getLogger("fontTools").setLevel(logging.WARNING if log_level == "debug" else logging.ERROR)
+    watchdog.start_parent_watchdog()
     tempfile.tempdir = workdir_str
-    while True:
-        task: _PrepareTask | None = task_queue.get()
-        if task is None:
-            return
-        try:
-            pf = prepare_fn(
-                task.material,
-                task.codepoints,
-                task.target_upem,
-                task.weight,
-                task.scale,
-                Path(task.workdir),
-                task.index,
-            )
-            result_queue.put(_PrepareResult(index=task.index, prepared=pf))
-        except ForgeError as exc:
-            result_queue.put(
-                _PrepareResult(
-                    index=task.index,
-                    error=_PrepareError(
-                        exc.stage,
-                        exc.material,
-                        exc.message,
-                        exc.code,
-                        task.index if exc.material_index is None else exc.material_index,
-                    ),
+    try:
+        while True:
+            task: _PrepareTask | None = task_queue.get()
+            if task is None:
+                return
+            try:
+                pf = prepare_fn(
+                    task.material,
+                    task.codepoints,
+                    task.target_upem,
+                    task.weight,
+                    task.scale,
+                    Path(task.workdir),
+                    task.index,
                 )
-            )
-            return
-        except Exception as exc:
-            result_queue.put(
-                _PrepareResult(
-                    index=task.index,
-                    error=_PrepareError(
-                        "prepare",
-                        task.material.face.display_name,
-                        f"{type(exc).__name__}: {exc}",
-                        None,
-                        task.index,
-                    ),
+                result_queue.put(_PrepareResult(index=task.index, prepared=pf))
+            except ForgeError as exc:
+                result_queue.put(
+                    _PrepareResult(
+                        index=task.index,
+                        error=_PrepareError(
+                            exc.stage,
+                            exc.material,
+                            exc.message,
+                            exc.code,
+                            task.index if exc.material_index is None else exc.material_index,
+                        ),
+                    )
                 )
-            )
-            return
+                return
+            except Exception as exc:
+                result_queue.put(
+                    _PrepareResult(
+                        index=task.index,
+                        error=_PrepareError(
+                            "prepare",
+                            task.material.face.display_name,
+                            f"{type(exc).__name__}: {exc}",
+                            None,
+                            task.index,
+                        ),
+                    )
+                )
+                return
+    except KeyboardInterrupt:
+        return
 
 
 def _stop_workers(workers: Sequence[BaseProcess], timeout: float = _WORKER_TERMINATE_TIMEOUT) -> None:

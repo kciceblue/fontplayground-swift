@@ -309,6 +309,38 @@ def test_parallel_forge_sfnt_parity_with_serial(fixture_fonts, tmp_path, monkeyp
             assert fp.getTableData(tag) == fs.getTableData(tag), f"table {tag} differed"
 
 
+def _worker_env_probe_prepare(
+    material: MaterialSpec, codepoints, target_upem: int, weight: int | None, scale: float, workdir: Path, index: int
+) -> PreparedFont:
+    import logging
+    import threading
+
+    ft_level = logging.getLogger("fontTools").level
+    has_watchdog = any(t.name == "fpengine-parent-watchdog" for t in threading.enumerate())
+    # Writing directly to OS fd 1 must not corrupt protocol stdout; record worker state to a probe file.
+    os.write(1, b"worker-fd1-noise\n")
+    (workdir / f"probe-{index}.txt").write_text(f"{ft_level}:{int(has_watchdog)}")
+    return prepare(material, codepoints, target_upem, weight, scale, workdir, index)
+
+
+def test_parallel_worker_silences_fonttools_and_starts_watchdog(font_dir, tmp_path):
+    import logging
+
+    a, b = [read_faces(font_dir / name)[0] for name in ("A.ttf", "B.otf")]
+    spec = ForgeSpec(materials=[MaterialSpec(a), MaterialSpec(b)], script_rules={"han": 1})
+    _prepare_parallel(
+        spec,
+        plan(spec),
+        a.upem,
+        tmp_path,
+        lambda stage, fraction: None,
+        max_workers=2,
+        prepare_fn=_worker_env_probe_prepare,
+    )
+    probes = [p.read_text() for p in sorted(tmp_path.glob("probe-*.txt"))]
+    assert probes == [f"{logging.ERROR}:1", f"{logging.ERROR}:1"]
+
+
 def test_parallel_forge_sigterm_exits_143_within_1s(fixture_fonts, tmp_path):
     """Subprocess SIGTERM during real parallel spawn prepare exits 143 in < 1.0 s with clean TMPDIR."""
     import json
