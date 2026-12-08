@@ -42,6 +42,7 @@ KEEP_TABLES = {
     "kern",
 }
 PREPARE_TABLES = frozenset(KEEP_TABLES | {"CFF "})
+VARIATION_TABLES = frozenset({"fvar", "gvar", "avar", "HVAR", "VVAR", "MVAR", "STAT", "vhea", "vmtx"})
 BITMAP_TABLES = frozenset({"EBDT", "EBLC", "EBSC", "bdat", "bloc", "bhed"})
 MAX_UPEM = 16384
 FORMAT4_MAX_BYTES = 65535
@@ -146,7 +147,7 @@ def instance_variable(font: TTFont, weight: int | None) -> TTFont:
     if weight is not None and "wght" in limits:
         a = next(a for a in fvar.axes if a.axisTag == "wght")
         limits["wght"] = min(max(weight, a.minValue), a.maxValue)
-    return instantiateVariableFont(font, limits, inplace=False)
+    return instantiateVariableFont(font, limits, inplace=True)
 
 
 def subset_options() -> Options:
@@ -164,10 +165,11 @@ def subset_options() -> Options:
     return o
 
 
-def drop_unused_tables(font: TTFont) -> list[str]:
+def drop_unused_tables(font: TTFont, keep_variation: bool = False) -> list[str]:
     """Remove tables preparation cannot use without decompiling their potentially malformed data."""
     # ENGINE-M2: the subsetter would otherwise try Apple's bloc data with the EBLC reader.
-    dropped = sorted(tag for tag in font.keys() if tag != "GlyphOrder" and tag not in PREPARE_TABLES)
+    allowed = PREPARE_TABLES | VARIATION_TABLES if keep_variation else PREPARE_TABLES
+    dropped = sorted(tag for tag in font.keys() if tag != "GlyphOrder" and tag not in allowed)
     for tag in dropped:
         del font[tag]
     return dropped
@@ -312,12 +314,33 @@ def sync_bounds_from_headers(font: TTFont) -> None:
         head.flags &= ~0x2
 
 
-def subset_font(font: TTFont, codepoints) -> None:
+def _has_feature_variations(font: TTFont) -> bool:
+    for tag in ("GSUB", "GPOS"):
+        if tag in font:
+            fv = getattr(font[tag].table, "FeatureVariations", None)
+            if fv is not None and getattr(fv, "FeatureVariationRecord", None):
+                return True
+    return False
+
+
+def subset_font(font: TTFont, codepoints, *, layout_features: Sequence[str] | None = None) -> None:
     options = subset_options()
-    options.layout_features = kept_features(font)
+    options.layout_features = kept_features(font) if layout_features is None else list(layout_features)
     s = Subsetter(options)
     s.populate(unicodes=sorted(codepoints))
     s.subset(font)
+
+
+def _subset_and_instance_variable(font: TTFont, codepoints, weight: int | None) -> TTFont:
+    if _has_feature_variations(font):
+        # Keep every layout feature until FeatureVariations resolve at the requested weight, then apply
+        # kept_features() on the static lookups and prune glyphs only reachable at other axis positions.
+        subset_font(font, codepoints, layout_features=["*"])
+        font = instance_variable(font, weight)
+        subset_font(font, codepoints)
+        return font
+    subset_font(font, codepoints)
+    return instance_variable(font, weight)
 
 
 def build_unicode_cmap(
@@ -458,20 +481,23 @@ def prepare(
     )
     synthesized = ensure_os2(font)
     if face.is_variable:
+        dropped = drop_unused_tables(font, keep_variation=True)
         try:
-            font = instance_variable(font, weight)
+            font = _subset_and_instance_variable(font, codepoints, weight)
         except Exception:
             # Some system fonts (e.g. Segoe UI Variable) carry GPOS variation indices that point
-            # outside their VarStore; fontTools cannot instance those. Retry without GPOS.
+            # outside their VarStore; fontTools cannot subset or instance those. Retry without GPOS.
             font.close()
             refuse_lost_mark_positioning(face, codepoints, material_index=index)
             font = load_face(material)
             synthesized = ensure_os2(font) or synthesized
             if "GPOS" in font:
                 del font["GPOS"]
+            drop_unused_tables(font, keep_variation=True)
             try:
-                font = instance_variable(font, weight)
+                font = _subset_and_instance_variable(font, codepoints, weight)
             except Exception as e:
+                font.close()
                 raise ForgeError(
                     "prepare",
                     face.display_name,
@@ -481,7 +507,11 @@ def prepare(
             warnings.append(
                 "GPOS dropped: the font's variable positioning data is broken, so kerning and mark positioning are lost"
             )
+        dropped = sorted(set(dropped) | set(drop_unused_tables(font)))
         outlines_modified = True
+    else:
+        dropped = drop_unused_tables(font)
+        subset_font(font, codepoints)
     if synthesized:
         _note(
             warnings,
@@ -491,13 +521,11 @@ def prepare(
             index,
             face.display_name,
         )
-    dropped = drop_unused_tables(font)
     bitmaps = sorted(set(dropped) & BITMAP_TABLES)
     if bitmaps:
         # ENGINE-12: explain the lost bitmap strikes even though outline forging succeeds.
         note = f"embedded bitmaps ({', '.join(bitmaps)}) are not kept; the forged font draws outlines at every size"
         _note(warnings, issues, "bitmaps_dropped", note, index, face.display_name)
-    subset_font(font, codepoints)
     normalize_cmap(font)
     kern_to_gpos(font)  # legacy 'kern' would be dropped by the merger; GPOS survives
     if kerning_source and not has_kern_feature(font):

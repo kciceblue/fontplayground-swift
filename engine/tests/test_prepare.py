@@ -1,9 +1,24 @@
-from fontTools.ttLib import TTFont
+import struct
 
+import pytest
+from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+from fontTools.fontBuilder import FontBuilder
+from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables.DefaultTable import DefaultTable
+from fontTools.varLib.instancer import instantiateVariableFont
+
+from fpengine import prepare as prepare_module
 from fpengine.face import read_faces
-from fpengine.prepare import KEEP_TABLES, prepare
-from fpengine.spec import MaterialSpec
-from tests.fixtures import cps
+from fpengine.prepare import (
+    KEEP_TABLES,
+    PREPARE_TABLES,
+    VARIATION_TABLES,
+    drop_unused_tables,
+    prepare,
+    subset_font,
+)
+from fpengine.spec import ForgeError, MaterialSpec
+from tests.fixtures import build_font, cps
 
 
 def _prep(font_dir, name, codepoints, tmp_path, **kw):
@@ -46,3 +61,274 @@ def test_variable_instanced_at_weight(font_dir, tmp_path):
 def test_empty_assignment_gives_notdef_only(font_dir, tmp_path):
     _, f = _prep(font_dir, "A.ttf", set(), tmp_path)
     assert f.getGlyphOrder() == [".notdef"]
+
+
+def test_empty_assignment_on_variable_gives_notdef_only(font_dir, tmp_path):
+    _, f = _prep(font_dir, "V.ttf", set(), tmp_path, weight=700)
+    assert f.getGlyphOrder() == [".notdef"]
+    assert "fvar" not in f
+    assert set(f.keys()) - {"GlyphOrder"} <= KEEP_TABLES
+
+
+def test_variable_subsets_before_instancing(tmp_path, monkeypatch):
+    path = build_font(tmp_path / "var_many.ttf", "VarMany", "Regular", cps("abcdefghij"), variable=True)
+    (face,) = read_faces(path)
+    order: list[str] = []
+    seen_glyphs: list[list[str]] = []
+    in_place: list[bool] = []
+    real_subset = prepare_module.subset_font
+    real_instance = prepare_module.instance_variable
+
+    def tracked_subset(font: TTFont, codepoints) -> None:
+        order.append("subset_font")
+        return real_subset(font, codepoints)
+
+    def tracked_instance(font: TTFont, weight: int | None) -> TTFont:
+        order.append("instance_variable")
+        seen_glyphs.append(list(font.getGlyphOrder()))
+        result = real_instance(font, weight)
+        in_place.append(result is font)
+        return result
+
+    monkeypatch.setattr(prepare_module, "subset_font", tracked_subset)
+    monkeypatch.setattr(prepare_module, "instance_variable", tracked_instance)
+    pf = prepare(MaterialSpec(face), cps("a"), target_upem=1000, weight=900, scale=1.0, workdir=tmp_path, index=0)
+    assert order == ["subset_font", "instance_variable"]
+    assert seen_glyphs == [[".notdef", "uni0061"]]
+    assert in_place == [True]
+    with TTFont(pf.path) as out:
+        assert "fvar" not in out
+        assert out["hmtx"]["uni0061"][0] == 300
+        assert set(out.keys()) - {"GlyphOrder"} <= KEEP_TABLES
+
+
+def test_variable_output_matches_instance_before_subset(tmp_path):
+    path = build_font(tmp_path / "var_equiv.ttf", "VarEquiv", "Regular", cps("abcdefghij"), variable=True)
+    with TTFont(path) as font:
+        FontBuilder(font=font).setupStat([{"tag": "wght", "name": "Weight"}])
+        font.save(path)
+    (face,) = read_faces(path)
+    assigned = cps("acg")
+
+    pf = prepare(MaterialSpec(face), assigned, target_upem=1000, weight=750, scale=1.0, workdir=tmp_path, index=0)
+    with TTFont(pf.path) as actual:
+        assert set(actual.keys()) - {"GlyphOrder"} <= KEEP_TABLES
+        assert "STAT" not in actual and "fvar" not in actual
+
+        # Reference using the old order: instance full font first, then subset.
+        with TTFont(path) as ref:
+            ref = instantiateVariableFont(ref, {"wght": 750}, inplace=False)
+            drop_unused_tables(ref)
+            subset_font(ref, assigned)
+            ref_path = tmp_path / "ref.ttf"
+            ref.save(ref_path)
+        with TTFont(ref_path) as expected:
+            assert actual.getBestCmap() == expected.getBestCmap()
+            assert actual.getGlyphOrder() == expected.getGlyphOrder()
+            for gname in actual.getGlyphOrder():
+                assert actual["hmtx"][gname] == expected["hmtx"][gname]
+                assert actual["glyf"][gname].getCoordinates(actual["glyf"]) == expected["glyf"][gname].getCoordinates(
+                    expected["glyf"]
+                )
+
+
+def test_drop_unused_tables_keep_variation_preserves_variation_tables(tmp_path):
+    path = build_font(tmp_path / "var_bitmaps.ttf", "VarBitmaps", "Regular", cps("ab"), variable=True)
+    with TTFont(path) as font:
+        for tag, data in {
+            "bloc": struct.pack(">LL", 0x00020000, 1) + b"\0\0",
+            "bdat": struct.pack(">L", 0x00020000),
+            "morx": b"\0\2\0\0\0\0\0\0",
+        }.items():
+            table = DefaultTable(tag)
+            table.data = data
+            font[tag] = table
+        font.save(path)
+
+    assert not (VARIATION_TABLES & PREPARE_TABLES)
+    (face,) = read_faces(path)
+    pf = prepare(MaterialSpec(face), cps("a"), target_upem=1000, weight=700, scale=1.0, workdir=tmp_path, index=0)
+    assert pf.dropped_tables == ["bdat", "bloc", "morx"]
+    assert [issue.code for issue in pf.issues] == ["bitmaps_dropped"]
+    with TTFont(pf.path) as out:
+        assert "fvar" not in out
+        assert set(out.keys()) - {"GlyphOrder"} <= KEEP_TABLES
+
+
+@pytest.mark.parametrize("fail_stage", ["subset_font", "instance_variable"])
+def test_variable_broken_gpos_retry_in_either_stage(tmp_path, monkeypatch, fail_stage):
+    path = build_font(tmp_path / "var_gpos.ttf", "VarGPOS", "Regular", cps("xyzH"), variable=True)
+    with TTFont(path) as font:
+        del font["OS/2"]
+        addOpenTypeFeaturesFromString(font, "feature kern { pos uni0078 uni0079 -50; } kern;")
+        for tag, data in {
+            "bloc": struct.pack(">LL", 0x00020000, 1) + b"\0\0",
+            "bdat": struct.pack(">L", 0x00020000),
+        }.items():
+            table = DefaultTable(tag)
+            table.data = data
+            font[tag] = table
+        font.save(path)
+    (face,) = read_faces(path)
+
+    refuse_calls = 0
+    real_refuse = prepare_module.refuse_lost_mark_positioning
+
+    def tracked_refuse(f, cps_arg, material_index=None) -> None:
+        nonlocal refuse_calls
+        refuse_calls += 1
+        return real_refuse(f, cps_arg, material_index=material_index)
+
+    monkeypatch.setattr(prepare_module, "refuse_lost_mark_positioning", tracked_refuse)
+
+    stage_calls = 0
+    if fail_stage == "subset_font":
+        real_fn = prepare_module.subset_font
+
+        def failing_subset(font: TTFont, codepoints) -> None:
+            nonlocal stage_calls
+            stage_calls += 1
+            assert "OS/2" in font
+            assert "bdat" not in font and "bloc" not in font
+            if stage_calls == 1:
+                assert "GPOS" in font
+                raise ValueError("broken variable GPOS in subset")
+            assert "GPOS" not in font
+            return real_fn(font, codepoints)
+
+        monkeypatch.setattr(prepare_module, "subset_font", failing_subset)
+    else:
+        real_fn = prepare_module.instance_variable
+
+        def failing_instance(font: TTFont, weight: int | None) -> TTFont:
+            nonlocal stage_calls
+            stage_calls += 1
+            assert "OS/2" in font
+            assert "bdat" not in font and "bloc" not in font
+            if stage_calls == 1:
+                assert "GPOS" in font
+                raise ValueError("broken variable GPOS in instance")
+            assert "GPOS" not in font
+            return real_fn(font, weight)
+
+        monkeypatch.setattr(prepare_module, "instance_variable", failing_instance)
+
+    pf = prepare(MaterialSpec(face), cps("xy"), target_upem=1000, weight=900, scale=1.0, workdir=tmp_path, index=0)
+    assert stage_calls == 2
+    assert refuse_calls == 1
+    assert [issue.code for issue in pf.issues] == ["os2_synthesized", "bitmaps_dropped"]
+    assert any(warning.startswith("GPOS dropped:") for warning in pf.warnings)
+    with TTFont(pf.path) as out:
+        assert "fvar" not in out and "GPOS" not in out
+        assert out["OS/2"].sxHeight == 700 and out["OS/2"].sCapHeight == 700
+        assert set(out.getBestCmap()) == cps("xy")
+
+
+def test_variable_broken_gpos_in_subset_refuses_lost_marks(tmp_path, monkeypatch):
+    hebrew = set(range(0x05D0, 0x05EB)) | {0x05B8}
+    path = build_font(tmp_path / "hebrew_var.ttf", "Hebrew Var", "Regular", hebrew | {97}, variable=True)
+    with TTFont(path) as font:
+        addOpenTypeFeaturesFromString(
+            font,
+            "languagesystem DFLT dflt; languagesystem hebr dflt; feature kern { pos uni05D0 uni05D1 -50; } kern;",
+        )
+        font.save(path)
+    (face,) = read_faces(path)
+
+    def failing_subset(font: TTFont, codepoints) -> None:
+        raise ValueError("broken variable GPOS in subset")
+
+    monkeypatch.setattr(prepare_module, "subset_font", failing_subset)
+    with pytest.raises(ForgeError) as caught:
+        prepare(MaterialSpec(face), hebrew | {97}, target_upem=1000, weight=700, scale=1.0, workdir=tmp_path, index=0)
+    assert caught.value.stage == "prepare"
+    assert "Hebrew marks need this font's positioning rules" in caught.value.message
+
+
+def test_variable_mvar_vertical_metrics_preserved_during_instancing(tmp_path):
+    from fontTools.ttLib import newTable
+    from fontTools.ttLib.tables import otTables
+    from fontTools.varLib.builder import buildVarData, buildVarRegionList, buildVarStore
+
+    path = build_font(tmp_path / "var_mvar_vhea.ttf", "VarMvarVhea", "Regular", cps("ab"), variable=True)
+    with TTFont(path) as font:
+        fb = FontBuilder(font=font)
+        fb.setupVerticalHeader(ascent=500, descent=-500)
+        fb.setupVerticalMetrics({name: (1000, 100) for name in font.getGlyphOrder()})
+        region_list = buildVarRegionList([{"wght": (0.0, 1.0, 1.0)}], ["wght"])
+        var_data = buildVarData([0], [[40]], optimize=False)
+        var_store = buildVarStore(region_list, [var_data])
+        mvar_table = newTable("MVAR")
+        mvar = otTables.MVAR()
+        mvar.Version = 0x00010000
+        mvar.Reserved = 0
+        mvar.ValueRecordSize = 8
+        mvar.VarStore = var_store
+        rec = otTables.MetricsValueRecord()
+        rec.ValueTag = "vasc"
+        rec.VarIdx = 0
+        mvar.ValueRecord = [rec]
+        mvar.ValueRecordCount = 1
+        mvar_table.table = mvar
+        font["MVAR"] = mvar_table
+        font.save(path)
+
+    (face,) = read_faces(path)
+    pf = prepare(MaterialSpec(face), cps("a"), target_upem=1000, weight=900, scale=1.0, workdir=tmp_path, index=0)
+    with TTFont(pf.path) as out:
+        assert "fvar" not in out and "MVAR" not in out and "vhea" not in out and "vmtx" not in out
+        assert set(out.getBestCmap()) == cps("a")
+        assert set(out.keys()) - {"GlyphOrder"} <= KEEP_TABLES
+
+
+def test_variable_feature_variations_preserves_diverging_feature_and_prunes_inactive_glyphs(tmp_path):
+    from fontTools.varLib.featureVars import addFeatureVariations
+
+    # Build a variable font with two unmapped alternate glyphs:
+    # - uni0062: shared by locl and ss01 at default weight (400)
+    # - uni0063: substituted by ss01 ONLY at normalized wght >= 0.5 (>= 650) via FeatureVariations
+    path = build_font(tmp_path / "var_fv.ttf", "VarFV", "Regular", cps("abc"), variable=True)
+    with TTFont(path) as font:
+        # Remove uni0062 and uni0063 from cmap so they act as unmapped GSUB alternates.
+        for subtable in font["cmap"].tables:
+            subtable.cmap.pop(ord("b"), None)
+            subtable.cmap.pop(ord("c"), None)
+        addOpenTypeFeaturesFromString(
+            font,
+            """
+            languagesystem DFLT dflt;
+            lookup shared_locl { sub uni0061 by uni0062; } shared_locl;
+            feature locl { lookup shared_locl; } locl;
+            feature ss01 { lookup shared_locl; } ss01;
+            """,
+        )
+        addFeatureVariations(font, [([{"wght": (0.5, 1.0)}], {"uni0061": "uni0063"})], featureTag="ss01")
+        # Replace ss01's lookup list at weight >= 0.5 with only the new lookup so it no longer shares locl's lookup.
+        sub_rec = font["GSUB"].table.FeatureVariations.FeatureVariationRecord[0].FeatureTableSubstitution
+        sub_rec.SubstitutionRecord[0].Feature.LookupListIndex = [
+            sub_rec.SubstitutionRecord[0].Feature.LookupListIndex[-1]
+        ]
+        font.save(path)
+
+    (face,) = read_faces(path)
+    bold_dir = tmp_path / "bold"
+    reg_dir = tmp_path / "reg"
+    bold_dir.mkdir()
+    reg_dir.mkdir()
+
+    # At weight=800, ss01 diverges from locl to an independent lookup pointing at uni0063:
+    # ss01 and uni0063 must survive, while locl and uni0062 must be dropped.
+    pf_bold = prepare(MaterialSpec(face), cps("a"), target_upem=1000, weight=800, scale=1.0, workdir=bold_dir, index=0)
+    with TTFont(pf_bold.path) as bold_out:
+        tags = {rec.FeatureTag for rec in bold_out["GSUB"].table.FeatureList.FeatureRecord}
+        assert "ss01" in tags and "locl" not in tags
+        assert "uni0063" in bold_out.getGlyphOrder()
+        assert "uni0062" not in bold_out.getGlyphOrder()
+
+    # At weight=400, FeatureVariations for [0.5..1.0] are inactive and ss01 aliases locl:
+    # both uni0062 and the inactive-axis glyph uni0063 must be pruned.
+    pf_reg = prepare(MaterialSpec(face), cps("a"), target_upem=1000, weight=400, scale=1.0, workdir=reg_dir, index=0)
+    with TTFont(pf_reg.path) as reg_out:
+        assert "uni0063" not in reg_out.getGlyphOrder()
+        assert "uni0062" not in reg_out.getGlyphOrder()
+        assert reg_out.getGlyphOrder() == [".notdef", "uni0061"]
