@@ -98,4 +98,95 @@ struct CatalogCacheTests {
         #expect(snapshot.faces == [changed]); #expect(snapshot.counts.unreadableFiles == 1)
         #expect(try f.entries().isEmpty)
     }
+    @Test func dirtyStateTracksLoadPutPruneAndSave() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let stampA = try #require(DiscoveredFileStamp(a.path)), stampB = try #require(DiscoveredFileStamp(b.path))
+        let fileA = DiscoveredFile(path: a.path, origin: .user, stamp: stampA, registeredPostscriptNames: [])
+        let fileB = DiscoveredFile(path: b.path, origin: .user, stamp: stampB, registeredPostscriptNames: [])
+        let faceA = FakeEngine.face(a.path), faceB = FakeEngine.face(b.path)
+
+        var cache = CatalogCache(directory: f.cache, readerVersion: 1)
+        cache.load()
+        #expect(cache.isDirty)
+        try cache.save()
+        #expect(!cache.isDirty)
+
+        var clean = CatalogCache(directory: f.cache, readerVersion: 1)
+        clean.load()
+        #expect(!clean.isDirty)
+
+        clean.put(fileA, faces: [faceA], error: nil)
+        #expect(clean.isDirty)
+        clean.beforeRename = { _ in throw FakeEngine.Failure() }
+        #expect(throws: FakeEngine.Failure.self) { try clean.save() }
+        #expect(clean.isDirty)
+        clean.beforeRename = nil
+        try clean.save()
+        #expect(!clean.isDirty)
+
+        clean.put(fileA, faces: [faceA], error: nil)
+        #expect(!clean.isDirty)
+        clean.put(fileB, faces: [], error: .init(code: "no_faces", message: "none"))
+        #expect(!clean.isDirty)
+
+        var updatedFaceA = faceA; updatedFaceA.family = "Updated"
+        clean.put(fileA, faces: [updatedFaceA], error: nil)
+        #expect(clean.isDirty)
+        try clean.save()
+        #expect(!clean.isDirty)
+
+        clean.put(fileA, faces: [], error: .init(code: "helper_failed", message: "failed"))
+        #expect(clean.entries[a.path] == nil)
+        #expect(clean.isDirty)
+        try clean.save()
+        #expect(!clean.isDirty)
+
+        clean.put(fileA, faces: [faceA], error: nil)
+        clean.put(fileB, faces: [faceB], error: nil)
+        try clean.save()
+        #expect(!clean.isDirty)
+        #expect(clean.prune(keeping: [a.path, b.path]) == 0)
+        #expect(!clean.isDirty)
+        #expect(clean.prune(keeping: [a.path]) == 1)
+        #expect(clean.isDirty)
+        try clean.save()
+        #expect(!clean.isDirty)
+        #expect(clean.removeValues(forKeys: [b.path]) == 0)
+        #expect(!clean.isDirty)
+        #expect(clean.removeValues(forKeys: [a.path]) == 1)
+        #expect(clean.isDirty)
+        try clean.save()
+        #expect(!clean.isDirty)
+
+        try Data("not json".utf8).write(to: clean.url)
+        clean.load()
+        #expect(clean.isDirty)
+
+        clean.put(fileA, faces: [faceA], error: nil)
+        clean.put(fileB, faces: [faceB], error: nil)
+        try clean.save()
+        var wrongVersion = CatalogCache(directory: f.cache, readerVersion: 2)
+        wrongVersion.load()
+        #expect(wrongVersion.isDirty)
+
+        var wrongSchema = try f.cacheObject()
+        wrongSchema["schema"] = 99
+        try f.writeCache(wrongSchema)
+        clean.load()
+        #expect(clean.isDirty)
+
+        clean.put(fileA, faces: [faceA], error: nil)
+        clean.put(fileB, faces: [faceB], error: nil)
+        try clean.save()
+        var damaged = try f.cacheObject(), damagedEntries = try f.entries()
+        var damagedEntry = try #require(damagedEntries[a.path] as? [String: Any])
+        damagedEntry["faces"] = [["family": "missing path"]]
+        damagedEntries[a.path] = damagedEntry
+        damaged["entries"] = damagedEntries
+        try f.writeCache(damaged)
+        clean.load()
+        #expect(clean.isDirty)
+        #expect(Set(clean.entries.keys) == [b.path])
+    }
 }

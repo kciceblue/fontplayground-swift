@@ -4,8 +4,8 @@ import Foundation
 
 struct CatalogCache: Sendable {
     static let schemaVersion = 1
-    struct Failure: Codable, Sendable { var code: String; var message: String }
-    struct Entry: Codable, Sendable {
+    struct Failure: Codable, Sendable, Equatable { var code: String; var message: String }
+    struct Entry: Codable, Sendable, Equatable {
         var size: Int64
         var mtime: Double
         var device: UInt64
@@ -27,10 +27,12 @@ struct CatalogCache: Sendable {
     var directory: URL
     var readerVersion: Int
     var entries: [String: Entry] = [:]
+    var isDirty = false
     var beforeRename: (@Sendable (URL) throws -> Void)?
     var url: URL { directory.appendingPathComponent("catalog-v\(Self.schemaVersion).json") }
     mutating func load() {
         entries = [:]
+        isDirty = false
         for file in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         {
             if file.lastPathComponent.hasPrefix("catalog-v"), file.pathExtension == "json",
@@ -43,8 +45,12 @@ struct CatalogCache: Sendable {
             let document = try? JSONDecoder().decode(LoadedDocument.self, from: data),
             document.format == "fontplayground-catalog-cache", document.schema == Self.schemaVersion,
             document.faceReaderVersion == readerVersion
-        else { return }
+        else {
+            isDirty = true
+            return
+        }
         entries = document.entries.values
+        isDirty = document.entries.droppedCount > 0
     }
     private struct LoadedDocument: Decodable {
         var format: String
@@ -58,6 +64,7 @@ struct CatalogCache: Sendable {
     }
     private struct LossyEntries: Decodable {
         var values: [String: Entry] = [:]
+        var droppedCount = 0
         struct Key: CodingKey {
             var stringValue: String
             var intValue: Int? { nil }
@@ -69,7 +76,10 @@ struct CatalogCache: Sendable {
             for key in container.allKeys {
                 guard let entry = try? container.decode(Entry.self, forKey: key), entry.mtime.isFinite,
                     entry.error?.code != "helper_failed", entry.error?.code != "no_faces"
-                else { continue }
+                else {
+                    droppedCount += 1
+                    continue
+                }
                 values[key.stringValue] = entry
             }
         }
@@ -82,13 +92,37 @@ struct CatalogCache: Sendable {
         return entry
     }
     mutating func put(_ file: DiscoveredFile, faces: [FaceRecord], error: Failure?) {
-        entries.removeValue(forKey: file.path)
+        let existing = entries[file.path]
         guard error?.code != "helper_failed", error?.code != "no_faces",
             faces.allSatisfy({ $0.size == file.stamp.size })
-        else { return }
-        entries[file.path] = Entry(file: file, faces: faces, error: error)
+        else {
+            if entries.removeValue(forKey: file.path) != nil { isDirty = true }
+            return
+        }
+        let entry = Entry(file: file, faces: faces, error: error)
+        if existing != entry {
+            entries[file.path] = entry
+            isDirty = true
+        }
     }
-    func save() throws {
+    @discardableResult
+    mutating func prune(keeping paths: Set<String>) -> Int {
+        let before = entries.count
+        entries = entries.filter { paths.contains($0.key) }
+        let removed = before - entries.count
+        if removed > 0 { isDirty = true }
+        return removed
+    }
+    @discardableResult
+    mutating func removeValues<S: Sequence<String>>(forKeys keys: S) -> Int {
+        var removed = 0
+        for key in keys where entries.removeValue(forKey: key) != nil {
+            removed += 1
+        }
+        if removed > 0 { isDirty = true }
+        return removed
+    }
+    mutating func save() throws {
         struct Document: Encodable {
             var format = "fontplayground-catalog-cache"
             var schema = CatalogCache.schemaVersion
@@ -116,5 +150,6 @@ struct CatalogCache: Sendable {
         }
         try beforeRename?(temp)
         guard rename(temp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        isDirty = false
     }
 }
