@@ -1,9 +1,11 @@
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables import ttProgram
+from fontTools.ttLib.tables._g_l_y_f import Glyph
 
 from fpengine.face import read_faces
 from fpengine.prepare import prepare
 from fpengine.spec import MaterialSpec
-from fpengine.synth_bold import embolden, stroke_width
+from fpengine.synth_bold import _estimate_glyph_bytes, embolden, stroke_width
 from tests.fixtures import cps
 
 
@@ -42,3 +44,41 @@ def test_composite_glyph_is_emboldened_once(font_dir):
     assert (comp.xMin, comp.xMax) == (base.xMin, base.xMax)
     assert f["hmtx"]["uni00E0"] == f["hmtx"]["uni0061"] == (260, 50)
     assert comp.numberOfContours >= 1  # decomposed into a simple glyph
+
+
+def test_embolden_does_not_compile_glyphs(font_dir, monkeypatch):
+    def fail_compile(*args, **kwargs):
+        raise AssertionError("embolden() should estimate glyph bytes without calling Glyph.compile()")
+
+    monkeypatch.setattr(Glyph, "compile", fail_compile)
+    for filename in ("A.ttf", "K.ttf"):
+        with TTFont(str(font_dir / filename)) as font:
+            result = embolden(font, 300)
+            assert result.emboldened > 0
+            assert result.added_bytes > 0
+
+
+def test_estimate_glyph_bytes_variants(font_dir):
+    # Empty glyph
+    empty = Glyph()
+    empty.numberOfContours = 0
+    assert _estimate_glyph_bytes(empty) == 0
+
+    # Simple glyph with and without instructions
+    with TTFont(str(font_dir / "A.ttf")) as font:
+        glyf = font["glyf"]
+        simple = glyf["uni0061"]
+        simple.expand(glyf)
+        base_est = _estimate_glyph_bytes(simple)
+        assert base_est == 12 + 2 * simple.numberOfContours + (5 * len(simple.coordinates)) // 2
+        simple.program = ttProgram.Program()
+        simple.program.fromBytecode(b"\x01\x02\x03\x04\x05")
+        assert _estimate_glyph_bytes(simple) == base_est + 5
+
+    # Composite glyph
+    with TTFont(str(font_dir / "K.ttf")) as font:
+        glyf = font["glyf"]
+        comp = glyf["uni00E0"]
+        comp.expand(glyf)
+        assert comp.numberOfContours == -1
+        assert _estimate_glyph_bytes(comp) == 10 + 12 * len(comp.components)

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import pathops
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables._g_l_y_f import Glyph
 
 MAX_DELTA = 500
 
@@ -22,6 +23,19 @@ class BoldResult:
     emboldened: int = 0
     skipped: list[str] = field(default_factory=list)
     added_bytes: int = 0
+
+
+def _estimate_glyph_bytes(glyph: Glyph) -> int:
+    """Estimate compiled glyf bytes from expanded outline geometry without compiling."""
+    if hasattr(glyph, "data"):
+        return len(glyph.data)
+    if glyph.numberOfContours > 0:
+        program = getattr(glyph, "program", None)
+        instructions = len(program.getBytecode()) if program else 0
+        return 12 + 2 * glyph.numberOfContours + (5 * len(glyph.coordinates)) // 2 + instructions
+    if glyph.numberOfContours == -1:
+        return 10 + 12 * len(glyph.components)
+    return 0
 
 
 def union_with_stroke(path: pathops.Path, width: float) -> pathops.Path:
@@ -49,7 +63,7 @@ def embolden(font: TTFont, delta_weight: int) -> BoldResult:
         path = pathops.Path()
         glyph_set[name].draw(path.getPen(glyphSet=glyph_set))
         if list(path.contours):
-            paths[name] = (path, len(glyf[name].compile(glyf, recalcBBoxes=False)))
+            paths[name] = (path, _estimate_glyph_bytes(glyf[name]))
 
     # Pass 2: stroke + union each snapshot and write the (now simple) glyph back.
     for name, (path, before) in paths.items():
@@ -70,6 +84,6 @@ def embolden(font: TTFont, delta_weight: int) -> BoldResult:
         glyf.glyphs[name] = glyph
         advance, _ = hmtx[name]
         hmtx[name] = (advance + round(w), glyph.xMin)
-        summary.added_bytes += len(glyph.compile(glyf, recalcBBoxes=False)) - before
+        summary.added_bytes += _estimate_glyph_bytes(glyph) - before
     font["hhea"].advanceWidthMax = max(a for a, _ in hmtx.metrics.values())
     return summary
