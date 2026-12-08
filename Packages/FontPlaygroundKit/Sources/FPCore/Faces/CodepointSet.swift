@@ -8,7 +8,7 @@ public struct CodepointSet: Hashable, Codable, Sendable {
     public var isEmpty: Bool { ranges.isEmpty }
 
     public init() {
-        self.init(normalized: [])
+        self.init(normalized: [], count: 0)
     }
 
     public init<S: Sequence>(_ codepoints: S) where S.Element == UInt32 {
@@ -20,12 +20,38 @@ public struct CodepointSet: Hashable, Codable, Sendable {
     }
 
     public init(ranges: [ClosedRange<UInt32>]) {
+        if ranges.isEmpty {
+            self.init(normalized: [], count: 0)
+            return
+        }
+        var isNormalized = true
+        var totalCount = 0
+        var previousUpper: UInt32?
+        for range in ranges {
+            precondition(range.upperBound <= 0x10FFFF, "Coverage must contain Unicode code points")
+            if let previousUpper, range.lowerBound <= previousUpper + 1 {
+                isNormalized = false
+                break
+            }
+            totalCount += Int(range.upperBound - range.lowerBound) + 1
+            previousUpper = range.upperBound
+        }
+        if isNormalized {
+            self.init(normalized: ranges, count: totalCount)
+            return
+        }
         var merged: [ClosedRange<UInt32>] = []
+        merged.reserveCapacity(ranges.count)
         for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
             precondition(range.upperBound <= 0x10FFFF, "Coverage must contain Unicode code points")
             Self.append(range, to: &merged)
         }
         self.init(normalized: merged)
+    }
+
+    private init(normalized ranges: [ClosedRange<UInt32>], count: Int) {
+        self.ranges = ranges
+        self.count = count
     }
 
     private init(normalized ranges: [ClosedRange<UInt32>]) {
@@ -69,6 +95,7 @@ public struct CodepointSet: Hashable, Codable, Sendable {
     }
 
     public func intersection(_ other: CodepointSet) -> CodepointSet {
+        if isEmpty || other.isEmpty { return .empty }
         var result: [ClosedRange<UInt32>] = []
         var left = 0
         var right = 0
@@ -104,6 +131,7 @@ public struct CodepointSet: Hashable, Codable, Sendable {
     }
 
     public func subtracting(_ other: CodepointSet) -> CodepointSet {
+        if isEmpty || other.isEmpty { return self }
         var result: [ClosedRange<UInt32>] = []
         var index = 0
         for range in ranges {
@@ -125,22 +153,80 @@ public struct CodepointSet: Hashable, Codable, Sendable {
     public var codepoints: [UInt32] { ranges.flatMap { Array($0) } }
 
     public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let pairs: [[UInt32]]
+        var outer: UnkeyedDecodingContainer
         do {
-            pairs = try container.decode([[UInt32]].self)
+            outer = try decoder.unkeyedContainer()
         } catch {
-            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Coverage requires integer pairs")
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription: "Coverage requires integer pairs",
+                    underlyingError: error
+                ))
         }
         var ranges: [ClosedRange<UInt32>] = []
-        for pair in pairs {
-            guard pair.count == 2, pair[0] <= pair[1], pair[1] <= 0x10FFFF else {
-                throw DecodingError.dataCorruptedError(
-                    in: container, debugDescription: "Invalid Unicode coverage range")
-            }
-            ranges.append(pair[0]...pair[1])
+        if let expectedCount = outer.count {
+            ranges.reserveCapacity(expectedCount)
         }
-        self.init(ranges: ranges)
+        var isNormalized = true
+        var totalCount = 0
+        var previousUpper: UInt32?
+
+        while !outer.isAtEnd {
+            var inner: UnkeyedDecodingContainer
+            do {
+                inner = try outer.nestedUnkeyedContainer()
+            } catch {
+                throw DecodingError.dataCorruptedError(
+                    in: outer, debugDescription: "Coverage requires integer pairs")
+            }
+            guard !inner.isAtEnd else {
+                throw DecodingError.dataCorruptedError(
+                    in: inner, debugDescription: "Invalid Unicode coverage range")
+            }
+            let lo: UInt32
+            do {
+                lo = try inner.decode(UInt32.self)
+            } catch {
+                throw DecodingError.dataCorruptedError(
+                    in: inner, debugDescription: "Coverage requires integer pairs")
+            }
+            guard !inner.isAtEnd else {
+                throw DecodingError.dataCorruptedError(
+                    in: inner, debugDescription: "Invalid Unicode coverage range")
+            }
+            let hi: UInt32
+            do {
+                hi = try inner.decode(UInt32.self)
+            } catch {
+                throw DecodingError.dataCorruptedError(
+                    in: inner, debugDescription: "Coverage requires integer pairs")
+            }
+            guard inner.isAtEnd, lo <= hi, hi <= 0x10FFFF else {
+                throw DecodingError.dataCorruptedError(
+                    in: inner, debugDescription: "Invalid Unicode coverage range")
+            }
+            if isNormalized {
+                if let previousUpper, lo <= previousUpper + 1 {
+                    isNormalized = false
+                } else {
+                    totalCount += Int(hi - lo) + 1
+                }
+                previousUpper = hi
+            }
+            ranges.append(lo...hi)
+        }
+
+        if isNormalized {
+            self.init(normalized: ranges, count: totalCount)
+        } else {
+            var merged: [ClosedRange<UInt32>] = []
+            merged.reserveCapacity(ranges.count)
+            for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+                Self.append(range, to: &merged)
+            }
+            self.init(normalized: merged)
+        }
     }
 
     public func encode(to encoder: Encoder) throws {

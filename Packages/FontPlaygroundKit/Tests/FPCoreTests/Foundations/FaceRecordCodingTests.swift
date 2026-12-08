@@ -129,4 +129,25 @@ struct FaceRecordCodingTests {
         copy.groupCounts[.latin] = 99
         #expect(original.count(of: .latin) == 2 && copy.count(of: .latin) == 99)
     }
+
+    @Test func emptyUnshapedReusesCoverageDirectly() {
+        let coverage = CodepointSet(ranges: [65...90, 0x4E00...0x4E0F])
+        var face = FaceRecord(path: "/a", family: "A", coverage: coverage, unshaped: .empty)
+        #expect(face.unshaped.isEmpty)
+        #expect(face.plannableCoverage == coverage)
+        #expect(face.plannableCoverage.count == coverage.count)
+
+        // Disjoint unshaped clamps to empty and reuses coverage directly as well.
+        let disjoint = FaceRecord(
+            path: "/b", family: "B", coverage: coverage, unshaped: CodepointSet(ranges: [200...210]))
+        #expect(disjoint.unshaped.isEmpty)
+        #expect(disjoint.plannableCoverage == coverage)
+
+        // refreshCoverage() preserves the fast path when mutating coverage with empty unshaped.
+        let updated = CodepointSet(ranges: [97...122, 0x03B1...0x03C9])
+        face.coverage = updated
+        #expect(face.unshaped.isEmpty)
+        #expect(face.plannableCoverage == updated)
+        #expect(face.count(of: .latin) == 26 && face.count(of: .greek) == 25)
+    }
 }
