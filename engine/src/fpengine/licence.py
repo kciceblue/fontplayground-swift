@@ -60,6 +60,7 @@ def classify_licence(
     copyright_texts: Sequence[str],
     vendor_id: str | None,
     path: str,
+    real_path: str | None = None,
     forged: bool = False,
     roots: Sequence[str] | None = None,
 ) -> str:
@@ -71,7 +72,8 @@ def classify_licence(
                 return licence_class
     if any(OPEN_RE.search(text) for text in licence_texts):
         return "open"
-    paths = (path, os.path.realpath(path))
+    resolved = os.path.realpath(path) if real_path is None else real_path
+    paths = (path, resolved)
     if any(MICROSOFT_RE.search(text) for text in licence_texts) or any(OFFICE_BUNDLE_RE.search(p) for p in paths):
         return "microsoft-product"
     roots = SYSTEM_ROOTS if roots is None else roots

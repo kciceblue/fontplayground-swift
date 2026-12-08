@@ -13,9 +13,12 @@ actor FakeEngine: EngineRunning {
     var scriptedErrors: [String: ScanFileError] = [:]
     private(set) var helloCalls = 0
     private(set) var calls: [[String]] = []
+    private(set) var workerLimits: [Int?] = []
     private(set) var peak = 0
+    private(set) var peakWorkerBudget = 0
     private(set) var cancelled: [Int] = []
     private var concurrent = 0
+    private var concurrentWorkers = 0
     private var blockedCall: Int?
     func blockNextScan() { blockedCall = calls.count }
     func blockScan(_ index: Int) { blockedCall = index }
@@ -27,7 +30,7 @@ actor FakeEngine: EngineRunning {
     func setDelay(_ duration: Duration) { delayPerBatch = duration }
     func script(_ faces: [FaceRecord], path: String) { scriptedFaces[path] = faces }
     func scriptError(_ error: ScanFileError) { scriptedErrors[error.path] = error }
-    func resetCalls() { calls = []; peak = 0 }
+    func resetCalls() { calls = []; workerLimits = []; peak = 0; peakWorkerBudget = 0 }
     func hello() throws -> EngineHello {
         helloCalls += 1
         if let helloError { throw helloError }
@@ -40,14 +43,22 @@ actor FakeEngine: EngineRunning {
                 """.utf8))
     }
     nonisolated func scan(files: [String]) -> AsyncThrowingStream<ScanEvent, any Error> {
+        scan(files: files, maxWorkers: nil)
+    }
+    nonisolated func scan(files: [String], maxWorkers: Int?) -> AsyncThrowingStream<ScanEvent, any Error> {
         AsyncThrowingStream { continuation in
-            let task = Task { await self.run(files, continuation: continuation) }
+            let task = Task { await self.run(files, maxWorkers: maxWorkers, continuation: continuation) }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
-    private func run(_ files: [String], continuation: AsyncThrowingStream<ScanEvent, any Error>.Continuation) async {
-        let index = calls.count; calls.append(files); concurrent += 1; peak = max(peak, concurrent)
-        defer { concurrent -= 1 }
+    private func run(
+        _ files: [String], maxWorkers: Int?, continuation: AsyncThrowingStream<ScanEvent, any Error>.Continuation
+    ) async {
+        let index = calls.count; calls.append(files); workerLimits.append(maxWorkers)
+        let workers = max(1, maxWorkers ?? 1)
+        concurrent += 1; peak = max(peak, concurrent)
+        concurrentWorkers += workers; peakWorkerBudget = max(peakWorkerBudget, concurrentWorkers)
+        defer { concurrent -= 1; concurrentWorkers -= workers }
         do {
             while blockedCall == index { try await Task.sleep(for: .milliseconds(5)) }
             if delayPerBatch > .zero { try await Task.sleep(for: delayPerBatch) }

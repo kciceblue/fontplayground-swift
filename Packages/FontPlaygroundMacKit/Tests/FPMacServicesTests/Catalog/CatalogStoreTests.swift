@@ -221,6 +221,31 @@ struct CatalogStoreTests {
         #expect(snapshot.faces.map(\.path) == [alias.path])
         #expect(await store.retainedPaths == [alias.path])
     }
+    @Test func scanCoordinatesWorkerBudgetWithoutOversubscribing() async throws {
+        #expect(CatalogStore.scanWorkerBudget(concurrentBatches: 1, processorCount: 8) == 4)
+        #expect(CatalogStore.scanWorkerBudget(concurrentBatches: 2, processorCount: 8) == 2)
+        #expect(CatalogStore.scanWorkerBudget(concurrentBatches: 3, processorCount: 8) == 1)
+        #expect(CatalogStore.scanWorkerBudget(concurrentBatches: 2, processorCount: 4) == 2)
+        #expect(CatalogStore.scanWorkerBudget(concurrentBatches: 3, processorCount: 4) == 1)
+        #expect(CatalogStore.scanWorkerBudget(concurrentBatches: 2, processorCount: 2) == 1)
+        #expect(CatalogStore.scanWorkerBudget(concurrentBatches: 1, processorCount: 1) == 1)
+
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        for i in 0..<100 { _ = try f.stub(String(format: "%03d.ttf", i)) }
+        await f.engine.setDelay(.milliseconds(100))
+        let store = await f.store()
+        _ = try await store.refresh(.incremental)
+        let expected = CatalogStore.scanWorkerBudget(concurrentBatches: 2)
+        let cpuBudget = min(4, max(1, ProcessInfo.processInfo.activeProcessorCount))
+        #expect(await f.engine.workerLimits == [expected, expected, expected])
+        #expect(await f.engine.peakWorkerBudget <= max(2, cpuBudget))
+        #expect(await f.engine.peak * expected <= max(2, cpuBudget))
+
+        let single = try f.stub("single.ttf")
+        await f.engine.resetCalls()
+        _ = try await store.noteInstalled(single)
+        #expect(await f.engine.workerLimits == [1])
+    }
     @Test func warmIncrementalRefreshSkipsCacheSaveWhenClean() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")

@@ -100,3 +100,42 @@ def test_client_closing_stdout_stops_helper(run_helper, font_dir):
     )
     assert code == 141 and time.monotonic() - started < 2
     assert "Exception ignored" not in stderr and "Traceback" not in stderr
+
+
+def test_scan_pool_sigterm_leaves_zero_orphan_workers(run_helper, font_dir, tmp_path):
+    import shutil
+
+    paths = []
+    for i in range(32):
+        dst = tmp_path / f"font_{i:02d}.ttf"
+        shutil.copyfile(font_dir / "A.ttf", dst)
+        paths.append(str(dst))
+    pid_file = tmp_path / "worker_pids.txt"
+    sent: list[float] = []
+
+    def on_event(process, event):
+        if event["type"] == "face" and not sent:
+            sent.append(time.monotonic())
+            process.send_signal(signal.SIGTERM)
+
+    events, code, _, _ = run_helper(
+        "scan",
+        {"files": paths},
+        driver="slow_pool_scan",
+        env={"FPENGINE_SCAN_WORKERS": "2", "SLOW_POOL_PID_FILE": str(pid_file)},
+        on_event=on_event,
+    )
+    assert sent
+    elapsed = time.monotonic() - sent[0]
+    assert code == 143 and elapsed < 1.0
+    assert any(event["type"] == "face" for event in events)
+    worker_pids = {int(line) for line in pid_file.read_text(encoding="utf-8").splitlines() if line.strip()}
+    assert len(worker_pids) >= 1
+    for pid in worker_pids:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            os.kill(pid, signal.SIGKILL)
+            raise AssertionError(f"Orphan scan worker {pid} still alive after parent exited")

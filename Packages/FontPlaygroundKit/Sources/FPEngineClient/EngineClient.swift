@@ -53,12 +53,18 @@ public final class EngineClient: EngineRunning {
     }
 
     public func scan(files: [String]) -> AsyncThrowingStream<ScanEvent, any Error> {
+        scan(files: files, maxWorkers: nil)
+    }
+
+    public func scan(files: [String], maxWorkers: Int?) -> AsyncThrowingStream<ScanEvent, any Error> {
         struct Request: Encodable {
             let files: [String]
             enum CodingKeys: String, CodingKey { case files }
         }
+        let extraEnvironment = maxWorkers.map { ["FPENGINE_SCAN_WORKERS": String(max(1, $0))] } ?? [:]
         return stream(
             command: "scan",
+            extraEnvironment: extraEnvironment,
             encode: {
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -89,7 +95,8 @@ public final class EngineClient: EngineRunning {
     }
 
     private func stream<Event: Sendable>(
-        command: String, outputDirectory: URL? = nil, encode: @escaping @Sendable () throws -> Data,
+        command: String, outputDirectory: URL? = nil, extraEnvironment: [String: String] = [:],
+        encode: @escaping @Sendable () throws -> Data,
         map: @escaping @Sendable (DecodedEvent) -> Event?
     ) -> AsyncThrowingStream<Event, any Error> {
         AsyncThrowingStream { continuation in
@@ -107,6 +114,7 @@ public final class EngineClient: EngineRunning {
                     }
                     let run = HelperRun(
                         configuration: configuration, command: command, request: data, outputDirectory: outputDirectory,
+                        extraEnvironment: extraEnvironment,
                         onEvent: { event in if let value = map(event) { continuation.yield(value) } },
                         onSkippedEvent: { [diagnostics] in diagnostics.recordSkippedEvent() }
                     ) { [diagnostics] result, count in

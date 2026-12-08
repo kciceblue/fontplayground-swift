@@ -13,11 +13,15 @@ actor CountingCatalogEngine: EngineRunning {
     func hello() async throws -> EngineHello { try await base.hello() }
     private func count() { scanCalls += 1 }
     nonisolated func scan(files: [String]) -> AsyncThrowingStream<ScanEvent, any Error> {
+        scan(files: files, maxWorkers: nil)
+    }
+    nonisolated func scan(files: [String], maxWorkers: Int?) -> AsyncThrowingStream<ScanEvent, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 await self.count()
                 do {
-                    for try await event in base.scan(files: files) { continuation.yield(event) }; continuation.finish()
+                    for try await event in base.scan(files: files, maxWorkers: maxWorkers) { continuation.yield(event) }
+                    continuation.finish()
                 } catch { continuation.finish(throwing: error) }
             }
             continuation.onTermination = { _ in task.cancel() }
