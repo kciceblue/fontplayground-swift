@@ -23,14 +23,14 @@ extension AppModel {
                 let names = await lookup(probes); self?.platformPreferredNames = names
             }
         }
-        let names = platformPreferredNames.values.filter { name in catalogFaces.contains { $0.postscriptName == name } }
+        let names = platformPreferredNames.values.filter { !faceCatalog.faces(postscriptName: $0).isEmpty }
         let preferences = PlatformPreferences([language.id: names.map { .postscriptName($0) }]).appending(.macOS)
         let suggestions =
             request.replaceKey == nil && !recipe.materials.isEmpty
-            ? recipe.suggestions(for: language.id, in: FaceCatalog(catalogFaces), limit: 3, preferences: preferences)
+            ? recipe.suggestions(for: language.id, in: faceCatalog, limit: 3, preferences: preferences)
             : []
-        let preferred = platformPreferredNames.compactMapValues { name in
-            catalogFaces.first { $0.postscriptName == name }?.family
+        let preferred = platformPreferredNames.compactMapValues {
+            faceCatalog.faces(postscriptName: $0).first?.family
         }
         let request = PickRequest(languageID: language.id.rawValue, replaceKey: request.replaceKey)
         if pickRequest == nil { rememberPickerFocus() }
@@ -60,7 +60,7 @@ extension AppModel {
     }
     public func usePickedFace(_ face: FaceRecord) {
         guard let request = pickRequest, !isBuilding else { cancelPicker(); return }
-        let catalog = FaceCatalog(catalogFaces), language = picker.languageID
+        let catalog = faceCatalog, language = picker.languageID
         edit { recipe in
             if let key = request.replaceKey {
                 recipe.replace(key, with: face, keepAdjustments: false)

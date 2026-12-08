@@ -1,37 +1,90 @@
 import Foundation
 
+public enum RecipeAnalysisStage: Sendable, Equatable {
+    case unchanged
+    case sampleTextOnly
+    case adjustmentsOrNames
+    case full
+}
+
 extension Recipe {
+    public func analysisStage(from old: Recipe) -> RecipeAnalysisStage {
+        if self == old { return .unchanged }
+        if materials == old.materials && baseKey == old.baseKey && pins == old.pins
+            && defaultWeight == old.defaultWeight && defaultScale == old.defaultScale && names == old.names
+        {
+            return .sampleTextOnly
+        }
+        if hasSamePlanInputs(as: old) {
+            return .adjustmentsOrNames
+        }
+        return .full
+    }
+
     public func analyze() -> RecipeAnalysis {
-        let mix = mix(), plan = mix.plan()
+        let rules = scriptRules()
+        let mix = mix(scriptRules: rules), plan = mix.plan()
         let tallies = plan.tallies()
         let estimate = materials.isEmpty ? 0 : GlyphBudget.estimate(faces: materials.map(\.face), plan: plan)
         let warning: GlyphWarning? =
             estimate > GlyphBudget.maxGlyphs
             ? .overLimit(estimate: estimate)
             : estimate > GlyphBudget.warnAt ? .nearLimit : nil
-        var problems: [RecipeProblem] = []
-        if materials.isEmpty {
-            problems = [.empty]
-        } else {
-            for (index, material) in materials.enumerated() where !material.isAvailable {
-                problems.append(.materialUnavailable(index: index, material.availability))
-            }
-            problems += SpecValidation.problems(forgeSpec(), faces: materials.map(\.face))
-            // ENGINE-2 / S7: inspect explicit rules and raw coverage. A plan already excludes unshaped scalars.
-            for group in ScriptGroup.allCases where group.needsShaping {
-                guard let index = mix.rules[group], materials.indices.contains(index), materials[index].isAvailable
-                else { continue }
-                let face = materials[index].face
-                if let shapes = face.shapesGroups, !shapes.contains(group),
-                    !face.coverage.intersection(ScriptGroup.codepoints(of: group)).isEmpty
-                {
-                    problems.append(.cannotShape(index: index, group: group))
-                }
-            }
-            if estimate > GlyphBudget.maxGlyphs { problems.append(.glyphLimit(estimate: estimate)) }
-        }
+        let problems = buildProblems(scriptRules: rules, glyphEstimate: estimate)
         return RecipeAnalysis(
             mix: mix, plan: plan, tallies: tallies, glyphEstimate: estimate, glyphWarning: warning,
             problems: problems, missingSampleCharacters: mix.missingCharacters(in: sampleText))
+    }
+
+    public func analyze(reusing previous: RecipeAnalysis, from old: Recipe) -> RecipeAnalysis {
+        switch analysisStage(from: old) {
+        case .unchanged:
+            return previous
+        case .sampleTextOnly:
+            return RecipeAnalysis(
+                mix: previous.mix, plan: previous.plan, tallies: previous.tallies,
+                glyphEstimate: previous.glyphEstimate, glyphWarning: previous.glyphWarning,
+                problems: previous.problems,
+                missingSampleCharacters: previous.mix.missingCharacters(in: sampleText))
+        case .adjustmentsOrNames:
+            let rules = previous.mix.rules
+            let mix = mix(scriptRules: rules)
+            let problems = buildProblems(scriptRules: rules, glyphEstimate: previous.glyphEstimate)
+            return RecipeAnalysis(
+                mix: mix, plan: previous.plan, tallies: previous.tallies,
+                glyphEstimate: previous.glyphEstimate, glyphWarning: previous.glyphWarning,
+                problems: problems, missingSampleCharacters: mix.missingCharacters(in: sampleText))
+        case .full:
+            return analyze()
+        }
+    }
+
+    private func hasSamePlanInputs(as other: Recipe) -> Bool {
+        baseKey == other.baseKey && pins == other.pins && materials.count == other.materials.count
+            && zip(materials, other.materials).allSatisfy { lhs, rhs in
+                lhs.face == rhs.face && lhs.availability == rhs.availability
+            }
+    }
+
+    private func buildProblems(scriptRules rules: [ScriptGroup: Int], glyphEstimate estimate: Int) -> [RecipeProblem] {
+        guard !materials.isEmpty else { return [.empty] }
+        var problems: [RecipeProblem] = []
+        for (index, material) in materials.enumerated() where !material.isAvailable {
+            problems.append(.materialUnavailable(index: index, material.availability))
+        }
+        problems += SpecValidation.problems(forgeSpec(scriptRules: rules), faces: materials.map(\.face))
+        // ENGINE-2 / S7: inspect explicit rules and raw coverage. A plan already excludes unshaped scalars.
+        for group in ScriptGroup.allCases where group.needsShaping {
+            guard let index = rules[group], materials.indices.contains(index), materials[index].isAvailable
+            else { continue }
+            let face = materials[index].face
+            if let shapes = face.shapesGroups, !shapes.contains(group),
+                !face.coverage.intersection(ScriptGroup.codepoints(of: group)).isEmpty
+            {
+                problems.append(.cannotShape(index: index, group: group))
+            }
+        }
+        if estimate > GlyphBudget.maxGlyphs { problems.append(.glyphLimit(estimate: estimate)) }
+        return problems
     }
 }

@@ -8,12 +8,16 @@ extension Recipe {
     }
 
     public func mix() -> Mix {
+        mix(scriptRules: scriptRules())
+    }
+
+    func mix(scriptRules rules: [ScriptGroup: Int]) -> Mix {
         Mix(
             fonts: materials.map {
                 MixFont(
                     face: $0.face, weight: $0.weight ?? defaultWeight, scale: $0.scale ?? defaultScale,
                     isAvailable: $0.isAvailable)
-            }, rules: scriptRules(), baseIndex: baseIndex ?? 0)
+            }, rules: rules, baseIndex: baseIndex ?? 0)
     }
 
     public func mix(trying face: FaceRecord, replacing: FaceKey? = nil, for language: LanguageID? = nil) -> Mix {
@@ -27,12 +31,16 @@ extension Recipe {
     }
 
     public func forgeSpec() -> ForgeSpec {
+        forgeSpec(scriptRules: scriptRules())
+    }
+
+    func forgeSpec(scriptRules rules: [ScriptGroup: Int]) -> ForgeSpec {
         ForgeSpec(
             materials: materials.map {
                 ForgeSpec.MaterialSpec(
                     path: $0.face.path, index: $0.face.index, weight: $0.weight, scale: $0.scale,
                     expect: .init(postscriptName: $0.face.postscriptName, size: $0.face.size, mtime: $0.face.mtime))
-            }, baseIndex: baseIndex ?? 0, scriptRules: scriptRules(), defaultWeight: defaultWeight,
+            }, baseIndex: baseIndex ?? 0, scriptRules: rules, defaultWeight: defaultWeight,
             defaultScale: defaultScale, familyName: names.family, styleName: names.style)
     }
 

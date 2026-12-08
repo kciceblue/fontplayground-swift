@@ -7,8 +7,7 @@ struct RecipeColumnState: Equatable {
     var isLocked: Bool
     var showsAddButton: Bool { !isEmpty }
 
-    static func make(recipe: Recipe, catalog: [FaceRecord], isBuilding: Bool) -> Self {
-        let analysis = recipe.analyze()
+    static func make(recipe: Recipe, analysis: RecipeAnalysis, catalog: FaceCatalog, isBuilding: Bool) -> Self {
         let cards = recipe.materials.enumerated().map { index, material in
             let face = material.face, tally = analysis.tallies[index]
             let problems = ShapingRule.problems(for: face, index: index, recipe: recipe, analysis: analysis)

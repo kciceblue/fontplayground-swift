@@ -37,7 +37,9 @@ import Testing
             app.recipe.materials.map(\.face.family) == ["Latin Sans"] && app.recipe.pins.isEmpty
                 && app.pickRequest == nil)
         let prompt = try #require(
-            RecipeColumnState.make(recipe: app.recipe, catalog: app.catalogFaces, isBuilding: false).prompt)
+            RecipeColumnState.make(
+                recipe: app.recipe, analysis: app.analysis, catalog: app.faceCatalog, isBuilding: false
+            ).prompt)
         app.openPicker(prompt.request); #expect(app.picker.languageID == "chinese_s")
         try await choose("Han Sans", in: app)
         #expect(app.recipe.materials.map(\.face.family) == ["Latin Sans", "Han Sans"])
@@ -56,7 +58,8 @@ import Testing
 
         let replacing = model(temp); replacing.recipe.add(replacing.catalogFaces[0]);
         replacing.recipe.add(replacing.catalogFaces[2], for: .korean)
-        let state = RecipeColumnState.make(recipe: replacing.recipe, catalog: replacing.catalogFaces, isBuilding: false)
+        let state = RecipeColumnState.make(
+            recipe: replacing.recipe, analysis: replacing.analysis, catalog: replacing.faceCatalog, isBuilding: false)
         replacing.perform(.pick(state.cards[1].changeRequest))
         #expect(replacing.pickRequest?.replaceKey == replacing.catalogFaces[2].key)
         replacing.picker.languageID = "chinese_s"; try await choose("Han Sans", in: replacing)

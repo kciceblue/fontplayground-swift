@@ -33,10 +33,10 @@ struct RecipeColumnTextTests {
             "x.ttf", family: "Fake", chars: "ab", style: "Black", weight: 900, fields: ["outline": "none"])
         let other = try RecipeTestFaces.make("o.ttf", family: "Other", chars: "ab")
         #expect(
-            RecipeText.familyStyles(regular, [bold, regular, black, other, light]).map(\.style) == [
+            RecipeText.familyStyles(regular, FaceCatalog([bold, regular, black, other, light])).map(\.style) == [
                 "Light", "Regular", "Bold",
             ])
-        #expect(RecipeText.familyStyles(other, [regular]) == [other])
+        #expect(RecipeText.familyStyles(other, FaceCatalog([regular])) == [other])
     }
     @Test func offListWeightShownAsNumber() {
         let items = RecipeText.weightMenuItems(selected: 650, locale: Locale(identifier: "en_US"))

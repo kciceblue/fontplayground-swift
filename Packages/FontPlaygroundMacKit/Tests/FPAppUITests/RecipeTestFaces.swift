@@ -72,7 +72,7 @@ enum RecipeTestFaces {
         }
     }
     var state: RecipeColumnState {
-        .make(recipe: model.recipe, catalog: model.catalogFaces, isBuilding: model.isBuilding)
+        .make(recipe: model.recipe, analysis: model.analysis, catalog: model.faceCatalog, isBuilding: model.isBuilding)
     }
 }
 final class RecipeTestRenderer: FontRendering, @unchecked Sendable {

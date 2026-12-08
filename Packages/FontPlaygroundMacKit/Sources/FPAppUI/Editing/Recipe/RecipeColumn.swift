@@ -9,7 +9,7 @@ import SwiftUI
     init(model: AppModel) { self.model = model }
     var body: some View {
         let state = RecipeColumnState.make(
-            recipe: model.recipe, catalog: model.catalogFaces, isBuilding: model.isBuilding)
+            recipe: model.recipe, analysis: model.analysis, catalog: model.faceCatalog, isBuilding: model.isBuilding)
         VStack(alignment: .leading, spacing: 10) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
