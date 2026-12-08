@@ -33,6 +33,7 @@ public actor CatalogStore: FontCataloging {
     private var snapshot = CatalogSnapshot.empty
     private var working = Working()
     private var cache: CatalogCache?
+    private var beforeCacheRename: (@Sendable (URL) throws -> Void)?
     private var subscribers: [UUID: AsyncStream<CatalogSnapshot>.Continuation] = [:]
     private var active: Task<Void, Never>?
     private var activeWaiters: [UUID: CheckedContinuation<CatalogSnapshot, any Error>] = [:]
@@ -122,17 +123,23 @@ public actor CatalogStore: FontCataloging {
         activeWaiters = [:]; queuedWaiters = [:]; queuedMode = nil
         await running.value
     }
+    func setBeforeCacheRename(_ hook: (@Sendable (URL) throws -> Void)?) {
+        beforeCacheRename = hook
+        cache?.beforeRename = hook
+    }
     private func loadCache() async throws {
         if cache != nil { return }
         do {
             let hello = try await engine.hello()
             var value = CatalogCache(directory: configuration.cacheDirectory, readerVersion: hello.faceReaderVersion)
+            value.beforeRename = beforeCacheRename
             value.load(); cache = value
         } catch is CancellationError { throw CancellationError() } catch {
             throw CatalogError.engineUnavailable(String(describing: error))
         }
     }
     private func saveCache() {
+        guard cache?.isDirty == true else { return }
         do { try cache?.save() } catch { NSLog("Catalog cache save failed: %@", String(describing: error)) }
     }
     private func merge(_ batch: BatchResult) {
@@ -217,9 +224,10 @@ public actor CatalogStore: FontCataloging {
             }
             try Task.checkCancellation()
             let paths = Set(working.files.map(\.path))
-            let pruned = cache?.entries.filter { paths.contains($0.key) } ?? [:]
-            cache?.entries = pruned
-            publish(working.snapshot(complete: true, activity: .idle)); saveCache(); lastFingerprint = fingerprint
+            cache?.prune(keeping: paths)
+            publish(working.snapshot(complete: true, activity: .idle))
+            if cache?.isDirty == true { saveCache() }
+            lastFingerprint = fingerprint
             return snapshot
         } catch is CancellationError {
             // Keep the previous catalog visible and add only fully completed batches, but describe the system as this
@@ -234,7 +242,8 @@ public actor CatalogStore: FontCataloging {
                 working.faces[file.path] = partial.faces[file.path];
                 working.errors[file.path] = partial.errors[file.path]
             }
-            publish(working.snapshot(complete: false, activity: .idle)); saveCache()
+            publish(working.snapshot(complete: false, activity: .idle))
+            if !completed.isEmpty && cache?.isDirty == true { saveCache() }
             throw CancellationError()
         } catch {
             working = oldWorking; cache = oldCache
@@ -321,7 +330,9 @@ public actor CatalogStore: FontCataloging {
         }
         working.files.append(file); merge(result)
         working.menuVisible.formUnion((result.faces[path] ?? []).compactMap(\.postscriptName))
-        publish(working.snapshot(complete: true, activity: .idle)); saveCache(); return snapshot
+        publish(working.snapshot(complete: true, activity: .idle))
+        if cache?.isDirty == true { saveCache() }
+        return snapshot
     }
     public func noteRemoved(_ fileURL: URL) async -> CatalogSnapshot {
         while let active { await active.value }
@@ -330,10 +341,12 @@ public actor CatalogStore: FontCataloging {
         let paths = Set(removed.map(\.path))
         working.files.removeAll { paths.contains($0.path) }
         for key in paths {
-            working.faces.removeValue(forKey: key); working.errors.removeValue(forKey: key);
-            cache?.entries.removeValue(forKey: key)
+            working.faces.removeValue(forKey: key); working.errors.removeValue(forKey: key)
         }
-        publish(working.snapshot(complete: snapshot.isComplete, activity: .idle)); saveCache(); return snapshot
+        cache?.removeValues(forKeys: paths)
+        publish(working.snapshot(complete: snapshot.isComplete, activity: .idle))
+        if cache?.isDirty == true { saveCache() }
+        return snapshot
     }
     public func startObservingSystemChanges() {
         guard observer == nil else { return }

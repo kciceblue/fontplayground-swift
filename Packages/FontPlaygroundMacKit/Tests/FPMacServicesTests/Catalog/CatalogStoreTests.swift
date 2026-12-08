@@ -221,5 +221,185 @@ struct CatalogStoreTests {
         #expect(snapshot.faces.map(\.path) == [alias.path])
         #expect(await store.retainedPaths == [alias.path])
     }
+    @Test func warmIncrementalRefreshSkipsCacheSaveWhenClean() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let store = await f.store()
+        _ = try await store.refresh(.incremental)
+        let cacheURL = f.cache.appendingPathComponent("catalog-v1.json")
+        let beforeStamp = try #require(DiscoveredFileStamp(cacheURL.path))
+        let counter = RenameCounter()
+        await store.setBeforeCacheRename { try counter.hook($0) }
+        await f.engine.resetCalls()
+        _ = try await store.refresh(.incremental)
+        #expect(counter.count == 0)
+        #expect(await f.engine.calls.isEmpty)
+        let afterSameStore = try #require(DiscoveredFileStamp(cacheURL.path))
+        #expect(afterSameStore.inode == beforeStamp.inode)
+        #expect(afterSameStore.mtime == beforeStamp.mtime)
 
+        let warmStore = await f.store()
+        await warmStore.setBeforeCacheRename { try counter.hook($0) }
+        _ = try await warmStore.refresh(.incremental)
+        #expect(counter.count == 0)
+        #expect(await f.engine.calls.isEmpty)
+        let afterWarmStore = try #require(DiscoveredFileStamp(cacheURL.path))
+        #expect(afterWarmStore.inode == beforeStamp.inode)
+        #expect(afterWarmStore.mtime == beforeStamp.mtime)
+
+        try FileManager.default.removeItem(at: b)
+        _ = try await warmStore.refresh(.incremental)
+        #expect(counter.count == 1)
+        #expect(Set(try f.entries().keys) == [a.path])
+        _ = try await warmStore.refresh(.incremental)
+        #expect(counter.count == 1)
+
+        var damaged = try f.cacheObject(), damagedEntries = try f.entries()
+        var damagedEntry = try #require(damagedEntries[a.path] as? [String: Any])
+        damagedEntry["faces"] = [["family": "missing path"]]
+        damagedEntries[a.path] = damagedEntry
+        damaged["entries"] = damagedEntries
+        try f.writeCache(damaged)
+        counter.reset()
+        let repairStore = await f.store()
+        await repairStore.setBeforeCacheRename { try counter.hook($0) }
+        _ = try await repairStore.refresh(.incremental)
+        #expect(counter.count == 1)
+        _ = try await repairStore.refresh(.incremental)
+        #expect(counter.count == 1)
+    }
+    @Test func failedCacheSaveRetriesOnLaterRefresh() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf")
+        let store = await f.store()
+        let counter = RenameCounter()
+        counter.setThrow(true)
+        await store.setBeforeCacheRename { try counter.hook($0) }
+        _ = try await store.refresh(.incremental)
+        let cacheURL = f.cache.appendingPathComponent("catalog-v1.json")
+        #expect(counter.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: cacheURL.path))
+
+        counter.setThrow(false)
+        counter.reset()
+        await f.engine.resetCalls()
+        _ = try await store.refresh(.incremental)
+        #expect(await f.engine.calls.isEmpty)
+        #expect(counter.count == 1)
+        #expect(Set(try f.entries().keys) == [a.path])
+
+        _ = try await store.refresh(.incremental)
+        #expect(counter.count == 1)
+    }
+    @Test func cancelledRefreshWithZeroCompletedBatchesSkipsCacheSave() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        _ = try f.stub("A.ttf")
+        var config = f.configuration; config.batchMaxFiles = 1; config.maxConcurrentScans = 1
+        let store = await f.store(config: config)
+        _ = try await store.refresh(.incremental)
+        let cacheURL = f.cache.appendingPathComponent("catalog-v1.json")
+        let beforeStamp = try #require(DiscoveredFileStamp(cacheURL.path))
+        let counter = RenameCounter()
+        await store.setBeforeCacheRename { try counter.hook($0) }
+
+        _ = try f.stub("B.ttf")
+        await f.engine.resetCalls()
+        await f.engine.blockScan(0)
+        let task = Task { try await store.refresh(.incremental) }
+        try await eventually { await f.engine.calls.count == 1 }
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(counter.count == 0)
+        let afterStamp = try #require(DiscoveredFileStamp(cacheURL.path))
+        #expect(afterStamp.inode == beforeStamp.inode)
+        #expect(afterStamp.mtime == beforeStamp.mtime)
+    }
+    @Test func noteInstalledUnchangedAndNoteRemovedUncachedSkipCacheSave() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf")
+        let store = await f.store()
+        _ = try await store.refresh(.incremental)
+        let cacheURL = f.cache.appendingPathComponent("catalog-v1.json")
+        let beforeStamp = try #require(DiscoveredFileStamp(cacheURL.path))
+        let counter = RenameCounter()
+        await store.setBeforeCacheRename { try counter.hook($0) }
+
+        _ = try await store.noteInstalled(a)
+        #expect(counter.count == 0)
+        let afterInstall = try #require(DiscoveredFileStamp(cacheURL.path))
+        #expect(afterInstall.inode == beforeStamp.inode)
+        #expect(afterInstall.mtime == beforeStamp.mtime)
+
+        _ = await store.noteRemoved(f.fonts.appendingPathComponent("uncached.ttf"))
+        #expect(counter.count == 0)
+        let afterMissingRemove = try #require(DiscoveredFileStamp(cacheURL.path))
+        #expect(afterMissingRemove.inode == beforeStamp.inode)
+        #expect(afterMissingRemove.mtime == beforeStamp.mtime)
+
+        _ = await store.noteRemoved(a)
+        #expect(counter.count == 1)
+        #expect(try f.entries().isEmpty)
+    }
+    @Test func nonCancellationErrorRestoresCacheDirtyStateWithoutSaving() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        _ = try f.stub("A.ttf")
+        let store = await f.store()
+        _ = try await store.refresh(.incremental)
+        let cacheURL = f.cache.appendingPathComponent("catalog-v1.json")
+        let beforeStamp = try #require(DiscoveredFileStamp(cacheURL.path))
+        let counter = RenameCounter()
+        await store.setBeforeCacheRename { try counter.hook($0) }
+
+        let b = try f.stub("B.ttf")
+        await f.engine.setThrowAtStart(EngineError.launchFailed("x"))
+        await #expect(throws: CatalogError.self) { try await store.refresh(.incremental) }
+        #expect(counter.count == 0)
+        let afterError = try #require(DiscoveredFileStamp(cacheURL.path))
+        #expect(afterError.inode == beforeStamp.inode)
+        #expect(afterError.mtime == beforeStamp.mtime)
+
+        try FileManager.default.removeItem(at: b)
+        await f.engine.setThrowAtStart(nil)
+        _ = try await store.refresh(.incremental)
+        #expect(counter.count == 0)
+    }
+    @Test func warmIncrementalRefreshTimingSkipsSaveIO() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        for i in 0..<200 { _ = try f.stub(String(format: "%03d.ttf", i)) }
+        let coldStore = await f.store()
+        _ = try await coldStore.refresh(.incremental)
+        let cacheURL = f.cache.appendingPathComponent("catalog-v1.json")
+        let beforeStamp = try #require(DiscoveredFileStamp(cacheURL.path))
+
+        let warmStore = await f.store()
+        let counter = RenameCounter()
+        await warmStore.setBeforeCacheRename { try counter.hook($0) }
+        await f.engine.resetCalls()
+        let start = ContinuousClock.now
+        let snapshot = try await warmStore.refresh(.incremental)
+        let elapsed = start.duration(to: .now)
+        print("Catalog warm incremental refresh (\(snapshot.faces.count) faces): \(elapsed), saves=\(counter.count)")
+        #expect(snapshot.faces.count == 200)
+        #expect(await f.engine.calls.isEmpty)
+        #expect(counter.count == 0)
+        let afterStamp = try #require(DiscoveredFileStamp(cacheURL.path))
+        #expect(afterStamp.inode == beforeStamp.inode)
+        #expect(afterStamp.mtime == beforeStamp.mtime)
+    }
+}
+
+private final class RenameCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var invocations = 0
+    private var shouldThrow = false
+    var count: Int { lock.withLock { invocations } }
+    func setThrow(_ value: Bool) { lock.withLock { shouldThrow = value } }
+    func reset() { lock.withLock { invocations = 0 } }
+    func hook(_: URL) throws {
+        let fail = lock.withLock {
+            invocations += 1
+            return shouldThrow
+        }
+        if fail { throw FakeEngine.Failure() }
+    }
 }
