@@ -41,6 +41,13 @@ import Testing
         #expect(model.faceCatalog.faces == Array(faces.prefix(2)))
     }
 
+    private final class AtomicCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func increment() { lock.withLock { value += 1 } }
+    }
+
     @Test func keystrokeTriggersNoFullPlanCatalogRebuildOrInspectorRecompute() throws {
         let rig = try RecipeTestRig()
         defer { rig.cleanup() }
@@ -54,22 +61,23 @@ import Testing
         let fullPlansBefore = model.fullPlanCount
         let inspectorBuildsBefore = model.advancedModelBuildCount
         let analysisRunsBefore = model.analysisRunCount
+        let plannerCalls = AtomicCounter()
 
         // Simulate preview typing keystrokes.
         for suffix in ["!", "!?", "!? あ", "!? あ مرحبا"] {
-            model.recipe.setSampleText("abc 漢" + suffix)
+            let (column, preview, inspector) = Planner.$planObserver.withValue({ plannerCalls.increment() }) {
+                model.recipe.setSampleText("abc 漢" + suffix)
+                return (rig.state, model.previewConfiguration, AdvancedIntents.state(model))
+            }
             #expect(model.lastAnalysisStage == .sampleTextOnly)
             #expect(model.analysis == model.recipe.analyze())
-
-            let column = rig.state
-            let preview = model.previewConfiguration
-            let inspector = AdvancedIntents.state(model)
 
             #expect(column.cards.count == 2)
             #expect(preview.mode == .mix(model.analysis.mix))
             #expect(inspector.rows == initialInspector.rows)
         }
 
+        #expect(plannerCalls.count == 0)
         #expect(model.analysisRunCount == analysisRunsBefore + 4)
         #expect(model.fullPlanCount == fullPlansBefore)
         #expect(model.faceCatalogBuildCount == catalogBuildsBefore)
@@ -85,25 +93,41 @@ import Testing
 
         let fullPlansBefore = model.fullPlanCount
         let catalogBuildsBefore = model.faceCatalogBuildCount
+        let plannerCalls = AtomicCounter()
 
-        _ = model.perform(.setSizePercent(faces[1].key, 120))
+        Planner.$planObserver.withValue({ plannerCalls.increment() }) {
+            _ = model.perform(.setSizePercent(faces[1].key, 120))
+        }
         #expect(model.lastAnalysisStage == .adjustmentsOrNames)
         #expect(model.analysis == model.recipe.analyze())
 
-        _ = model.perform(.setWeight(faces[1].key, 600))
+        Planner.$planObserver.withValue({ plannerCalls.increment() }) {
+            _ = model.perform(.setWeight(faces[1].key, 600))
+        }
         #expect(model.lastAnalysisStage == .adjustmentsOrNames)
         #expect(model.analysis == model.recipe.analyze())
 
-        model.edit { $0.setFamily(".Hidden") }
+        Planner.$planObserver.withValue({ plannerCalls.increment() }) {
+            _ = AdvancedIntents.applyDefaults(model, weightIndex: 5, sizePercent: 95)
+        }
+        #expect(model.lastAnalysisStage == .adjustmentsOrNames)
+        #expect(model.analysis == model.recipe.analyze())
+
+        Planner.$planObserver.withValue({ plannerCalls.increment() }) {
+            model.edit { $0.setFamily(".Hidden") }
+        }
         #expect(model.lastAnalysisStage == .adjustmentsOrNames)
         #expect(model.analysis == model.recipe.analyze())
         #expect(model.build.problem != nil)
 
-        model.edit { $0.setFamily("Custom Mix") }
+        Planner.$planObserver.withValue({ plannerCalls.increment() }) {
+            model.edit { $0.setFamily("Custom Mix") }
+        }
         #expect(model.lastAnalysisStage == .adjustmentsOrNames)
         #expect(model.analysis == model.recipe.analyze())
         #expect(model.build.problem == nil)
 
+        #expect(plannerCalls.count == 0)
         #expect(model.fullPlanCount == fullPlansBefore)
         #expect(model.faceCatalogBuildCount == catalogBuildsBefore)
     }

@@ -1,6 +1,8 @@
 import Foundation
 
 public enum Planner {
+    @TaskLocal public static var planObserver: (@Sendable () -> Void)?
+
     /// The pinned material when it covers the code point, otherwise the first material that covers it.
     public static func sourceOf(_ cp: UInt32, coverages: [CodepointSet], rules: [ScriptGroup: Int]) -> Int? {
         if let chosen = rules[ScriptGroup.of(cp)], coverages.indices.contains(chosen), coverages[chosen].contains(cp) {
@@ -11,6 +13,7 @@ public enum Planner {
 
     /// Sweep coverage and script boundaries so cost follows ranges rather than the number of characters.
     public static func plan(coverages: [CodepointSet], rules: [ScriptGroup: Int]) -> Plan {
+        planObserver?()
         var boundaries = coverages.flatMap { $0.ranges.flatMap { [$0.lowerBound, $0.upperBound + 1] } }
         guard let first = boundaries.min(), let last = boundaries.max() else {
             return Plan(assignments: Array(repeating: .empty, count: coverages.count))

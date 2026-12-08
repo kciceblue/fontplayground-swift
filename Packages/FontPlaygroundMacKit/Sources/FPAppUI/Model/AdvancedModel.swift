@@ -144,11 +144,14 @@ public struct AdvancedModel {
     ) -> [WeightSwap] {
         let change = state(model).defaults(weightIndex: weightIndex, sizePercent: sizePercent)
         let catalog = model.faceCatalog
+        let cachedPlan = model.analysis.plan
         var swaps: [WeightSwap] = []
         model.edit { recipe in
             let previousWeight = recipe.defaultWeight
             change(&recipe)
-            if recipe.defaultWeight != previousWeight { swaps = recipe.applyRealWeights(in: catalog) }
+            if recipe.defaultWeight != previousWeight {
+                swaps = recipe.applyRealWeights(in: catalog, plan: cachedPlan)
+            }
         }
         return swaps
     }

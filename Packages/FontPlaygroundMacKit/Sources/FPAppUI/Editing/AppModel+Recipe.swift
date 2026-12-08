@@ -13,6 +13,7 @@ extension AppModel {
         }
         var swaps: [WeightSwap] = []
         let catalog = faceCatalog
+        let cachedPlan = analysis.plan
         edit { recipe in
             switch action {
             case .chooseStyle(let key, let face): recipe.replace(key, with: face, keepAdjustments: true)
@@ -21,7 +22,7 @@ extension AppModel {
                 let oldResolved = material.weight ?? recipe.defaultWeight
                 recipe.setAdjustments(for: key, weight: weight, scale: material.scale)
                 if oldResolved != (weight ?? recipe.defaultWeight) {
-                    swaps = recipe.applyRealWeights(in: catalog)
+                    swaps = recipe.applyRealWeights(in: catalog, plan: cachedPlan)
                 }
             case .setSizePercent(let key, let percent):
                 guard let material = recipe.materials.first(where: { $0.key == key }) else { return }
