@@ -5,9 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import pathops
+from fontTools.misc.fixedTools import floatToFixed as fl2fi
+from fontTools.misc.roundTools import otRound
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
-from fontTools.ttLib.tables._g_l_y_f import Glyph
+from fontTools.ttLib.tables._g_l_y_f import Glyph, flagXsame, flagXShort, flagYsame, flagYShort
 
 MAX_DELTA = 500
 
@@ -25,16 +27,76 @@ class BoldResult:
     added_bytes: int = 0
 
 
-def _estimate_glyph_bytes(glyph: Glyph) -> int:
-    """Estimate compiled glyf bytes from expanded outline geometry without compiling."""
-    if hasattr(glyph, "data"):
-        return len(glyph.data)
-    if glyph.numberOfContours > 0:
+def _compiled_glyph_bytes(glyph: Glyph) -> int:
+    """Compute exact compiled glyf byte length without building throwaway bytearrays."""
+    data = getattr(glyph, "data", None)
+    if data is not None:
+        return len(data)
+    n_contours = glyph.numberOfContours
+    if n_contours == 0:
+        return 0
+    if n_contours > 0:
         program = getattr(glyph, "program", None)
         instructions = len(program.getBytecode()) if program else 0
-        return 12 + 2 * glyph.numberOfContours + (5 * len(glyph.coordinates)) // 2 + instructions
-    if glyph.numberOfContours == -1:
-        return 10 + 12 * len(glyph.components)
+        # 10-byte header + 2*n_contours endPts + 2-byte instructionLength + instructions.
+        total = 12 + 2 * n_contours + instructions
+        px = 0
+        py = 0
+        last_flag = -1
+        repeat = 0
+        # Exact mirror of Glyph.compileDeltasGreedy() without allocating output bytearrays.
+        for f, (cx, cy) in zip(glyph.flags, glyph.coordinates):
+            ix = cx if isinstance(cx, int) else otRound(cx)
+            iy = cy if isinstance(cy, int) else otRound(cy)
+            dx = ix - px
+            dy = iy - py
+            px = ix
+            py = iy
+            flag = f
+            if dx == 0:
+                flag |= flagXsame
+            elif -255 <= dx <= 255:
+                flag |= flagXShort | (flagXsame if dx > 0 else 0)
+                total += 1
+            else:
+                total += 2
+            if dy == 0:
+                flag |= flagYsame
+            elif -255 <= dy <= 255:
+                flag |= flagYShort | (flagYsame if dy > 0 else 0)
+                total += 1
+            else:
+                total += 2
+            if flag == last_flag and repeat != 255:
+                repeat += 1
+                if repeat == 1:
+                    total += 1
+            else:
+                repeat = 0
+                total += 1
+            last_flag = flag
+        return total
+    if n_contours == -1:
+        total = 10
+        for comp in glyph.components:
+            total += 4  # flags + glyphIndex
+            if hasattr(comp, "firstPt"):
+                total += 2 if (0 <= comp.firstPt <= 255 and 0 <= comp.secondPt <= 255) else 4
+            else:
+                x = otRound(comp.x)
+                y = otRound(comp.y)
+                total += 2 if (-128 <= x <= 127 and -128 <= y <= 127) else 4
+            if hasattr(comp, "transform"):
+                t = [[fl2fi(v, 14) for v in row] for row in comp.transform]
+                if t[0][1] or t[1][0]:
+                    total += 8
+                elif t[0][0] != t[1][1]:
+                    total += 4
+                else:
+                    total += 2
+        if hasattr(glyph, "program"):
+            total += 2 + len(glyph.program.getBytecode())
+        return total
     return 0
 
 
@@ -60,10 +122,12 @@ def embolden(font: TTFont, delta_weight: int) -> BoldResult:
     # A composite drawn after its base glyph would otherwise be thickened twice.
     paths: dict[str, tuple[pathops.Path, int]] = {}
     for name in font.getGlyphOrder():
+        # Capture raw compiled length before draw() expands the glyph.
+        before = _compiled_glyph_bytes(glyf.glyphs[name])
         path = pathops.Path()
         glyph_set[name].draw(path.getPen(glyphSet=glyph_set))
         if list(path.contours):
-            paths[name] = (path, _estimate_glyph_bytes(glyf[name]))
+            paths[name] = (path, before)
 
     # Pass 2: stroke + union each snapshot and write the (now simple) glyph back.
     for name, (path, before) in paths.items():
@@ -84,6 +148,6 @@ def embolden(font: TTFont, delta_weight: int) -> BoldResult:
         glyf.glyphs[name] = glyph
         advance, _ = hmtx[name]
         hmtx[name] = (advance + round(w), glyph.xMin)
-        summary.added_bytes += _estimate_glyph_bytes(glyph) - before
+        summary.added_bytes += _compiled_glyph_bytes(glyph) - before
     font["hhea"].advanceWidthMax = max(a for a, _ in hmtx.metrics.values())
     return summary
