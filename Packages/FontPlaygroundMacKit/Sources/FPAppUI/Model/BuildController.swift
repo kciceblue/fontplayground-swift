@@ -20,28 +20,29 @@ import Observation
     @ObservationIgnored private var outputURL: URL?
     @ObservationIgnored private var activity: ActivityToken?
     @ObservationIgnored private var pendingOperation = false
+    @ObservationIgnored var isFreshEvaluationCount = 0
+    @ObservationIgnored var fileExistsCheckCount = 0
     public init() {}
 
     public var isFresh: Bool {
+        isFreshEvaluationCount += 1
         guard let result, let app else { return false }
-        return FileManager.default.fileExists(atPath: result.url.path) && result.spec == app.recipe.forgeSpec()
+        guard result.spec == app.forgeSpec else { return false }
+        fileExistsCheckCount += 1
+        return FileManager.default.fileExists(atPath: result.url.path)
     }
     public var isStale: Bool { result != nil && !isFresh }
     public var isUpdate: Bool {
-        installed != nil && (result == nil || !isFresh || installed?.resultID != result?.id || pendingRemoval != nil)
+        guard installed != nil else { return false }
+        return isUpdate(fresh: isFresh)
     }
     public var isBusy: Bool { state.isBusy }
     public var shownFile: URL? { state == .saved ? savedURL : (installed?.font.fileURL ?? savedURL) }
     public var snapshot: BuildControllerSnapshot {
-        .init(
-            state: state, isFresh: isFresh, isUpdate: isUpdate, installedFullName: installed?.font.fullName,
-            savedPath: savedURL?.path, hasShownFile: shownFile != nil, notice: notice,
-            notesCount: Set((lastReport?.warnings ?? []) + (lastReport?.licenceNotes.map(\.text) ?? [])).count)
+        let fresh = isFresh
+        return snapshot(fresh: fresh, update: isUpdate(fresh: fresh))
     }
-    public var licenceLines: [String] {
-        if isFresh, let result { return result.report.licenceNotes.map(\.text) }
-        return LicenceNotes.lines(for: app?.recipe.materials.filter(\.isAvailable).map(\.face) ?? [])
-    }
+    public var licenceLines: [String] { licenceLines(fresh: isFresh) }
     public var problem: String? {
         guard let app else { return nil }
         return NameValidation.problem(family: app.recipe.names.family, style: app.recipe.names.style)
@@ -49,20 +50,40 @@ import Observation
     }
     public var engineMissing: Bool { if case .unavailable = app?.engineStatus { true } else { false } }
     public var actionBarState: ActionBarState {
-        .make(
-            problem: problem, engineMissing: engineMissing,
-            glyphWarning: app?.analysis.glyphWarning.map(ModelText.glyphWarning), build: snapshot,
-            licenceLines: licenceLines, fontBookAvailable: app?.services.system.isFontBookAvailable ?? false,
-            home: NSHomeDirectory())
+        let fresh = isFresh
+        return actionBarState(fresh: fresh, update: isUpdate(fresh: fresh))
     }
     public var commands: BuildCommands {
-        let bar = actionBarState
+        let fresh = isFresh
+        let update = isUpdate(fresh: fresh)
+        let bar = actionBarState(fresh: fresh, update: update)
         return .init(
             canSaveCopy: bar.saveCopyEnabled, canInstall: bar.primaryEnabled,
             canShowInFinder: shownFile != nil,
-            canOpenInFontBook: state == .saved && isFresh && (app?.services.system.isFontBookAvailable ?? false),
+            canOpenInFontBook: state == .saved && fresh && (app?.services.system.isFontBookAvailable ?? false),
             canUninstall: installed != nil && !isBusy,
-            installTitle: isUpdate ? BuildText.update : BuildText.install)
+            installTitle: update ? BuildText.update : BuildText.install)
+    }
+    private func isUpdate(fresh: Bool) -> Bool {
+        installed != nil && (result == nil || !fresh || installed?.resultID != result?.id || pendingRemoval != nil)
+    }
+    private func snapshot(fresh: Bool, update: Bool) -> BuildControllerSnapshot {
+        .init(
+            state: state, isFresh: fresh, isUpdate: update, installedFullName: installed?.font.fullName,
+            savedPath: savedURL?.path, hasShownFile: shownFile != nil, notice: notice,
+            notesCount: Set((lastReport?.warnings ?? []) + (lastReport?.licenceNotes.map(\.text) ?? [])).count)
+    }
+    private func licenceLines(fresh: Bool) -> [String] {
+        if fresh, let result { return result.report.licenceNotes.map(\.text) }
+        return LicenceNotes.lines(for: app?.recipe.materials.filter(\.isAvailable).map(\.face) ?? [])
+    }
+    private func actionBarState(fresh: Bool, update: Bool) -> ActionBarState {
+        .make(
+            problem: problem, engineMissing: engineMissing,
+            glyphWarning: app?.analysis.glyphWarning.map(ModelText.glyphWarning),
+            build: snapshot(fresh: fresh, update: update), licenceLines: licenceLines(fresh: fresh),
+            fontBookAvailable: app?.services.system.isFontBookAvailable ?? false,
+            home: NSHomeDirectory())
     }
     private var mayStart: Bool {
         !isBusy && !pendingOperation && app?.analysis.canForge == true && problem == nil && !engineMissing
@@ -70,7 +91,7 @@ import Observation
 
     public func install() {
         guard mayStart, let app else { return }
-        let spec = app.recipe.forgeSpec()
+        let spec = app.forgeSpec
         operation { id in
             var prior = self.state
             if self.pendingRemoval != nil {
@@ -85,7 +106,7 @@ import Observation
                 postscriptName: Naming.postscriptName(family: names.family, style: names.style))
             do {
                 let conflict = try await app.services.installer.conflict(for: query)
-                guard self.current(id), app.recipe.forgeSpec() == spec else { return }
+                guard self.current(id), app.forgeSpec == spec else { return }
                 if case .replaceOurs(let font) = conflict, font.fileURL == self.installed?.font.fileURL {
                     await self.continueInstall(confirmed: conflict, prior: prior, id: id)
                 } else if conflict == .noConflict {
@@ -104,7 +125,7 @@ import Observation
             onConfirm: { [weak self] in
                 guard let self, self.current(id), self.mayStart else { return }
                 // A confirmation applies to the name and recipe it described, never to later edits.
-                guard self.app?.recipe.forgeSpec() == spec else { self.install(); return }
+                guard self.app?.forgeSpec == spec else { self.install(); return }
                 self.operation { next in await self.continueInstall(confirmed: conflict, prior: prior, id: next) }
             })
     }
@@ -238,9 +259,10 @@ import Observation
                 throw EngineError.protocolViolation("helper exited without a result", stderrTail: "")
             }
             if let previous = result { BuildOutputs.delete(previous.url, builds: services.paths.builds) }
-            result = .init(id: UUID(), url: url, report: report, spec: recipe.forgeSpec()); kept = true
+            let spec = recipe.forgeSpec()
+            result = .init(id: UUID(), url: url, report: report, spec: spec); kept = true
             lastReport = report; lastErrorDetail = nil
-            app.builtFont = .init(url: url, displayName: report.fullName, spec: recipe.forgeSpec())
+            app.builtFont = .init(url: url, displayName: report.fullName, spec: spec)
             return true
         } catch {
             guard current(id) else { return false }

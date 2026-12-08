@@ -23,6 +23,7 @@ public enum GlyphWarning: Sendable, Equatable { case nearLimit, overLimit(estima
 public struct RecipeAnalysis: Sendable, Equatable {
     public let mix: Mix
     public let plan: Plan
+    public let forgeSpec: ForgeSpec
     public let tallies: [[ScriptGroup: Int]]
     public let glyphEstimate: Int
     public let glyphWarning: GlyphWarning?

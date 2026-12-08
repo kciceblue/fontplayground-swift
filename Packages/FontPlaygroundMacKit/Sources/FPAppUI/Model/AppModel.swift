@@ -30,6 +30,8 @@ public struct CatalogStatus: Equatable, Sendable {
     @ObservationIgnored let previewController = PreviewController()
     public var recipe: Recipe { didSet { recipeDidChange(from: oldValue) } }
     public private(set) var analysis: RecipeAnalysis
+    public var forgeSpec: ForgeSpec { analysis.forgeSpec }
+    @ObservationIgnored var commandStateEvaluationCount = 0
     public internal(set) var catalogFaces: [FaceRecord] = [] {
         didSet {
             if oldValue != catalogFaces {
@@ -173,7 +175,8 @@ public struct CatalogStatus: Equatable, Sendable {
     func setFolderIssues(_ issues: [String: String]) { folderIssues = issues }
     public func displayOptionsChanged() { increaseContrast = services.system.increaseContrast }
     public var commandState: CommandState {
-        CommandState(
+        commandStateEvaluationCount += 1
+        return CommandState(
             recipe: recipe, isBuilding: isBuilding, catalogIsEmpty: catalogFaces.isEmpty,
             isScanning: catalogStatus.isScanning, engineStatus: engineStatus, previewPointSize: previewPointSize,
             colourByFont: colourByFont, inspectorPresented: inspectorPresented, helpAvailable: services.helpURL != nil,
