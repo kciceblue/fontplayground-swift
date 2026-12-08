@@ -24,15 +24,16 @@ extension Recipe {
     public func analyze() -> RecipeAnalysis {
         let rules = scriptRules()
         let mix = mix(scriptRules: rules), plan = mix.plan()
+        let spec = forgeSpec(scriptRules: rules)
         let tallies = plan.tallies()
         let estimate = materials.isEmpty ? 0 : GlyphBudget.estimate(faces: materials.map(\.face), plan: plan)
         let warning: GlyphWarning? =
             estimate > GlyphBudget.maxGlyphs
             ? .overLimit(estimate: estimate)
             : estimate > GlyphBudget.warnAt ? .nearLimit : nil
-        let problems = buildProblems(scriptRules: rules, glyphEstimate: estimate)
+        let problems = buildProblems(scriptRules: rules, forgeSpec: spec, glyphEstimate: estimate)
         return RecipeAnalysis(
-            mix: mix, plan: plan, tallies: tallies, glyphEstimate: estimate, glyphWarning: warning,
+            mix: mix, plan: plan, forgeSpec: spec, tallies: tallies, glyphEstimate: estimate, glyphWarning: warning,
             problems: problems, missingSampleCharacters: mix.missingCharacters(in: sampleText))
     }
 
@@ -42,16 +43,17 @@ extension Recipe {
             return previous
         case .sampleTextOnly:
             return RecipeAnalysis(
-                mix: previous.mix, plan: previous.plan, tallies: previous.tallies,
+                mix: previous.mix, plan: previous.plan, forgeSpec: previous.forgeSpec, tallies: previous.tallies,
                 glyphEstimate: previous.glyphEstimate, glyphWarning: previous.glyphWarning,
                 problems: previous.problems,
                 missingSampleCharacters: previous.mix.missingCharacters(in: sampleText))
         case .adjustmentsOrNames:
             let rules = previous.mix.rules
             let mix = mix(scriptRules: rules)
-            let problems = buildProblems(scriptRules: rules, glyphEstimate: previous.glyphEstimate)
+            let spec = forgeSpec(scriptRules: rules)
+            let problems = buildProblems(scriptRules: rules, forgeSpec: spec, glyphEstimate: previous.glyphEstimate)
             return RecipeAnalysis(
-                mix: mix, plan: previous.plan, tallies: previous.tallies,
+                mix: mix, plan: previous.plan, forgeSpec: spec, tallies: previous.tallies,
                 glyphEstimate: previous.glyphEstimate, glyphWarning: previous.glyphWarning,
                 problems: problems, missingSampleCharacters: mix.missingCharacters(in: sampleText))
         case .full:
@@ -66,13 +68,15 @@ extension Recipe {
             }
     }
 
-    private func buildProblems(scriptRules rules: [ScriptGroup: Int], glyphEstimate estimate: Int) -> [RecipeProblem] {
+    private func buildProblems(
+        scriptRules rules: [ScriptGroup: Int], forgeSpec spec: ForgeSpec, glyphEstimate estimate: Int
+    ) -> [RecipeProblem] {
         guard !materials.isEmpty else { return [.empty] }
         var problems: [RecipeProblem] = []
         for (index, material) in materials.enumerated() where !material.isAvailable {
             problems.append(.materialUnavailable(index: index, material.availability))
         }
-        problems += SpecValidation.problems(forgeSpec(scriptRules: rules), faces: materials.map(\.face))
+        problems += SpecValidation.problems(spec, faces: materials.map(\.face))
         // ENGINE-2 / S7: inspect explicit rules and raw coverage. A plan already excludes unshaped scalars.
         for group in ScriptGroup.allCases where group.needsShaping {
             guard let index = rules[group], materials.indices.contains(index), materials[index].isAvailable

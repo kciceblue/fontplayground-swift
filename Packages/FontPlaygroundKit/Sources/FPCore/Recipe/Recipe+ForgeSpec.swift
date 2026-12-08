@@ -1,6 +1,8 @@
 import Foundation
 
 extension Recipe {
+    @TaskLocal public static var forgeSpecObserver: (@Sendable () -> Void)?
+
     public func scriptRules() -> [ScriptGroup: Int] {
         RuleResolver.resolveRules(
             order: keys, pins: pins,
@@ -35,7 +37,8 @@ extension Recipe {
     }
 
     func forgeSpec(scriptRules rules: [ScriptGroup: Int]) -> ForgeSpec {
-        ForgeSpec(
+        Self.forgeSpecObserver?()
+        return ForgeSpec(
             materials: materials.map {
                 ForgeSpec.MaterialSpec(
                     path: $0.face.path, index: $0.face.index, weight: $0.weight, scale: $0.scale,

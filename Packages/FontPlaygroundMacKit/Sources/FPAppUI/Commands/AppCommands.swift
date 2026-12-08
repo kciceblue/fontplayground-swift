@@ -5,34 +5,36 @@ public struct AppCommands: Commands {
     public init(model: AppModel) { self.model = model }
     public static var menuOrder: [MenuCommand] { MenuCommand.allCases }
     public var body: some Commands {
-        CommandGroup(replacing: .appInfo) { items(.appInfo) }
-        CommandGroup(replacing: .newItem) { items(.newItem) }
-        CommandGroup(before: .saveItem) { items(.beforeSaveItem) }
-        CommandGroup(after: .pasteboard) { items(.afterPasteboard) }
+        let state = model.commandState
+        CommandGroup(replacing: .appInfo) { items(.appInfo, state: state) }
+        CommandGroup(replacing: .newItem) { items(.newItem, state: state) }
+        CommandGroup(before: .saveItem) { items(.beforeSaveItem, state: state) }
+        CommandGroup(after: .pasteboard) { items(.afterPasteboard, state: state) }
         CommandGroup(before: .toolbar) {
-            items(.beforeToolbar); Menu(ShellText.sampleText) { items(.sampleSubmenu) }
+            items(.beforeToolbar, state: state)
+            Menu(ShellText.sampleText) { items(.sampleSubmenu, state: state) }
         }
         SidebarCommands()
         CommandMenu(ShellText.fontMenu) {
-            command(.chooseMainFont)
-            Menu(ShellText.addFontFor) { items(.addFontForSubmenu) }.disabled(!model.commandState.canAddFontFor)
+            command(.chooseMainFont, state: state)
+            Menu(ShellText.addFontFor) { items(.addFontForSubmenu, state: state) }.disabled(!state.canAddFontFor)
             Divider()
-            command(.advanced)
+            command(.advanced, state: state)
         }
-        CommandGroup(replacing: .help) { items(.help) }
+        CommandGroup(replacing: .help) { items(.help, state: state) }
     }
-    @ViewBuilder private func items(_ placement: MenuPlacement) -> some View {
+    @ViewBuilder private func items(_ placement: MenuPlacement, state: CommandState) -> some View {
         ForEach(Self.menuOrder.filter { $0.placement == placement }, id: \.self) { item in
             if item == .addFontForAnyLanguage { Divider() }
-            command(item)
+            command(item, state: state)
         }
     }
-    @ViewBuilder private func command(_ item: MenuCommand) -> some View {
+    @ViewBuilder func command(_ item: MenuCommand, state: CommandState) -> some View {
         if item == .colourByFont {
             Toggle(ShellText.colourByFont, isOn: $model.colourByFont)
         } else {
-            Button(model.commandState.title(item)) { perform(item) }.keyboardShortcut(item.shortcut).disabled(
-                !model.commandState.isEnabled(item))
+            Button(state.title(item)) { perform(item) }.keyboardShortcut(item.shortcut).disabled(
+                !state.isEnabled(item))
         }
     }
     private func perform(_ item: MenuCommand) {
