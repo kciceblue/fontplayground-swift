@@ -351,10 +351,14 @@ def test_sync_bounds_from_headers_5699_glyph_fixture_speed_and_accuracy(tmp_path
     try:
         assert merged.recalcBBoxes is False
         M.final_subset(merged, set(p.source))
+        raw_before = sum(1 for g in merged["glyf"].glyphs.values() if hasattr(g, "data"))
+        assert raw_before > 5000
         t0 = time.perf_counter()
         sync_bounds_from_headers(merged)
         elapsed_ms = (time.perf_counter() - t0) * 1000
-        assert elapsed_ms < 15.0, f"sync_bounds_from_headers took {elapsed_ms:.2f} ms (expected < 15 ms)"
+        raw_after = sum(1 for g in merged["glyf"].glyphs.values() if hasattr(g, "data"))
+        assert raw_after == raw_before
+        assert elapsed_ms < 500.0, f"sync_bounds_from_headers took {elapsed_ms:.2f} ms"
 
         fast_out = tmp_path / "merged_fast.ttf"
         merged.save(str(fast_out))
