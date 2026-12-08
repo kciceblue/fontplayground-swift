@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import array
+import struct
+import sys
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -28,6 +31,18 @@ COLOR_TABLES = ("COLR", "CBDT", "sbix", "SVG ")
 # Japanese, Korean; any other language follows by language ID.
 LOCAL_LANGS = (0x804, 0x1004, 0x404, 0xC04, 0x1404, 0x411, 0x412)
 MAC_LANG_TO_LCID = {33: 0x804, 19: 0x404, 11: 0x411, 23: 0x412}
+# Matches TTFont.getBestCmap() / HarfBuzz subtable selection order.
+_CMAP_PREFERENCES = (
+    (3, 10),
+    (0, 6),
+    (0, 4),
+    (3, 1),
+    (0, 3),
+    (0, 2),
+    (0, 1),
+    (0, 0),
+)
+_CMAP_MIN_HEADER_SIZE = {0: 6, 2: 6, 4: 6, 6: 6, 12: 16, 13: 16, 14: 10}
 
 
 @dataclass(frozen=True)
@@ -259,6 +274,146 @@ def is_apple_kern(font: TTFont) -> bool:
         return False
 
 
+def _parse_cmap_format_4(subtable: memoryview) -> frozenset[int] | None:
+    if len(subtable) < 14:
+        return None
+    (seg_count_x2,) = struct.unpack_from(">H", subtable, 6)
+    if seg_count_x2 % 2 != 0 or seg_count_x2 == 0:
+        return None
+    seg_count = seg_count_x2 // 2
+    body = subtable[14:]
+    if len(body) % 2 != 0 or len(body) // 2 < 4 * seg_count + 1:
+        return None
+
+    all_codes = array.array("H")
+    all_codes.frombytes(body)
+    if sys.byteorder != "big":
+        all_codes.byteswap()
+
+    end_code = all_codes[:seg_count]
+    start_code = all_codes[seg_count + 1 : 2 * seg_count + 1]  # +1 skips reservedPad
+    id_delta = all_codes[2 * seg_count + 1 : 3 * seg_count + 1]
+    id_range_offset = all_codes[3 * seg_count + 1 : 4 * seg_count + 1]
+    glyph_index_array = all_codes[4 * seg_count + 1 :]
+    len_gi = len(glyph_index_array)
+
+    codepoints: set[int] = set()
+    for i in range(seg_count - 1):  # skip the 0xFFFF sentinel segment
+        start = start_code[i]
+        end = end_code[i]
+        delta = id_delta[i]
+        range_offset = id_range_offset[i]
+        if range_offset == 0:
+            zero_cp = (-delta) & 0xFFFF
+            if start <= zero_cp <= end:
+                codepoints.update(range(start, zero_cp))
+                codepoints.update(range(zero_cp + 1, end + 1))
+            else:
+                codepoints.update(range(start, end + 1))
+        else:
+            partial = range_offset // 2 - start + i - seg_count
+            for char_code in range(start, end + 1):
+                index = char_code + partial
+                if not 0 <= index < len_gi:
+                    return None
+                gid = glyph_index_array[index]
+                if gid != 0 and (gid + delta) & 0xFFFF != 0:
+                    codepoints.add(char_code)
+    return frozenset(codepoints)
+
+
+def _parse_cmap_format_12(subtable: memoryview) -> frozenset[int] | None:
+    if len(subtable) < 16:
+        return None
+    (n_groups,) = struct.unpack_from(">L", subtable, 12)
+    groups_bytes = n_groups * 12
+    if 16 + groups_bytes > len(subtable):
+        return None
+
+    groups = array.array("I")
+    groups.frombytes(subtable[16 : 16 + groups_bytes])
+    if sys.byteorder != "big":
+        groups.byteswap()
+
+    codepoints: set[int] = set()
+    last_end = 0
+    for i in range(0, len(groups), 3):
+        start_cp = groups[i]
+        end_cp = groups[i + 1]
+        start_gid = groups[i + 2]
+        if end_cp > 0x10FFFF:
+            end_cp = 0x10FFFF
+        if start_cp > end_cp or start_cp < last_end:
+            continue
+        last_end = end_cp
+        if start_gid == 0:
+            start_cp += 1
+            if start_cp > end_cp:
+                continue
+        codepoints.update(range(start_cp, end_cp + 1))
+    return frozenset(codepoints)
+
+
+def _raw_unicode_codepoints(data: bytes) -> frozenset[int] | None:
+    """Parse raw cmap bytes for format 4/12 without loading glyph names; None means fall back."""
+    view = memoryview(data)
+    data_len = len(view)
+    if data_len < 4:
+        return None
+    _version, num_subtables = struct.unpack_from(">HH", view, 0)
+    if 4 + num_subtables * 8 > data_len:
+        return None
+
+    # Validate every directory record to match table__c_m_a_p.decompile() error handling,
+    # keeping only the first record for each (platformID, platEncID) like getcmap().
+    records: dict[tuple[int, int], tuple[int, int, int]] = {}
+    for i in range(num_subtables):
+        platform_id, plat_enc_id, offset = struct.unpack_from(">HHL", view, 4 + i * 8)
+        if offset + 4 > data_len:
+            return None
+        fmt, length = struct.unpack_from(">HH", view, offset)
+        if fmt in (8, 10, 12, 13):
+            if offset + 8 > data_len:
+                return None
+            fmt, _reserved, length = struct.unpack_from(">HHL", view, offset)
+        elif fmt in (14, 15):
+            if offset + 6 > data_len:
+                return None
+            fmt, length = struct.unpack_from(">HL", view, offset)
+        if length == 0:
+            continue
+        min_header = _CMAP_MIN_HEADER_SIZE.get(fmt, 0)
+        if length < min_header or offset + length > data_len:
+            return None
+        key = (platform_id, plat_enc_id)
+        if key not in records:
+            records[key] = (fmt, offset, length)
+
+    for key in _CMAP_PREFERENCES:
+        match = records.get(key)
+        if match is not None:
+            fmt, offset, length = match
+            subtable = view[offset : offset + length]
+            if fmt == 4:
+                return _parse_cmap_format_4(subtable)
+            if fmt == 12:
+                return _parse_cmap_format_12(subtable)
+            return None
+    return frozenset()
+
+
+def unicode_codepoints(font: TTFont) -> frozenset[int]:
+    """Read Unicode code points from raw cmap bytes so scanning avoids CFF/post decompilation."""
+    if "DMAP" not in font and font.reader is not None and "cmap" in font.reader:
+        try:
+            raw = _raw_unicode_codepoints(font.reader["cmap"])
+        except Exception:
+            raw = None
+        if raw is not None:
+            return raw
+    return frozenset(font.getBestCmap() or {})
+
+
 def _is_forged(name) -> bool:
     return (name.getDebugName(0) or "").startswith(FORGED_NOTICE)
 
@@ -301,7 +456,7 @@ def _face(font: TTFont, path: Path, index: int, is_collection: bool, size: int, 
     family = _best_name(name, (21, 16, 1)) or path.stem
     style = _best_name(name, (22, 17, 2)) or "Regular"
     postscript_name = (name.getDebugName(6) or "").strip() or None
-    codepoints = frozenset(font.getBestCmap() or {})
+    codepoints = unicode_codepoints(font)
     ot_gsub, ot_gpos = script_tags(font, "GSUB"), script_tags(font, "GPOS")
     unshaped = unshaped_codepoints(codepoints, ot_gsub, ot_gpos)
     glyph_count = int(font["maxp"].numGlyphs)
