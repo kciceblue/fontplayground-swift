@@ -196,15 +196,17 @@ public actor CatalogStore: FontCataloging {
             }
             if !batch.isEmpty { batches.append(batch) }
             let engine = self.engine
+            let concurrentBatches = min(max(1, configuration.maxConcurrentScans), batches.count)
+            let workerBudget = Self.scanWorkerBudget(concurrentBatches: concurrentBatches)
             var done = 0
             var lastPublish = ContinuousClock.now
             try await withThrowingTaskGroup(of: BatchResult.self) { group in
                 var next = 0
                 func enqueue() {
                     let files = batches[next]; next += 1
-                    group.addTask { try await Self.scan(files, engine: engine) }
+                    group.addTask { try await Self.scan(files, engine: engine, maxWorkers: workerBudget) }
                 }
-                for _ in 0..<min(max(1, configuration.maxConcurrentScans), batches.count) { enqueue() }
+                for _ in 0..<concurrentBatches { enqueue() }
                 while let result = try await group.next() {
                     try Task.checkCancellation()
                     merge(result); completed += result.files; done += result.files.count
@@ -258,11 +260,20 @@ public actor CatalogStore: FontCataloging {
         default: false
         }
     }
-    private static func scan(_ files: [DiscoveredFile], engine: any EngineRunning) async throws -> BatchResult {
+    /// Caps per-helper worker processes so concurrent scan batches never oversubscribe CPU cores or RAM.
+    static func scanWorkerBudget(
+        concurrentBatches: Int, processorCount: Int = ProcessInfo.processInfo.activeProcessorCount
+    ) -> Int {
+        let totalBudget = min(4, max(1, processorCount))
+        return max(1, totalBudget / max(1, concurrentBatches))
+    }
+    private static func scan(
+        _ files: [DiscoveredFile], engine: any EngineRunning, maxWorkers: Int
+    ) async throws -> BatchResult {
         var result = BatchResult(files: files)
         let paths = Set(files.map(\.path))
         do {
-            for try await event in engine.scan(files: files.map(\.path)) {
+            for try await event in engine.scan(files: files.map(\.path), maxWorkers: maxWorkers) {
                 try Task.checkCancellation()
                 switch event {
                 case .face(let face): if paths.contains(face.path) { result.faces[face.path, default: []].append(face) }
@@ -289,7 +300,7 @@ public actor CatalogStore: FontCataloging {
                 let middle = max(1, unresolved.count / 2)
                 for half in [Array(unresolved.prefix(middle)), Array(unresolved.dropFirst(middle))] where !half.isEmpty
                 {
-                    let retry = try await scan(half, engine: engine)
+                    let retry = try await scan(half, engine: engine, maxWorkers: maxWorkers)
                     result.faces.merge(retry.faces) { _, new in new };
                     result.errors.merge(retry.errors) { _, new in new }
                 }
@@ -317,7 +328,7 @@ public actor CatalogStore: FontCataloging {
             result = BatchResult(
                 files: [file], faces: [path: entry.faces], errors: entry.error.map { [path: $0] } ?? [:])
         } else {
-            do { result = try await Self.scan([file], engine: engine) } catch {
+            do { result = try await Self.scan([file], engine: engine, maxWorkers: 1) } catch {
                 result = BatchResult(
                     files: [file], errors: [path: .init(code: "helper_failed", message: String(describing: error))])
             }

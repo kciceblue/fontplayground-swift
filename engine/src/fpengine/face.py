@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import array
+import os
 import struct
 import sys
 from dataclasses import dataclass
@@ -440,7 +441,15 @@ def source_notices(name) -> tuple[tuple[int, str], ...]:
     return tuple(notices)
 
 
-def _face(font: TTFont, path: Path, index: int, is_collection: bool, size: int, mtime: float) -> FontFace:
+def _face(
+    font: TTFont,
+    path: Path,
+    index: int,
+    is_collection: bool,
+    size: int,
+    mtime: float,
+    real_path: str | None = None,
+) -> FontFace:
     name = font["name"]
     fvar = font["fvar"] if "fvar" in font else None
     os2 = font["OS/2"] if "OS/2" in font else None
@@ -505,45 +514,52 @@ def _face(font: TTFont, path: Path, index: int, is_collection: bool, size: int, 
         vendor_id=vendor,
         licence_notice=normalise_notice(_best_name(name, (13,)) or _best_name(name, (0,))),
         licence_class=classify_licence(
-            licence_texts=licences, copyright_texts=copyrights, vendor_id=vendor, path=str(path), forged=forged
+            licence_texts=licences,
+            copyright_texts=copyrights,
+            vendor_id=vendor,
+            path=str(path),
+            real_path=real_path,
+            forged=forged,
         ),
         licence_classes=carried if len(carried) > 1 else (),
     )
 
 
-def read_faces(path: str | Path) -> list[FontFace]:
+def read_faces(path: str | Path, *, stat_result: os.stat_result | None = None) -> list[FontFace]:
     """Read every face in a font file. Raises on unreadable files."""
     p = Path(path)
-    st = p.stat()
+    st = p.stat() if stat_result is None else stat_result
+    real_path = os.path.realpath(p)
     if p.suffix.lower() in (".ttc", ".otc"):
         coll = TTCollection(str(p), lazy=True)
         try:
-            return [_face(f, p, i, True, st.st_size, st.st_mtime) for i, f in enumerate(coll.fonts)]
+            return [_face(f, p, i, True, st.st_size, st.st_mtime, real_path) for i, f in enumerate(coll.fonts)]
         finally:
             coll.close()
     font = TTFont(str(p), lazy=True)
     try:
-        return [_face(font, p, 0, False, st.st_size, st.st_mtime)]
+        return [_face(font, p, 0, False, st.st_size, st.st_mtime, real_path)]
     finally:
         font.close()
 
 
-def read_face(path: str | Path, index: int) -> FontFace:
+def read_face(path: str | Path, index: int, *, stat_result: os.stat_result | None = None) -> FontFace:
     """Read only the requested face; IndexError carries the available face count."""
     p = Path(path)
-    st = p.stat()
+    st = p.stat() if stat_result is None else stat_result
+    real_path = os.path.realpath(p)
     if p.suffix.lower() in (".ttc", ".otc"):
         coll = TTCollection(str(p), lazy=True)
         try:
             if not 0 <= index < len(coll.fonts):
                 raise IndexError(len(coll.fonts))
-            return _face(coll.fonts[index], p, index, True, st.st_size, st.st_mtime)
+            return _face(coll.fonts[index], p, index, True, st.st_size, st.st_mtime, real_path)
         finally:
             coll.close()
     if index != 0:
         raise IndexError(1)
     font = TTFont(str(p), lazy=True)
     try:
-        return _face(font, p, 0, False, st.st_size, st.st_mtime)
+        return _face(font, p, 0, False, st.st_size, st.st_mtime, real_path)
     finally:
         font.close()

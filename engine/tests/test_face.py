@@ -112,3 +112,28 @@ def test_counts_fall_back_to_the_codepoints():
     face = fake_face(cps("ab漢"))
     assert face.group_counts == ()
     assert face.counts["latin"] == 2 and face.counts["han"] == 1 and face.scripts == ["latin", "han"]
+
+
+def test_read_faces_reuses_stat_result_and_calls_realpath_once_per_ttc(font_dir, monkeypatch):
+    import os
+    from pathlib import Path
+
+    ttc = font_dir / "T.ttc"
+    st = os.stat(ttc)
+    realpath_calls: list[str] = []
+    real_realpath = os.path.realpath
+
+    def fail_stat(self, *args, **kwargs):
+        raise AssertionError("Path.stat() should not be called when stat_result is provided")
+
+    def count_realpath(path):
+        realpath_calls.append(os.fspath(path))
+        return real_realpath(path)
+
+    monkeypatch.setattr(Path, "stat", fail_stat)
+    monkeypatch.setattr(os.path, "realpath", count_realpath)
+
+    faces = read_faces(ttc, stat_result=st)
+    assert len(faces) == 2
+    assert all(f.size == st.st_size and f.mtime == st.st_mtime for f in faces)
+    assert len(realpath_calls) <= 1

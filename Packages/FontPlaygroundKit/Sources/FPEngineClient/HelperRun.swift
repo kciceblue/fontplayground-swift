@@ -8,6 +8,7 @@ final class HelperRun: @unchecked Sendable {
     private let command: String
     private let request: Data
     private let outputDirectory: URL?
+    private let extraEnvironment: [String: String]
     private let onEvent: @Sendable (DecodedEvent) -> Void
     private let onSkippedEvent: @Sendable () -> Void
     private let onFinish: @Sendable (Result<EngineHello?, EngineError>, Int) -> Void
@@ -32,6 +33,7 @@ final class HelperRun: @unchecked Sendable {
 
     init(
         configuration: EngineConfiguration, command: String, request: Data, outputDirectory: URL? = nil,
+        extraEnvironment: [String: String] = [:],
         onEvent: @escaping @Sendable (DecodedEvent) -> Void,
         onSkippedEvent: @escaping @Sendable () -> Void = {},
         onFinish: @escaping @Sendable (Result<EngineHello?, EngineError>, Int) -> Void
@@ -40,6 +42,7 @@ final class HelperRun: @unchecked Sendable {
         self.command = command
         self.request = request
         self.outputDirectory = outputDirectory
+        self.extraEnvironment = extraEnvironment
         self.onEvent = onEvent
         self.onSkippedEvent = onSkippedEvent
         self.onFinish = onFinish
@@ -58,6 +61,7 @@ final class HelperRun: @unchecked Sendable {
         child.currentDirectoryURL = URL(fileURLWithPath: "/")
         var environment = ProcessInfo.processInfo.environment.merging(configuration.launch.environment) { _, new in new
         }
+        environment.merge(extraEnvironment) { _, new in new }
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         do {
             if let directory = configuration.temporaryDirectory {
