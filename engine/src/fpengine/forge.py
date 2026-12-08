@@ -2,8 +2,16 @@
 
 from __future__ import annotations
 
+import logging
+import multiprocessing
+import os
+import queue
+import sys
 import tempfile
+import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from multiprocessing.process import BaseProcess
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
@@ -13,11 +21,302 @@ from fpengine.licence import EMBEDDING_NOTES, FS_LABELS, LICENCE_NOTES, NOTICE_I
 from fpengine.naming import ForgeStamp, clean_name, new_stamp, postscript_name
 from fpengine.planner import plan, source_of
 from fpengine.prepare import PreparedFont, prepare
+from fpengine.protocol import cancel, watchdog
 from fpengine.scripts import GROUP_IDS, groups_covered
 from fpengine.shaping import SCRIPT_SHAPING, explain_unshaped, join_names, responsible_scripts, rule_errors
-from fpengine.spec import ForgeError, ForgeReport, ForgeSpec, Issue, LicenceNote, MaterialReport, Plan
+from fpengine.spec import ForgeError, ForgeReport, ForgeSpec, Issue, LicenceNote, MaterialReport, MaterialSpec, Plan
 
 ProgressFn = Callable[[str, float], None]
+_default_prepare = prepare
+PARALLEL_PREPARE_THRESHOLD = 0.40  # estimated seconds of parallelisable work to beat macOS spawn startup
+DEFAULT_PREPARE_WORKERS = 2
+_PREPARE_POLL_INTERVAL = 0.05
+_WORKER_TERMINATE_TIMEOUT = 0.2
+
+
+@dataclass(frozen=True)
+class _PrepareTask:
+    index: int
+    material: MaterialSpec
+    codepoints: set[int]
+    target_upem: int
+    weight: int | None
+    scale: float
+    workdir: str
+
+
+@dataclass(frozen=True)
+class _PrepareError:
+    stage: str
+    material: str | None
+    message: str
+    code: str | None
+    material_index: int | None
+
+
+@dataclass(frozen=True)
+class _PrepareResult:
+    index: int
+    prepared: PreparedFont | None = None
+    error: _PrepareError | None = None
+
+
+def _estimate_material_prepare_cost(
+    material: MaterialSpec, assigned_count: int, target_upem: int, weight: int | None, scale: float
+) -> float:
+    """Rough preparation cost in seconds for deciding whether spawn parallelism beats startup overhead."""
+    if assigned_count <= 0:
+        return 0.0
+    face = material.face
+    cost = assigned_count * 0.00012
+    if face.outline == "CFF":
+        cost += assigned_count * 0.00015
+    if face.is_variable:
+        cost += 0.15 + assigned_count * 0.00015
+    if weight is not None and not face.has_wght_axis and weight - face.weight_class >= 50:
+        cost += assigned_count * 0.00045
+    if round(target_upem * scale) != face.upem:
+        cost += assigned_count * 0.00005
+    return cost
+
+
+def _should_parallel_prepare(spec: ForgeSpec, p: Plan, target_upem: int) -> bool:
+    """Enable bounded spawn preparation only when 2+ active materials have enough overlap to beat spawn cost."""
+    if prepare is not _default_prepare:
+        return False
+    costs = [
+        _estimate_material_prepare_cost(
+            material, len(p.assignments[i]), target_upem, spec.resolved_weight(i), spec.resolved_scale(i)
+        )
+        for i, material in enumerate(spec.materials)
+    ]
+    active = sum(1 for i in range(len(spec.materials)) if p.assignments[i])
+    if active < 2:
+        return False
+    total = sum(costs)
+    overlap = min(total - max(costs), total / 2.0)
+    return overlap >= PARALLEL_PREPARE_THRESHOLD
+
+
+def _prepare_worker(task_queue, result_queue, workdir_str: str, prepare_fn) -> None:
+    """Top-level spawn worker: prepare disjoint materials and return PreparedFont metadata or structured errors."""
+    try:
+        os.dup2(sys.stderr.fileno(), 1)
+    except (OSError, ValueError, AttributeError):
+        pass
+    sys.stdout = sys.stderr
+    log_level = os.environ.get("FPENGINE_LOG", "info").lower()
+    logging.getLogger("fontTools").setLevel(logging.WARNING if log_level == "debug" else logging.ERROR)
+    watchdog.start_parent_watchdog()
+    tempfile.tempdir = workdir_str
+    try:
+        while True:
+            task: _PrepareTask | None = task_queue.get()
+            if task is None:
+                return
+            try:
+                pf = prepare_fn(
+                    task.material,
+                    task.codepoints,
+                    task.target_upem,
+                    task.weight,
+                    task.scale,
+                    Path(task.workdir),
+                    task.index,
+                )
+                result_queue.put(_PrepareResult(index=task.index, prepared=pf))
+            except ForgeError as exc:
+                result_queue.put(
+                    _PrepareResult(
+                        index=task.index,
+                        error=_PrepareError(
+                            exc.stage,
+                            exc.material,
+                            exc.message,
+                            exc.code,
+                            task.index if exc.material_index is None else exc.material_index,
+                        ),
+                    )
+                )
+                return
+            except Exception as exc:
+                result_queue.put(
+                    _PrepareResult(
+                        index=task.index,
+                        error=_PrepareError(
+                            "prepare",
+                            task.material.face.display_name,
+                            f"{type(exc).__name__}: {exc}",
+                            None,
+                            task.index,
+                        ),
+                    )
+                )
+                return
+    except KeyboardInterrupt:
+        return
+
+
+def _stop_workers(workers: Sequence[BaseProcess], timeout: float = _WORKER_TERMINATE_TIMEOUT) -> None:
+    """Terminate all workers, wait briefly, then kill and join any survivors before temp cleanup."""
+    with cancel.critical():
+        for worker in workers:
+            if worker.is_alive():
+                try:
+                    worker.terminate()
+                except OSError:
+                    pass
+        deadline = time.monotonic() + timeout
+        for worker in workers:
+            if worker.is_alive():
+                worker.join(max(0.0, deadline - time.monotonic()))
+        for worker in workers:
+            if worker.is_alive():
+                try:
+                    worker.kill()
+                except OSError:
+                    pass
+        for worker in workers:
+            worker.join()
+
+
+def _join_workers_interruptible(workers: Sequence[BaseProcess]) -> None:
+    """Join finished workers in short cancel-checked slices so memory is reclaimed before merge_fonts."""
+    while True:
+        cancel.checkpoint()
+        alive = [worker for worker in workers if worker.is_alive()]
+        if not alive:
+            break
+        alive[0].join(_PREPARE_POLL_INTERVAL)
+    for worker in workers:
+        worker.join()
+
+
+def _close_queues(*queues, cancel_join: bool = False) -> None:
+    for q in queues:
+        if cancel_join:
+            q.cancel_join_thread()
+        q.close()
+        if not cancel_join:
+            q.join_thread()
+
+
+def _prepare_serial(
+    spec: ForgeSpec, p: Plan, target_upem: int, workdir: Path, report_progress: ProgressFn
+) -> list[PreparedFont]:
+    prepared: list[PreparedFont] = []
+    n = len(spec.materials)
+    for i, m in enumerate(spec.materials):
+        report_progress(f"prepare:{m.face.display_name}", 0.05 + 0.6 * i / n)
+        try:
+            prepared.append(
+                prepare(m, p.assignments[i], target_upem, spec.resolved_weight(i), spec.resolved_scale(i), workdir, i)
+            )
+        except ForgeError as e:
+            if e.material_index is None:
+                e.material_index = i
+            raise
+        except Exception as e:
+            raise ForgeError("prepare", m.face.display_name, f"{type(e).__name__}: {e}", material_index=i) from e
+    return prepared
+
+
+def _prepare_parallel(
+    spec: ForgeSpec,
+    p: Plan,
+    target_upem: int,
+    workdir: Path,
+    report_progress: ProgressFn,
+    *,
+    max_workers: int = DEFAULT_PREPARE_WORKERS,
+    prepare_fn=None,
+) -> list[PreparedFont]:
+    n = len(spec.materials)
+    active = sum(1 for i in range(n) if p.assignments[i])
+    worker_count = min(max(active, 1), max_workers, n)
+    fn = prepare if prepare_fn is None else prepare_fn
+    ctx = multiprocessing.get_context("spawn")
+    task_queue = ctx.Queue()
+    result_queue = ctx.Queue()
+    workers: list[BaseProcess] = []
+    prepared: list[PreparedFont | None] = [None] * n
+    workdir_str = str(workdir)
+    order = sorted(
+        range(n),
+        key=lambda i: (
+            -_estimate_material_prepare_cost(
+                spec.materials[i], len(p.assignments[i]), target_upem, spec.resolved_weight(i), spec.resolved_scale(i)
+            ),
+            i,
+        ),
+    )
+    cancelled_or_failed = False
+    try:
+        for i in order:
+            m = spec.materials[i]
+            task_queue.put(
+                _PrepareTask(
+                    index=i,
+                    material=m,
+                    codepoints=p.assignments[i],
+                    target_upem=target_upem,
+                    weight=spec.resolved_weight(i),
+                    scale=spec.resolved_scale(i),
+                    workdir=workdir_str,
+                )
+            )
+        for _ in range(worker_count):
+            task_queue.put(None)
+        report_progress(f"prepare:{spec.materials[0].face.display_name}", 0.05)
+        next_progress = 1
+        for _ in range(worker_count):
+            cancel.checkpoint()
+            worker = ctx.Process(target=_prepare_worker, args=(task_queue, result_queue, workdir_str, fn))
+            worker.start()
+            workers.append(worker)
+        completed = 0
+        while completed < n:
+            cancel.checkpoint()
+            try:
+                res: _PrepareResult = result_queue.get(timeout=_PREPARE_POLL_INTERVAL)
+            except queue.Empty:
+                crashed = [w for w in workers if w.exitcode is not None and w.exitcode != 0]
+                if crashed or all(not w.is_alive() for w in workers):
+                    try:
+                        res = result_queue.get_nowait()
+                    except queue.Empty:
+                        code = crashed[0].exitcode if crashed else 0
+                        raise ForgeError(
+                            "prepare", None, f"prepare worker exited unexpectedly (exit code {code})"
+                        ) from None
+                else:
+                    continue
+            if res.error is not None:
+                raise ForgeError(
+                    res.error.stage,
+                    res.error.material,
+                    res.error.message,
+                    code=res.error.code,
+                    material_index=res.error.material_index,
+                )
+            assert res.prepared is not None
+            prepared[res.index] = res.prepared
+            completed += 1
+            if next_progress < n:
+                report_progress(
+                    f"prepare:{spec.materials[next_progress].face.display_name}", 0.05 + 0.6 * next_progress / n
+                )
+                next_progress += 1
+        _join_workers_interruptible(workers)
+    except BaseException:
+        cancelled_or_failed = True
+        _stop_workers(workers)
+        raise
+    finally:
+        _close_queues(task_queue, result_queue, cancel_join=cancelled_or_failed)
+    return [part for part in prepared if part is not None]
+
+
 _AAT_NOTES = {
     "morx": (
         "aat_morx_dropped",
@@ -205,20 +504,10 @@ def forge(
     out = Path(output_path)
     with tempfile.TemporaryDirectory(prefix="fontplayground-") as tmp:
         workdir = Path(tmp)
-        prepared: list[PreparedFont] = []
-        n = len(spec.materials)
-        for i, m in enumerate(spec.materials):
-            report_progress(f"prepare:{m.face.display_name}", 0.05 + 0.6 * i / n)
-            try:
-                prepared.append(
-                    prepare(
-                        m, p.assignments[i], base.face.upem, spec.resolved_weight(i), spec.resolved_scale(i), workdir, i
-                    )
-                )
-            except ForgeError:
-                raise
-            except Exception as e:
-                raise ForgeError("prepare", m.face.display_name, f"{type(e).__name__}: {e}") from e
+        if _should_parallel_prepare(spec, p, base.face.upem):
+            prepared = _prepare_parallel(spec, p, base.face.upem, workdir, report_progress)
+        else:
+            prepared = _prepare_serial(spec, p, base.face.upem, workdir, report_progress)
         notices, notices_left_out = _carried_notices(p, prepared, M.notice_budget(spec, stamp, licence_description))
         report_progress("merge", 0.7)
         try:
