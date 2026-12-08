@@ -63,4 +63,62 @@ struct CodepointSetTests {
         #expect(try JSONDecoder().decode(CodepointSet.self, from: bytes) == value)
         #expect(try JSONDecoder().decode(CodepointSet.self, from: Data("[[5,9],[1,4]]".utf8)).ranges == [1...9])
     }
+
+    @Test func sortedFastPathAndFallbackNormalization() throws {
+        // Empty and already-normalized (strictly sorted, non-overlapping, non-adjacent) inputs.
+        #expect(CodepointSet(ranges: []).isEmpty && CodepointSet(ranges: []).count == 0)
+        let single = CodepointSet(ranges: [65...90])
+        #expect(single.ranges == [65...90] && single.count == 26)
+        let normalizedRanges: [ClosedRange<UInt32>] = [0...10, 12...20, 0x4E00...0x4E10, 0x10FFFF...0x10FFFF]
+        let normalized = CodepointSet(ranges: normalizedRanges)
+        #expect(normalized.ranges == normalizedRanges)
+        #expect(normalized.count == 11 + 9 + 17 + 1)
+
+        // Streamed JSON fast path matches init(ranges:).
+        let emptyDecoded = try JSONDecoder().decode(CodepointSet.self, from: Data("[]".utf8))
+        #expect(emptyDecoded.isEmpty && emptyDecoded.count == 0)
+        let normalizedJSON = "[[0,10],[12,20],[19968,19984],[1114111,1114111]]"
+        let fastDecoded = try JSONDecoder().decode(CodepointSet.self, from: Data(normalizedJSON.utf8))
+        #expect(fastDecoded == normalized && fastDecoded.count == normalized.count)
+
+        // Adjacent, overlapping, duplicate, and unsorted inputs trigger fallback sort-and-merge.
+        let cases: [(json: String, ranges: [ClosedRange<UInt32>], expected: [ClosedRange<UInt32>], count: Int)] = [
+            ("[[1,3],[4,6]]", [1...3, 4...6], [1...6], 6),
+            ("[[1,5],[3,7]]", [1...5, 3...7], [1...7], 7),
+            ("[[5,9],[5,9]]", [5...9, 5...9], [5...9], 5),
+            (
+                "[[10,12],[1,2],[3,4],[20,25],[15,22]]", [10...12, 1...2, 3...4, 20...25, 15...22],
+                [1...4, 10...12, 15...25], 18
+            ),
+        ]
+        for entry in cases {
+            let fromRanges = CodepointSet(ranges: entry.ranges)
+            let fromJSON = try JSONDecoder().decode(CodepointSet.self, from: Data(entry.json.utf8))
+            #expect(fromRanges.ranges == entry.expected && fromRanges.count == entry.count)
+            #expect(fromJSON == fromRanges && fromJSON.count == entry.count)
+        }
+    }
+
+    @Test(arguments: ["[[]]", "{}", "123", "[1,2]", "[[1,null]]", "[[4294967296,4294967297]]"])
+    func rejectsAdditionalMalformedJSON(_ json: String) {
+        do {
+            _ = try JSONDecoder().decode(CodepointSet.self, from: Data(json.utf8))
+            Issue.record("Invalid coverage decoded: \(json)")
+        } catch DecodingError.dataCorrupted {
+            // Streamed pair decoding rejects structural, count, and type errors as data corruption.
+        } catch {
+            Issue.record("Wrong decoding error: \(error)")
+        }
+    }
+
+    @Test func emptySetFastPaths() {
+        let coverage = CodepointSet(ranges: [0x0041...0x005A, 0x4E00...0x4E0F])
+        #expect(coverage.subtracting(.empty) == coverage)
+        #expect(coverage.subtracting(.empty).count == coverage.count)
+        #expect(CodepointSet.empty.subtracting(coverage).isEmpty)
+        #expect(CodepointSet.empty.subtracting(.empty).isEmpty)
+        #expect(coverage.intersection(.empty).isEmpty)
+        #expect(CodepointSet.empty.intersection(coverage).isEmpty)
+        #expect(CodepointSet.empty.intersection(.empty).isEmpty)
+    }
 }

@@ -123,7 +123,7 @@ public struct FaceRecord: Codable, Sendable, Hashable {
         !group.needsShaping || (shapesGroups?.contains(group) ?? true)
     }
     private mutating func refreshCoverage() {
-        plannableCoverage = coverage.subtracting(unshaped)
+        plannableCoverage = unshaped.isEmpty ? coverage : coverage.subtracting(unshaped)
         groupCounts = ScriptGroup.counts(in: plannableCoverage)
     }
 
@@ -140,8 +140,14 @@ public struct FaceRecord: Codable, Sendable, Hashable {
     ) {
         let reason = unsupportedReason ?? Self.supportReason(outline: outline, hasColor: hasColor)
         self.coverage = coverage
-        self.unshaped = unshaped.intersection(coverage)
-        plannableCoverage = coverage.subtracting(self.unshaped)
+        if unshaped.isEmpty {
+            self.unshaped = .empty
+            plannableCoverage = coverage
+        } else {
+            let clamped = unshaped.intersection(coverage)
+            self.unshaped = clamped
+            plannableCoverage = clamped.isEmpty ? coverage : coverage.subtracting(clamped)
+        }
         self.path = path
         self.index = index
         self.size = size
