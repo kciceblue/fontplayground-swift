@@ -69,8 +69,8 @@ enum RecipeText {
         }
         return items
     }
-    static func familyStyles(_ face: FaceRecord, _ catalog: [FaceRecord]) -> [FaceRecord] {
-        Smart.familyStyles(of: face, in: FaceCatalog(catalog))
+    static func familyStyles(_ face: FaceRecord, _ catalog: FaceCatalog) -> [FaceRecord] {
+        Smart.familyStyles(of: face, in: catalog)
     }
     static func tallyLanguage(_ tally: [ScriptGroup: Int]) -> String { Languages.languageOfTally(tally).rawValue }
     static var addMenuLanguages: [Language] { Languages.all.filter { $0.id != .any } }

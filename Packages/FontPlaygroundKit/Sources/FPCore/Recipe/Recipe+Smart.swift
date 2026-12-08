@@ -36,8 +36,10 @@ extension Recipe {
             preferred: preferences.entries(for: [language]))
     }
 
-    @discardableResult public mutating func applyRealWeights(in catalog: FaceCatalog) -> [WeightSwap] {
-        let plan = plan()
+    @discardableResult public mutating func applyRealWeights(
+        in catalog: FaceCatalog, plan existingPlan: Plan? = nil
+    ) -> [WeightSwap] {
+        let plan = existingPlan ?? plan()
         var swaps: [WeightSwap] = []
         for index in materials.indices {
             let material = materials[index]

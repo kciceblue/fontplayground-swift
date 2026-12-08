@@ -120,7 +120,7 @@ extension AppModel {
     func firstRefreshFinished(_ snapshot: CatalogSnapshot, refreshFailed: Bool) {
         receiveSnapshot(snapshot)
         handledGeneration = snapshot.generation
-        let catalog = FaceCatalog(catalogFaces)
+        let catalog = faceCatalog
         var report: LoadReport?
         if let document = pendingDocument {
             let restored = document.makeRecipe(catalog: catalog); recipe = restored.recipe; report = restored.report
@@ -193,7 +193,8 @@ extension AppModel {
     private func reconcile(_ snapshot: CatalogSnapshot) {
         guard snapshot.generation > handledGeneration else { return }
         handledGeneration = snapshot.generation
-        let report = recipe.reconcile(with: FaceCatalog(snapshot.faces))
+        let catalog = snapshot.faces == catalogFaces ? faceCatalog : FaceCatalog(snapshot.faces)
+        let report = recipe.reconcile(with: catalog)
         guard !report.nowMissing.isEmpty || !report.recovered.isEmpty else { return }
         // The notice names every font the recipe misses now, not only this refresh's change: one missing since an
         // earlier refresh stays listed, and one that came back drops out.

@@ -1,6 +1,7 @@
 import FPCore
 import FPEngineClient
 import FPMacServices
+import Foundation
 import Observation
 import SwiftUI
 
@@ -29,7 +30,15 @@ public struct CatalogStatus: Equatable, Sendable {
     @ObservationIgnored let previewController = PreviewController()
     public var recipe: Recipe { didSet { recipeDidChange(from: oldValue) } }
     public private(set) var analysis: RecipeAnalysis
-    public internal(set) var catalogFaces: [FaceRecord] = []
+    public internal(set) var catalogFaces: [FaceRecord] = [] {
+        didSet {
+            if oldValue != catalogFaces {
+                faceCatalog = FaceCatalog(catalogFaces)
+                faceCatalogBuildCount += 1
+            }
+        }
+    }
+    public private(set) var faceCatalog = FaceCatalog([])
     public internal(set) var catalogStatus = CatalogStatus()
     public var isBuilding = false {
         didSet { if isBuilding { pickRequest = nil; trial = nil } else { runDeferredReconcile() } }
@@ -78,6 +87,12 @@ public struct CatalogStatus: Equatable, Sendable {
     @ObservationIgnored var handledGeneration = -1
     @ObservationIgnored var deferredSnapshot: CatalogSnapshot?
     @ObservationIgnored var terminated = false
+    @ObservationIgnored var faceCatalogBuildCount = 0
+    @ObservationIgnored var analysisRunCount = 0
+    @ObservationIgnored var fullPlanCount = 0
+    @ObservationIgnored var lastAnalysisStage: RecipeAnalysisStage?
+    @ObservationIgnored var advancedModelBuildCount = 0
+    @ObservationIgnored private var cachedAdvancedModel: (key: AdvancedModelCacheKey, value: AdvancedModel)?
     func updateMainWindowContentWidth(_ width: Double) {
         guard width.isFinite && width > 0 else { return }
         mainWindowContentWidth = width
@@ -129,8 +144,28 @@ public struct CatalogStatus: Equatable, Sendable {
     }
     func recipeDidChange(from old: Recipe) {
         guard old != recipe else { return }
-        analysis = recipe.analyze()
+        let stage = recipe.analysisStage(from: old)
+        lastAnalysisStage = stage
+        analysisRunCount += 1
+        if stage == .full { fullPlanCount += 1 }
+        analysis = recipe.analyze(reusing: analysis, from: old)
         if launchPhase == .ready { scheduleAutosave() }
+    }
+    func advancedModel(locale: Locale = .current) -> AdvancedModel {
+        let key = AdvancedModelCacheKey(
+            materials: recipe.materials, baseKey: recipe.baseKey, pins: recipe.pins,
+            defaultWeight: recipe.defaultWeight, defaultScale: recipe.defaultScale,
+            showAllScriptGroups: settings.showAllScriptGroups, isBuilding: isBuilding,
+            lastReport: build.lastReport, lastErrorDetail: build.lastErrorDetail, locale: locale)
+        if let cached = cachedAdvancedModel, cached.key == key {
+            return cached.value
+        }
+        let value = AdvancedModel(
+            recipe: recipe, rules: analysis.mix.rules, showAll: settings.showAllScriptGroups, isLocked: isBuilding,
+            lastReport: build.lastReport, lastErrorDetail: build.lastErrorDetail, locale: locale)
+        cachedAdvancedModel = (key, value)
+        advancedModelBuildCount += 1
+        return value
     }
     // State transitions live beside private setters; workflow code stays in focused extensions.
     func setLaunchPhase(_ phase: LaunchPhase) { launchPhase = phase }

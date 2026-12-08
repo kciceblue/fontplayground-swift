@@ -15,8 +15,8 @@ public struct PreviewConfiguration: Equatable {
         self.mode = mode; self.pointSize = pointSize; self.colourByFont = colourByFont
     }
     public static func make(
-        recipe: Recipe, trial: PreviewTrial?, built: BuiltFontPreview?, builtCoverage: CharacterSet?, pointSize: Int,
-        colourByFont: Bool
+        recipe: Recipe, mix: Mix? = nil, trial: PreviewTrial?, built: BuiltFontPreview?,
+        builtCoverage: CharacterSet?, pointSize: Int, colourByFont: Bool
     ) -> PreviewConfiguration {
         let mode: PreviewMode
         if let trial {
@@ -26,7 +26,7 @@ public struct PreviewConfiguration: Equatable {
         } else if recipe.materials.isEmpty {
             mode = .empty
         } else {
-            mode = .mix(recipe.mix())
+            mode = .mix(mix ?? recipe.mix())
         }
         return .init(mode: mode, pointSize: pointSize, colourByFont: colourByFont)
     }

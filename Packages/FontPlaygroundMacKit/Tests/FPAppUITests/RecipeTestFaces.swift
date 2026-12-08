@@ -48,6 +48,7 @@ enum RecipeTestFaces {
                 "aat": ["morx": true],
                 "ot_scripts": ["gsub": []], "shapes_groups": shapes,
                 "unshaped": shapes.isEmpty ? [[0x0627, 0x0632]] : [],
+                "group_counts": shapes.isEmpty ? [:] : ["arabic": 0x0632 - 0x0627 + 1],
             ])
     }
 }
@@ -72,7 +73,7 @@ enum RecipeTestFaces {
         }
     }
     var state: RecipeColumnState {
-        .make(recipe: model.recipe, catalog: model.catalogFaces, isBuilding: model.isBuilding)
+        .make(recipe: model.recipe, analysis: model.analysis, catalog: model.faceCatalog, isBuilding: model.isBuilding)
     }
 }
 final class RecipeTestRenderer: FontRendering, @unchecked Sendable {

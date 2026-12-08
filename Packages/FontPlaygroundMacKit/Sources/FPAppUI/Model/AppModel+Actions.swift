@@ -45,7 +45,7 @@ extension AppModel {
         postNotice(AppNotice(kind: .unresolvedFonts, text: text, replacements: replacements))
     }
     public func applyReplacement(_ replacement: AppNotice.Replacement) {
-        guard !isBuilding, let face = FaceCatalog(catalogFaces).face(for: replacement.replacement),
+        guard !isBuilding, let face = faceCatalog.face(for: replacement.replacement),
             edit({ $0.replace(replacement.missing, with: face) })
         else { return }
         for index in notices.indices { notices[index].replacements.removeAll { $0 == replacement } }

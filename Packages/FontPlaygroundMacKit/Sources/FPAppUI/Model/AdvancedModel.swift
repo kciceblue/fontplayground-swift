@@ -1,6 +1,19 @@
 import FPCore
 import Foundation
 
+struct AdvancedModelCacheKey: Equatable {
+    var materials: [Material]
+    var baseKey: FaceKey?
+    var pins: [ScriptGroup: FaceKey]
+    var defaultWeight: Int?
+    var defaultScale: Double
+    var showAllScriptGroups: Bool
+    var isBuilding: Bool
+    var lastReport: ForgeReport?
+    var lastErrorDetail: String?
+    var locale: Locale
+}
+
 public struct AdvancedModel {
     public struct Choice: Equatable {
         public var title: String
@@ -28,14 +41,14 @@ public struct AdvancedModel {
     private let keys: [FaceKey]
 
     public init(
-        recipe: Recipe, showAll: Bool, isLocked: Bool, lastReport: ForgeReport?, lastErrorDetail: String?,
-        locale: Locale = .current
+        recipe: Recipe, rules: [ScriptGroup: Int]? = nil, showAll: Bool, isLocked: Bool, lastReport: ForgeReport?,
+        lastErrorDetail: String?, locale: Locale = .current
     ) {
         keys = recipe.keys
         let counts = Dictionary(uniqueKeysWithValues: recipe.materials.map { ($0.key, RuleResolver.counts(for: $0)) })
         let names = Self.shortNames(recipe.materials.map(\.face))
         let display = Dictionary(uniqueKeysWithValues: recipe.materials.map { ($0.key, $0.face.displayName) })
-        let rules = recipe.scriptRules()
+        let rules = rules ?? recipe.scriptRules()
         rows = ScriptGroup.allCases.compactMap { group in
             let label = ModelText.groupLabel(group)
             var ranked = recipe.materials.indices.filter { (counts[recipe.keys[$0]]?[group] ?? 0) > 0 }
@@ -120,9 +133,7 @@ public struct AdvancedModel {
 
 @MainActor public enum AdvancedIntents {
     public static func state(_ model: AppModel) -> AdvancedModel {
-        AdvancedModel(
-            recipe: model.recipe, showAll: model.settings.showAllScriptGroups, isLocked: model.isBuilding,
-            lastReport: model.build.lastReport, lastErrorDetail: model.build.lastErrorDetail)
+        model.advancedModel()
     }
     public static func pin(_ model: AppModel, group: ScriptGroup, choiceIndex: Int) {
         if let change = state(model).pin(group, choiceIndex: choiceIndex) { model.edit(change) }
@@ -132,12 +143,15 @@ public struct AdvancedModel {
         _ model: AppModel, weightIndex: Int?, sizePercent: Int?
     ) -> [WeightSwap] {
         let change = state(model).defaults(weightIndex: weightIndex, sizePercent: sizePercent)
-        let catalog = FaceCatalog(model.catalogFaces)
+        let catalog = model.faceCatalog
+        let cachedPlan = model.analysis.plan
         var swaps: [WeightSwap] = []
         model.edit { recipe in
             let previousWeight = recipe.defaultWeight
             change(&recipe)
-            if recipe.defaultWeight != previousWeight { swaps = recipe.applyRealWeights(in: catalog) }
+            if recipe.defaultWeight != previousWeight {
+                swaps = recipe.applyRealWeights(in: catalog, plan: cachedPlan)
+            }
         }
         return swaps
     }
