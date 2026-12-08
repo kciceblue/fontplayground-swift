@@ -392,25 +392,18 @@ def test_unicode_codepoints_falls_back_for_non_4_12_formats(tmp_path: Path, fmt:
 
 
 def test_unicode_codepoints_falls_back_for_dmap_in_memory_and_malformed(tmp_path: Path) -> None:
-    # DMAP override must fall back to getBestCmap().
-    dmap_path = tmp_path / "dmap.ttf"
+    # Presence of a DMAP table must bypass the raw cmap fast path and fall back to getBestCmap().
     base = build_font(tmp_path / "base_dmap.ttf", "Dmap", "Regular", [0x41, 0x42])
-    with TTFont(base) as font:
-        dmap = newTable("DMAP")
-        dmap.tableVersion = 0
-        subtable = CmapSubtable.newSubtable(4)
-        subtable.platformID, subtable.platEncID, subtable.language = 3, 1, 0
-        subtable.cmap = {0x43: "uni0042"}
-        dmap.tables = [subtable]
-        font["DMAP"] = dmap
-        font.save(dmap_path)
-    got = _assert_matches_best_cmap(dmap_path, expect_unloaded=False)
-    assert got == frozenset({0x41, 0x42, 0x43})
+    dmap_path = decorate(base, out=tmp_path / "dmap.ttf", tables={"DMAP": b"\x00\x00\x00\x00"})
+    with TTFont(dmap_path, lazy=True) as dmap_font:
+        assert unicode_codepoints(dmap_font) == frozenset({0x41, 0x42})
+        assert dmap_font.isLoaded("cmap")
 
     # In-memory TTFont without font.reader falls back to getBestCmap().
     mem_font = TTFont()
     assert mem_font.reader is None
-    assert unicode_codepoints(mem_font) == frozenset()
+    with pytest.raises(KeyError):
+        unicode_codepoints(mem_font)
     cmap = newTable("cmap")
     cmap.tableVersion = 0
     subtable = CmapSubtable.newSubtable(4)
@@ -419,6 +412,12 @@ def test_unicode_codepoints_falls_back_for_dmap_in_memory_and_malformed(tmp_path
     cmap.tables = [subtable]
     mem_font["cmap"] = cmap
     assert unicode_codepoints(mem_font) == frozenset({0x61, 0x62})
+
+    # Loaded/mutated cmap on a disk-backed TTFont must use the loaded table, not stale reader bytes.
+    with TTFont(base, lazy=True) as mutated_font:
+        mutated_font["cmap"].getcmap(3, 1).cmap[0x43] = "uni0041"
+        assert mutated_font.isLoaded("cmap")
+        assert unicode_codepoints(mutated_font) == frozenset({0x41, 0x42, 0x43})
 
     # Malformed raw cmap falls back to getBestCmap() and surfaces TTLibError.
     bad_path = decorate(base, out=tmp_path / "bad_cmap.ttf", tables={"cmap": b"\x00\x00\x00\x01\x00\x03"})

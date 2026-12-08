@@ -376,7 +376,7 @@ def _raw_unicode_codepoints(data: bytes) -> frozenset[int] | None:
             if offset + 8 > data_len:
                 return None
             fmt, _reserved, length = struct.unpack_from(">HHL", view, offset)
-        elif fmt in (14, 15):
+        elif fmt == 14:
             if offset + 6 > data_len:
                 return None
             fmt, length = struct.unpack_from(">HL", view, offset)
@@ -404,7 +404,7 @@ def _raw_unicode_codepoints(data: bytes) -> frozenset[int] | None:
 
 def unicode_codepoints(font: TTFont) -> frozenset[int]:
     """Read Unicode code points from raw cmap bytes so scanning avoids CFF/post decompilation."""
-    if "DMAP" not in font and font.reader is not None and "cmap" in font.reader:
+    if "DMAP" not in font and not font.isLoaded("cmap") and font.reader is not None and "cmap" in font.reader:
         try:
             raw = _raw_unicode_codepoints(font.reader["cmap"])
         except Exception:
