@@ -61,6 +61,12 @@ import Testing
                         #"NSFont\s*\(\s*name\s*:|Font\.custom\s*\(|CTFontCreateWithName|CTFontDescriptorCreateWithNameAndSize|CTFontDescriptorCreateMatchingFontDescriptor|NSFontDescriptor\s*\(\s*name\s*:"#
                     ), allowedFiles: [], positive: "CTFontCreateWithName(name, 14, nil)",
                     negative: "CTFontCreateWithFontDescriptor(descriptor, 14, nil)"),
+                LintRule(
+                    id: "L11",
+                    pattern: try Regex(#"\.buttonStyle\s*\(\s*(?:\.borderless|BorderlessButtonStyle\s*\(\s*\))\s*\)"#),
+                    allowedFiles: ["Shared/Symbols.swift"],
+                    positive: #"Button(action: {}) { Image(systemName: "plus") }.buttonStyle(.borderless)"#,
+                    negative: #"IconButton(symbol: "plus", label: ShellText.dismiss) {}"#),
             ]
         }
     }
@@ -101,10 +107,25 @@ import Testing
         let rule = try #require(Self.rules.first { $0.id == "L8" })
         #expect(Self.matches(rule, text: #"IconButton(symbol: chooseSymbol(), label: "") {}"#))
         #expect(!Self.matches(rule, text: #"IconButton(symbol: chooseSymbol(), label: ShellText.dismiss) {}"#))
+        #expect(Self.matches(rule, text: #"IconMenu(symbol: chooseSymbol(), label: "") {}"#))
+        #expect(!Self.matches(rule, text: #"IconMenu(symbol: chooseSymbol(), label: ShellText.dismiss) {}"#))
+    }
+    @Test func borderlessIconControlsMustUseSharedPrimitives() throws {
+        let rule = try #require(Self.rules.first { $0.id == "L11" })
+        #expect(Self.matches(rule, text: #"Button(action: {}) { Image(systemName: "plus") }.buttonStyle(.borderless)"#))
+        #expect(
+            Self.matches(
+                rule, text: #"Menu {} label: { Image(systemName: "ellipsis.circle") }.buttonStyle(.borderless)"#))
+        #expect(
+            Self.matches(
+                rule, text: #"Button(action: {}) { Image(systemName: "plus") }.buttonStyle(BorderlessButtonStyle())"#))
+        #expect(!Self.matches(rule, text: #"IconButton(symbol: "plus", label: ShellText.dismiss) {}"#))
+        #expect(!Self.matches(rule, text: #"IconMenu(symbol: "ellipsis.circle", label: ShellText.dismiss) {}"#))
+        #expect(!Self.matches(rule, text: #"Button(RecipeText.change) {}.buttonStyle(.link)"#))
     }
     static func matches(_ rule: LintRule, text: String) -> Bool {
         if rule.id == "L8" {
-            let call = try! Regex(#"\bIconButton\s*\("#)
+            let call = try! Regex(#"\bIcon(?:Button|Menu)\s*\("#)
             let label = try! Regex(#"\blabel\s*:\s*"""#)
             let chars = Array(text)
             return text.matches(of: call).contains { match in
