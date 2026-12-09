@@ -4,6 +4,9 @@ import SwiftUI
 public struct FontPickerView: View {
     let model: AppModel
     @State private var cache: RowFontCache
+    public static func showsDiagnosticTrigger(statusHelp: String) -> Bool {
+        !statusHelp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     public init(model: AppModel) {
         self.model = model; _cache = State(initialValue: RowFontCache(renderer: model.renderer))
     }
@@ -34,6 +37,15 @@ public struct FontPickerView: View {
             FontListView(model: picker, cache: cache).frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack {
                 Text(picker.statusText).font(.caption).foregroundStyle(.secondary).help(picker.statusHelp)
+                if Self.showsDiagnosticTrigger(statusHelp: picker.statusHelp) {
+                    DiagnosticDetailButton(
+                        title: BuildText.details,
+                        popoverTitle: PickerText.diagnosticsTitle,
+                        detailText: picker.statusHelp,
+                        accessibilityLabel: PickerText.diagnosticsAccessibilityLabel,
+                        system: model.services.system
+                    )
+                }
                 if picker.status.isScanning {
                     ProgressView(value: Double(picker.status.done), total: Double(max(1, picker.status.total))).frame(
                         width: 120)
