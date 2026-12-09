@@ -11,66 +11,85 @@ enum DecodedEvent: Sendable, Equatable {
 }
 
 struct EventDecoder {
-    private struct Envelope: Decodable {
-        var protocolVersion: Int
-        var type: String
-        enum CodingKeys: String, CodingKey { case protocolVersion = "protocol", type }
-    }
-    private struct Face: Decodable {
-        var face: FaceRecord
-        enum CodingKeys: String, CodingKey { case face }
-    }
-    private struct Result: Decodable {
-        var command: String
-        var summary: ScanSummary?
-        var report: ForgeReport?
-        enum CodingKeys: String, CodingKey { case command, summary, report }
+    private static let commandKey = CodingUserInfoKey(rawValue: "FPEngineClient.EventDecoder.command")!
+
+    private let jsonDecoder = JSONDecoder()
+
+    private struct WireEvent: Decodable {
+        let event: DecodedEvent?
+
+        private enum CodingKeys: String, CodingKey {
+            case protocolVersion = "protocol"
+            case type
+            case face
+            case command
+            case summary
+            case report
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let protocolVersion = try container.decode(Int.self, forKey: .protocolVersion)
+            let type = try container.decode(String.self, forKey: .type)
+            guard protocolVersion == EngineClient.supportedProtocol else {
+                throw EngineError.incompatibleHelper(
+                    reported: protocolVersion, supported: EngineClient.supportedProtocol)
+            }
+            let known = ["hello", "progress", "face", "file_error", "result", "error"]
+            guard known.contains(type) else {
+                event = nil
+                return
+            }
+            guard let command = decoder.userInfo[EventDecoder.commandKey] as? String else {
+                throw EngineError.protocolViolation("missing decode command context", stderrTail: "")
+            }
+            let allowed =
+                command == "hello"
+                ? ["hello", "result", "error"]
+                : command == "scan"
+                    ? ["progress", "face", "file_error", "result", "error"] : ["progress", "result", "error"]
+            guard allowed.contains(type) else {
+                throw EngineError.protocolViolation("unexpected \(type) during \(command)", stderrTail: "")
+            }
+            do {
+                switch type {
+                case "hello": event = .hello(try EngineHello(from: decoder))
+                case "progress": event = .progress(try EngineProgress(from: decoder))
+                case "face": event = .face(try container.decode(FaceRecord.self, forKey: .face))
+                case "file_error": event = .fileError(try ScanFileError(from: decoder))
+                case "error": event = .error(try HelperFailure(from: decoder))
+                default:
+                    let resultCommand = try container.decode(String.self, forKey: .command)
+                    let summary = try container.decodeIfPresent(ScanSummary.self, forKey: .summary)
+                    let report = try container.decodeIfPresent(ForgeReport.self, forKey: .report)
+                    guard resultCommand == command else {
+                        throw EngineError.protocolViolation(
+                            "result command \(resultCommand) does not match \(command)", stderrTail: "")
+                    }
+                    guard command != "scan" || summary != nil, command != "forge" || report != nil else {
+                        throw EngineError.protocolViolation("result lacks \(command) payload", stderrTail: "")
+                    }
+                    event = .result(command: resultCommand, summary: summary, report: report)
+                }
+            } catch let error as EngineError {
+                throw error
+            } catch {
+                throw EngineError.protocolViolation("cannot decode \(type): \(error)", stderrTail: "")
+            }
+        }
     }
 
     func decode(_ line: Data, command: String) throws -> DecodedEvent? {
-        let decoder = JSONDecoder()
-        let envelope: Envelope
-        do { envelope = try decoder.decode(Envelope.self, from: line) } catch {
-            throw EngineError.protocolViolation(
-                "not a JSON event: \(String(decoding: line.prefix(200), as: UTF8.self))", stderrTail: ""
-            )
-        }
-        guard envelope.protocolVersion == EngineClient.supportedProtocol else {
-            throw EngineError.incompatibleHelper(
-                reported: envelope.protocolVersion, supported: EngineClient.supportedProtocol)
-        }
-        let known = ["hello", "progress", "face", "file_error", "result", "error"]
-        guard known.contains(envelope.type) else { return nil }
-        let allowed =
-            command == "hello"
-            ? ["hello", "result", "error"]
-            : command == "scan"
-                ? ["progress", "face", "file_error", "result", "error"] : ["progress", "result", "error"]
-        guard allowed.contains(envelope.type) else {
-            throw EngineError.protocolViolation("unexpected \(envelope.type) during \(command)", stderrTail: "")
-        }
+        jsonDecoder.userInfo[Self.commandKey] = command
+        defer { jsonDecoder.userInfo.removeValue(forKey: Self.commandKey) }
         do {
-            switch envelope.type {
-            case "hello": return .hello(try decoder.decode(EngineHello.self, from: line))
-            case "progress": return .progress(try decoder.decode(EngineProgress.self, from: line))
-            case "face": return .face(try decoder.decode(Face.self, from: line).face)
-            case "file_error": return .fileError(try decoder.decode(ScanFileError.self, from: line))
-            case "error": return .error(try decoder.decode(HelperFailure.self, from: line))
-            default:
-                let result = try decoder.decode(Result.self, from: line)
-                guard result.command == command else {
-                    throw EngineError.protocolViolation(
-                        "result command \(result.command) does not match \(command)", stderrTail: "")
-                }
-                guard command != "scan" || result.summary != nil, command != "forge" || result.report != nil else {
-                    throw EngineError.protocolViolation("result lacks \(command) payload", stderrTail: "")
-                }
-                return .result(command: result.command, summary: result.summary, report: result.report)
-            }
+            return try jsonDecoder.decode(WireEvent.self, from: line).event
         } catch let error as EngineError {
             throw error
         } catch {
-            throw EngineError.protocolViolation("cannot decode \(envelope.type): \(error)", stderrTail: "")
+            throw EngineError.protocolViolation(
+                "not a JSON event: \(String(decoding: line.prefix(200), as: UTF8.self))", stderrTail: ""
+            )
         }
     }
 }
