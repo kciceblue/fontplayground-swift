@@ -60,9 +60,13 @@ import SwiftUI
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 switch state.tone {
-                case .ok: DecorativeSymbol("checkmark.circle.fill").foregroundStyle(.green)
-                case .warn: DecorativeSymbol("exclamationmark.triangle.fill").foregroundStyle(.orange)
-                case .danger: DecorativeSymbol("xmark.octagon.fill").foregroundStyle(.red)
+                case .ok:
+                    DecorativeSymbol("checkmark.circle.fill").foregroundStyle(Color(nsColor: MixPalette.successText))
+                case .warn:
+                    DecorativeSymbol("exclamationmark.triangle.fill")
+                        .foregroundStyle(Color(nsColor: MixPalette.warningText))
+                case .danger:
+                    DecorativeSymbol("xmark.octagon.fill").foregroundStyle(Color(nsColor: MixPalette.errorText))
                 default: EmptyView()
                 }
                 Text(state.status).lineLimit(Self.statusLineLimit(saved: model.build.state == .saved))

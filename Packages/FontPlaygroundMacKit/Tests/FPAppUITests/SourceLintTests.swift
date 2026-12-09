@@ -61,6 +61,12 @@ import Testing
                         #"NSFont\s*\(\s*name\s*:|Font\.custom\s*\(|CTFontCreateWithName|CTFontDescriptorCreateWithNameAndSize|CTFontDescriptorCreateMatchingFontDescriptor|NSFontDescriptor\s*\(\s*name\s*:"#
                     ), allowedFiles: [], positive: "CTFontCreateWithName(name, 14, nil)",
                     negative: "CTFontCreateWithFontDescriptor(descriptor, 14, nil)"),
+                LintRule(
+                    id: "L11",
+                    pattern: try Regex(
+                        #"\.(?:orange|red|green|systemGreen|systemOrange|systemRed|tertiary|tertiaryLabelColor)\b"#
+                    ), allowedFiles: [], positive: ".foregroundStyle(.orange)",
+                    negative: ".foregroundStyle(Color(nsColor: MixPalette.warningText))"),
             ]
         }
     }
@@ -102,6 +108,26 @@ import Testing
         #expect(Self.matches(rule, text: #"IconButton(symbol: chooseSymbol(), label: "") {}"#))
         #expect(!Self.matches(rule, text: #"IconButton(symbol: chooseSymbol(), label: ShellText.dismiss) {}"#))
     }
+    @Test func semanticColoursUseMixPalette() throws {
+        let rule = try #require(Self.rules.first { $0.id == "L11" })
+        for forbidden in [
+            ".foregroundStyle(.orange)", ".foregroundStyle(.red)", ".foregroundStyle(.green)",
+            ".foregroundStyle(.tertiary)", "colour: .systemGreen", "colour: .systemOrange", "colour: .systemRed",
+            "colour = .tertiaryLabelColor",
+        ] {
+            #expect(Self.matches(rule, text: forbidden), "Expected L11 to reject: \(forbidden)")
+        }
+        for allowed in [
+            ".foregroundStyle(Color(nsColor: MixPalette.warningText))",
+            ".foregroundStyle(Color(nsColor: MixPalette.successText))",
+            ".foregroundStyle(Color(nsColor: MixPalette.errorText))",
+            ".foregroundStyle(Color(nsColor: MixPalette.placeholderText))",
+            "colour = MixPalette.placeholderText",
+            "family.unavailableReason != nil ? .tertiaryLabelColor : .labelColor",
+        ] {
+            #expect(!Self.matches(rule, text: allowed), "Expected L11 to allow: \(allowed)")
+        }
+    }
     static func matches(_ rule: LintRule, text: String) -> Bool {
         if rule.id == "L8" {
             let call = try! Regex(#"\bIconButton\s*\("#)
@@ -132,8 +158,17 @@ import Testing
                 return String(chars[start..<index]).firstMatch(of: label) != nil
             }
         }
-        let source = rule.id == "L4" ? withoutLabelImages(text) : text
+        let source =
+            switch rule.id {
+            case "L4": withoutLabelImages(text)
+            case "L11": withoutDisabledRowTertiary(text)
+            default: text
+            }
         return source.firstMatch(of: rule.pattern) != nil
+    }
+    /// Disabled picker rows (unavailableReason != nil) are inactive UI components exempt under WCAG 1.4.3.
+    static func withoutDisabledRowTertiary(_ text: String) -> String {
+        text.replacing(try! Regex(#"\bunavailableReason\s*!=\s*nil\s*\?\s*\.tertiaryLabelColor\b"#), with: "")
     }
     /// Label owns its icon's accessible name, including the trailing icon closure form.
     static func withoutLabelImages(_ text: String) -> String {

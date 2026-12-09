@@ -44,7 +44,8 @@ public struct PreviewPane: View {
             PreviewTextEditor(model: model)
                 .overlay(alignment: .topLeading) {
                     if model.recipe.sampleText.isEmpty {
-                        Text(PreviewText.placeholder).foregroundStyle(.tertiary).padding(14).allowsHitTesting(false)
+                        Text(PreviewText.placeholder).foregroundStyle(Color(nsColor: MixPalette.placeholderText))
+                            .padding(14).allowsHitTesting(false)
                     }
                 }
             if let note = PreviewText.missingNote(configuration, text: model.recipe.sampleText) {

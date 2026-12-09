@@ -54,6 +54,10 @@ public struct BuiltFontPreview: Equatable {
     public static func colour(forMaterialAt index: Int) -> NSColor { colours[((index % 4) + 4) % 4] }
     public static let missingBackground = dynamic(name: "FPMissingBackground", value: missingHex)
     public static let cardStroke = dynamic(name: "FPCardStroke", value: cardStrokeHex)
+    public static let warningText = dynamic(name: "FPWarningText", value: warningHex)
+    public static let successText = dynamic(name: "FPSuccessText", value: successHex)
+    public static let errorText = dynamic(name: "FPErrorText", value: errorHex)
+    public static let placeholderText = dynamic(name: "FPPlaceholderText", value: placeholderHex)
     nonisolated public static func hex(forMaterialAt index: Int, dark: Bool, increasedContrast: Bool) -> UInt32 {
         let table: [[UInt32]] = [
             [0x1a6bd8, 0xb85209, 0x267a3a, 0x7c3aed],
@@ -68,6 +72,18 @@ public struct BuiltFontPreview: Equatable {
     }
     nonisolated public static func cardStrokeHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
         [0xc6c6c8, 0x3a3a3c, 0x6e6e73, 0x98989d][column(dark: dark, contrast: increasedContrast)]
+    }
+    nonisolated public static func warningHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
+        [0xa64800, 0xf5a25d, 0x7d3200, 0xffc58f][column(dark: dark, contrast: increasedContrast)]
+    }
+    nonisolated public static func successHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
+        [0x1f6d32, 0x5cc27a, 0x165928, 0x8fe3a8][column(dark: dark, contrast: increasedContrast)]
+    }
+    nonisolated public static func errorHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
+        [0xc41e1c, 0xff6b63, 0x990f0d, 0xff9e99][column(dark: dark, contrast: increasedContrast)]
+    }
+    nonisolated public static func placeholderHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
+        [0x666666, 0x9e9e9e, 0x4d4d4d, 0xc2c2c2][column(dark: dark, contrast: increasedContrast)]
     }
     nonisolated private static func column(dark: Bool, contrast: Bool) -> Int { (dark ? 1 : 0) + (contrast ? 2 : 0) }
     // Accessibility names are bestMatch results, not constructible NSAppearance instances.
