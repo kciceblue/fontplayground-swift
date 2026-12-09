@@ -61,6 +61,17 @@ import Testing
                         #"NSFont\s*\(\s*name\s*:|Font\.custom\s*\(|CTFontCreateWithName|CTFontDescriptorCreateWithNameAndSize|CTFontDescriptorCreateMatchingFontDescriptor|NSFontDescriptor\s*\(\s*name\s*:"#
                     ), allowedFiles: [], positive: "CTFontCreateWithName(name, 14, nil)",
                     negative: "CTFontCreateWithFontDescriptor(descriptor, 14, nil)"),
+                LintRule(
+                    id: "L11", pattern: try Regex(#"\bProgressView\s*\("#),
+                    allowedFiles: ["Shared/AccessibilityPrimitives.swift"], positive: "ProgressView(value: progress)",
+                    negative:
+                        "AccessibleProgressBar(value: progress, accessibilityLabel: label, accessibilityValue: value)"),
+                LintRule(
+                    id: "L12",
+                    pattern: try Regex(
+                        #"\bText\s*\((?:(?![;{}]|\bText\s*\(|\.\s*accessibilityAddTraits\s*\(\s*\.isHeader\s*\))(?:[^\n]|\n[ \t]*(?=\.)))*?\.\s*font\s*\(\s*\.(?:title3|headline)\b(?!(?:[^\n;{}]*\n[ \t]*(?=\.)){0,2}[^\n;{}]*\.\s*accessibilityAddTraits\s*\(\s*\.isHeader\s*\))"#
+                    ), allowedFiles: [], positive: "Text(RecipeText.title).font(.headline)",
+                    negative: "Text(RecipeText.title).font(.headline).accessibilityAddTraits(.isHeader)"),
             ]
         }
     }
@@ -101,6 +112,26 @@ import Testing
         let rule = try #require(Self.rules.first { $0.id == "L8" })
         #expect(Self.matches(rule, text: #"IconButton(symbol: chooseSymbol(), label: "") {}"#))
         #expect(!Self.matches(rule, text: #"IconButton(symbol: chooseSymbol(), label: ShellText.dismiss) {}"#))
+    }
+    @Test func rawProgressViewsAndUnmarkedHeadingsAreFlagged() throws {
+        let progress = try #require(Self.rules.first { $0.id == "L11" })
+        #expect(Self.matches(progress, text: "ProgressView(value: 0.5, total: 1.0)"))
+        #expect(
+            !Self.matches(
+                progress,
+                text: "AccessibleProgressBar(value: 0.5, total: 1.0, accessibilityLabel: l, accessibilityValue: v)"))
+
+        let heading = try #require(Self.rules.first { $0.id == "L12" })
+        #expect(Self.matches(heading, text: "Text(title).font(.title3.weight(.semibold))"))
+        #expect(Self.matches(heading, text: "badge(1, filled: true); Text(title).font(.headline)"))
+        #expect(Self.matches(heading, text: "Text(title)\n    .font(.headline)"))
+        #expect(!Self.matches(heading, text: "Text(title).accessibilityAddTraits(.isHeader).font(.headline)"))
+        #expect(
+            !Self.matches(
+                heading, text: "Text(title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)"))
+        #expect(
+            !Self.matches(heading, text: "Text(title)\n    .font(.headline)\n    .accessibilityAddTraits(.isHeader)"))
+        #expect(!Self.matches(heading, text: "SectionHeading(title, font: .title3.weight(.semibold))"))
     }
     static func matches(_ rule: LintRule, text: String) -> Bool {
         if rule.id == "L8" {

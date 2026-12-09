@@ -85,6 +85,7 @@ import Testing
         recipe.setDefaults(weight: 650, scale: 1.25)
         let custom = Self.state(recipe)
         #expect(custom.weightChoices[custom.weightIndex].title == "650" && custom.sizePercent == 125)
+        #expect(AdvancedText.defaultSizeAccessibilityLabel == "Default size, percent")
     }
     @Test func lastBuildReport() {
         let recipe = Self.recipe()

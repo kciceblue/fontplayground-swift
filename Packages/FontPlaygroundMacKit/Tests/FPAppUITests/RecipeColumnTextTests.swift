@@ -47,6 +47,8 @@ struct RecipeColumnTextTests {
         #expect(
             RecipeText.cardAccessibilityLabel(role: "MAIN FONT", family: "Fixture A", style: "Regular")
                 == "MAIN FONT: Fixture A Regular")
+        #expect(RecipeText.changeAccessibilityLabel(family: "Fixture B") == "Change Fixture B")
+        #expect(RecipeText.styleAccessibilityLabel(family: "Fixture B") == "Style of Fixture B")
         #expect(RecipeText.moreActionsAccessibilityLabel(family: "Fixture B") == "More actions for Fixture B")
         #expect(RecipeText.sizeAccessibilityLabel(family: "Fixture B") == "Size of Fixture B, percent")
         #expect(RecipeText.weightAccessibilityLabel(family: "Fixture B") == "Weight of Fixture B")

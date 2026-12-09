@@ -10,17 +10,14 @@ import SwiftUI
     let colourByFont: Bool
     let isLocked: Bool
     let onAction: (RecipeAction) -> Void
-    @State private var draftSize: Int
-    @State private var sizeFieldIdentity = 0
     @State private var fontFailures = RecipeLabelFontFailures()
-    @FocusState private var sizeFocused: Bool
 
     init(
         state: FontCardState, renderer: any FontRendering, colourByFont: Bool, isLocked: Bool,
         onAction: @escaping (RecipeAction) -> Void
     ) {
         self.state = state; self.renderer = renderer; self.colourByFont = colourByFont; self.isLocked = isLocked
-        self.onAction = onAction; _draftSize = State(initialValue: state.sizePercent)
+        self.onAction = onAction
     }
     var body: some View {
         GroupBox {
@@ -30,7 +27,8 @@ import SwiftUI
                     Text(state.role).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                     Button(RecipeText.change) { onAction(.pick(state.changeRequest)) }.buttonStyle(.link).help(
-                        RecipeText.changeHelp)
+                        RecipeText.changeHelp
+                    ).accessibilityLabel(RecipeText.changeAccessibilityLabel(family: state.face.family))
                     Menu {
                         actions
                     } label: {
@@ -64,6 +62,7 @@ import SwiftUI
                         ForEach(state.styles, id: \.key) { face in Text(face.style).tag(face.key).help(face.displayName)
                         }
                     }.pickerStyle(.menu).labelsHidden().help(RecipeText.styleHelp)
+                        .accessibilityLabel(RecipeText.styleAccessibilityLabel(family: state.face.family))
                 }
                 if state.showsAdjustments { adjustments }
                 Text(state.draws).font(.callout).foregroundStyle(.secondary).fixedSize(
@@ -91,16 +90,13 @@ import SwiftUI
             RecipeText.cardAccessibilityLabel(role: state.role, family: state.face.family, style: state.face.style)
         )
         .accessibilityValue(state.draws)
-        .onChange(of: state.sizePercent) { _, value in draftSize = value }
     }
     private var dot: some View {
-        let colour = Color(nsColor: MixPalette.colour(forMaterialAt: state.dotColourIndex))
-        return Circle().fill(colourByFont ? colour : .clear).overlay(
-            Circle().stroke(Color(nsColor: MixPalette.cardStroke), lineWidth: 1)
-        )
-        .frame(width: 9, height: 9).accessibilityLabel(
-            RecipeText.dotAccessibilityLabel(index: state.dotColourIndex)
-        ).accessibilityAddTraits(.isImage)
+        AccessibleStatusDot(
+            color: Color(nsColor: MixPalette.colour(forMaterialAt: state.dotColourIndex)),
+            strokeColor: Color(nsColor: MixPalette.cardStroke),
+            isActive: colourByFont,
+            accessibilityLabel: RecipeText.dotAccessibilityLabel(index: state.dotColourIndex))
     }
     @ViewBuilder private var actions: some View {
         if state.canMakeMain { Button(RecipeText.makeMain) { onAction(.makeMain(state.id)) } }
@@ -123,19 +119,15 @@ import SwiftUI
     private var adjustments: some View {
         VStack(alignment: .leading, spacing: 8) {
             LabeledContent(RecipeText.size) {
-                HStack(spacing: 4) {
-                    TextField(RecipeText.size, value: $draftSize, format: .number).frame(width: 52)
-                        .id(sizeFieldIdentity).focused($sizeFocused).onSubmit { commitSize() }
-                        .onChange(of: sizeFocused) { _, focused in if !focused { commitSize() } }
-                        .accessibilityLabel(RecipeText.sizeAccessibilityLabel(family: state.face.family))
-                    Text(RecipeText.percent)
-                    Stepper(
-                        RecipeText.size,
-                        value: Binding(get: { state.sizePercent }, set: { onAction(.setSizePercent(state.id, $0)) }),
-                        in: 10...1000, step: 5
-                    )
-                    .labelsHidden().accessibilityLabel(RecipeText.sizeAccessibilityLabel(family: state.face.family))
-                }.help(RecipeText.sizeHelp)
+                PercentStepperField(
+                    title: RecipeText.size,
+                    value: state.sizePercent,
+                    step: 5,
+                    percentSuffix: RecipeText.percent,
+                    accessibilityLabel: RecipeText.sizeAccessibilityLabel(family: state.face.family),
+                    formattedValue: AdvancedText.percent(state.sizePercent),
+                    onCommit: { onAction(.setSizePercent(state.id, $0)) }
+                ).help(RecipeText.sizeHelp)
             }
             LabeledContent(RecipeText.weight) {
                 Picker(
@@ -150,12 +142,6 @@ import SwiftUI
                     .accessibilityLabel(RecipeText.weightAccessibilityLabel(family: state.face.family))
             }
         }
-    }
-    private func commitSize() {
-        let value = min(1000, max(10, draftSize))
-        draftSize = value; onAction(.setSizePercent(state.id, value))
-        // Recreate only the editor so an invalid numeric draft returns to the committed value.
-        sizeFieldIdentity += 1
     }
 }
 

@@ -71,8 +71,10 @@ import SwiftUI
                     .help(model.build.state == .saved ? (model.build.savedURL?.path ?? state.status) : state.status)
             }
             if let progress = state.progress {
-                ProgressView(value: progress).accessibilityLabel(BuildText.progressAccessibilityLabel)
-                    .accessibilityValue(BuildText.progressAccessibilityValue(progress))
+                AccessibleProgressBar(
+                    value: progress,
+                    accessibilityLabel: BuildText.progressAccessibilityLabel,
+                    accessibilityValue: BuildText.progressAccessibilityValue(progress))
             } else {
                 ForEach(Array(state.detailLines.enumerated()), id: \.offset) { _, line in
                     Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

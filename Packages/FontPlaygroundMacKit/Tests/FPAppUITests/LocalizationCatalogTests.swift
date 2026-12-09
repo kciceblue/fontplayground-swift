@@ -291,6 +291,18 @@ extension LocalizationCatalogTests {
             ChineseCatalog.resolve(
                 "Draw this font's characters larger or smaller (100 % keeps them as they are)", "zh-Hans")
                 == "把这个字体的字符放大或缩小（100 % 表示保持原样）")
+        #expect(ChineseCatalog.resolve("Change \("Georgia")", "en") == "Change Georgia")
+        #expect(ChineseCatalog.resolve("Change \("Georgia")", "zh-Hans") == "更换 Georgia")
+        #expect(ChineseCatalog.resolve("Style of \("Georgia")", "en") == "Style of Georgia")
+        #expect(ChineseCatalog.resolve("Style of \("Georgia")", "zh-Hans") == "Georgia 的样式")
+        #expect(ChineseCatalog.resolve("Scanning fonts", "en") == "Scanning fonts")
+        #expect(ChineseCatalog.resolve("Scanning fonts", "zh-Hans") == "正在扫描字体")
+        #expect(ChineseCatalog.resolve("Starting scan", "en") == "Starting scan")
+        #expect(ChineseCatalog.resolve("Starting scan", "zh-Hans") == "正在开始扫描")
+        #expect(ChineseCatalog.resolve("\("340") of \("1,101") fonts", "en") == "340 of 1,101 fonts")
+        #expect(ChineseCatalog.resolve("\("340") of \("1,101") fonts", "zh-Hans") == "已扫描 340 / 1,101 个字体")
+        #expect(ChineseCatalog.resolve("Default size, percent", "en") == "Default size, percent")
+        #expect(ChineseCatalog.resolve("Default size, percent", "zh-Hans") == "默认大小，百分比")
     }
     @Test("CRIT-10: tests assert English, so they must resolve English") func testsResolveEnglish() throws {
         let bundle = try #require(Bundle(url: LocalizationSupport.bundleURL))

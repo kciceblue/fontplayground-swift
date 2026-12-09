@@ -35,8 +35,13 @@ public struct FontPickerView: View {
             HStack {
                 Text(picker.statusText).font(.caption).foregroundStyle(.secondary).help(picker.statusHelp)
                 if picker.status.isScanning {
-                    ProgressView(value: Double(picker.status.done), total: Double(max(1, picker.status.total))).frame(
-                        width: 120)
+                    AccessibleProgressBar(
+                        value: Double(picker.status.done),
+                        total: Double(max(1, picker.status.total)),
+                        accessibilityLabel: PickerText.scanProgressAccessibilityLabel,
+                        accessibilityValue: PickerText.scanProgressAccessibilityValue(
+                            done: picker.status.done, total: picker.status.total, locale: picker.locale)
+                    ).frame(width: 120)
                 }
             }
             if let row = picker.currentRow, row.styles.count > 1 {
