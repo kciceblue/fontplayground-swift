@@ -19,29 +19,58 @@ import os
     private var drainTask: Task<Void, Never>?
     private let signposter = OSSignposter(subsystem: "io.github.kciceblue.fontplayground", category: "Picker")
     var onFontsReady: (Set<FaceKey>) -> Void = { _ in }
+    var cachedCount: Int { entries.count }
+    var pendingCount: Int { pending.count }
+
+    nonisolated static func quantized(_ size: CGFloat) -> CGFloat {
+        PickerRowMetrics.quantized(size)
+    }
 
     init(renderer: any FontRendering, capacity: Int = 512, budgetPerTurn: Duration = .milliseconds(8)) {
-        self.renderer = renderer; self.capacity = max(1, capacity); budget = budgetPerTurn
+        self.renderer = renderer
+        self.capacity = max(1, capacity)
+        budget = budgetPerTurn
     }
+
     func font(for face: FaceRecord, size: CGFloat) -> CTFont? {
-        let key = Key(face: face.key, size: size)
+        let key = Key(face: face.key, size: Self.quantized(size))
         tick &+= 1
-        if var entry = entries[key] { entry.used = tick; entries[key] = entry; return entry.font }
+        if var entry = entries[key] {
+            entry.used = tick
+            entries[key] = entry
+            return entry.font
+        }
         guard !failures.contains(key) else { return nil }
         if started == nil { started = .now }
         scheduleDrain()
         if started!.duration(to: .now) < budget {
-            queued.remove(key); pending.removeAll { $0.0 == key }
+            queued.remove(key)
+            pending.removeAll { $0.0 == key }
             return create(key, face: face)
         }
         enqueue(key, face: face, preferred: true)
         return nil
     }
+
     func prefetch(_ faces: [FaceRecord], sizes: [CGFloat]) {
+        let quantizedSizes = sizes.map(Self.quantized)
         for face in faces {
-            for size in sizes { enqueue(Key(face: face.key, size: size), face: face, preferred: false) }
+            for size in quantizedSizes { enqueue(Key(face: face.key, size: size), face: face, preferred: false) }
         }
         if !pending.isEmpty { scheduleDrain() }
+    }
+
+    func updateActiveSizes(_ sizes: Set<CGFloat>) {
+        let active = Set(sizes.map(Self.quantized))
+        entries = entries.filter { active.contains($0.key.size) }
+        failures = failures.filter { active.contains($0.size) }
+        pending.removeAll { !active.contains($0.0.size) }
+        queued = queued.filter { active.contains($0.size) }
+        if pending.isEmpty {
+            drainTask?.cancel()
+            drainTask = nil
+            started = nil
+        }
     }
     private func enqueue(_ key: Key, face: FaceRecord, preferred: Bool) {
         guard entries[key] == nil, !failures.contains(key) else { return }

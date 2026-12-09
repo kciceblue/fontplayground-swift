@@ -4,11 +4,14 @@ import SwiftUI
 public struct FontPickerView: View {
     let model: AppModel
     @State private var cache: RowFontCache
+    @ScaledMetric(relativeTo: .body) private var scaledBodySize: CGFloat = PickerRowMetrics.baseSearchSize
     public init(model: AppModel) {
-        self.model = model; _cache = State(initialValue: RowFontCache(renderer: model.renderer))
+        self.model = model
+        _cache = State(initialValue: RowFontCache(renderer: model.renderer))
     }
     public var body: some View {
         @Bindable var picker = model.picker
+        let metrics = PickerRowMetrics(scale: scaledBodySize / PickerRowMetrics.baseSearchSize)
         VStack(alignment: .leading, spacing: 10) {
             Button {
                 model.cancelPicker()
@@ -16,7 +19,7 @@ public struct FontPickerView: View {
                 Label(PickerText.back, systemImage: "chevron.backward")
             }.buttonStyle(.link)
             Text(picker.title).accessibilityAddTraits(.isHeader).font(.title3.weight(.semibold))
-            SearchFieldView(model: picker, visibleRows: { picker.visibleRowCount() }).frame(height: 24)
+            SearchFieldView(model: picker, fontSize: metrics.searchFontSize, visibleRows: { picker.visibleRowCount() })
             // The note sits under the menu: side by side they left the sidebar's menu too narrow for its title.
             VStack(alignment: .leading, spacing: 4) {
                 Picker(PickerText.languageLabel, selection: $picker.languageID) {
@@ -31,7 +34,8 @@ public struct FontPickerView: View {
             if picker.unshapableCount > 0 {
                 Toggle(picker.unshapableTitle, isOn: $picker.showsUnshapable).toggleStyle(.checkbox)
             }
-            FontListView(model: picker, cache: cache).frame(maxWidth: .infinity, maxHeight: .infinity)
+            FontListView(model: picker, cache: cache, metrics: metrics).frame(
+                maxWidth: .infinity, maxHeight: .infinity)
             HStack {
                 Text(picker.statusText).font(.caption).foregroundStyle(.secondary).help(picker.statusHelp)
                 if picker.status.isScanning {

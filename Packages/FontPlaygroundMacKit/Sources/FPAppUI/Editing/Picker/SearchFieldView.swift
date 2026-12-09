@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SearchFieldView: NSViewRepresentable {
     let model: PickerModel
+    var fontSize: CGFloat = PickerRowMetrics.baseSearchSize
     var visibleRows: @MainActor () -> Int = { 10 }
     func makeCoordinator() -> Coordinator { Coordinator(model: model, visibleRows: visibleRows) }
     func makeNSView(context: Context) -> NSSearchField {
@@ -11,6 +12,8 @@ struct SearchFieldView: NSViewRepresentable {
         field.placeholderString = model.searchPlaceholder
         field.setAccessibilityLabel(PickerText.searchAccessibilityLabel)
         field.sendsSearchStringImmediately = true
+        field.font = NSFont.systemFont(ofSize: fontSize)
+        field.invalidateIntrinsicContentSize()
         model.focusSearch = { [weak field] selectAll in
             guard let field, let window = field.window else { return }
             window.makeFirstResponder(field)
@@ -23,13 +26,18 @@ struct SearchFieldView: NSViewRepresentable {
                 editor.insertText(text, replacementRange: editor.selectedRange())
                 model.query = field.stringValue
             } else {
-                field.stringValue += text; model.query = field.stringValue
+                field.stringValue += text
+                model.query = field.stringValue
             }
         }
         return field
     }
     func updateNSView(_ field: NSSearchField, context: Context) {
         field.placeholderString = model.searchPlaceholder
+        if abs((field.font?.pointSize ?? 0) - fontSize) > 0.001 {
+            field.font = NSFont.systemFont(ofSize: fontSize)
+            field.invalidateIntrinsicContentSize()
+        }
         if (field.currentEditor() as? NSTextView)?.hasMarkedText() != true, field.stringValue != model.query {
             field.stringValue = model.query
         }
