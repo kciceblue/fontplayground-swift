@@ -39,6 +39,7 @@ extension AppModel {
             default: break
             }
         }
+        if !swaps.isEmpty { announceWeightSwaps(swaps) }
         return swaps
     }
 }

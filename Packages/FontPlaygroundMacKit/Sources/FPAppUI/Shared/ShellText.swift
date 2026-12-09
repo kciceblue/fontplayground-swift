@@ -151,6 +151,12 @@ public enum ShellText {
     public static var dismiss: String { String(localized: "Dismiss", bundle: .module, comment: "shell.dismiss") }
     public static var done: String { String(localized: "Done", bundle: .module, comment: "shell.done") }
     public static var copy: String { String(localized: "Copy", bundle: .module, comment: "shell.copy") }
+    public static var reportCopied: String {
+        String(localized: "Build report copied.", bundle: .module, comment: "shell.reportCopied")
+    }
+    public static func weightSwapAnnouncement(_ notes: String) -> String {
+        String(localized: "\(notes) Undo is available.", bundle: .module, comment: "shell.weightSwapAnnouncement")
+    }
     public static var reportTitle: String {
         String(localized: "Build Report", bundle: .module, comment: "shell.reportTitle")
     }

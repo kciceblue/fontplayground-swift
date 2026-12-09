@@ -183,6 +183,7 @@ extension AppModel {
             }
         }
         catalogStatus = status; setFolderIssues(folders)
+        if picker.isOpen { picker.catalogChanged(catalogFaces, status: catalogStatus) }
         guard launchPhase == .ready, snapshot.isComplete, snapshot.activity == .idle,
             snapshot.generation > handledGeneration
         else { return }
@@ -249,6 +250,7 @@ extension AppModel {
     public func prepareForTermination() {
         terminated = true
         observationTask?.cancel(); launchTask?.cancel(); helloTask?.cancel(); systemTask?.cancel()
+        picker.cancel(); announcements.cancelAll()
         flushAutosave(); flushPreferences(); build.discardResultFiles()
         Task { await stopCatalog() }
         if relaunchRequested { relaunchRequested = false; services.system.relaunchAfterExit() }

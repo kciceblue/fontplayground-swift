@@ -27,6 +27,7 @@ public struct CatalogStatus: Equatable, Sendable {
     public let settings: SettingsStore
     public let build: BuildController
     public let renderer: any FontRendering
+    public let announcements: AccessibilityAnnouncementCoordinator
     @ObservationIgnored let previewController = PreviewController()
     public var recipe: Recipe { didSet { recipeDidChange(from: oldValue) } }
     public private(set) var analysis: RecipeAnalysis
@@ -43,14 +44,41 @@ public struct CatalogStatus: Equatable, Sendable {
     public private(set) var faceCatalog = FaceCatalog([])
     public internal(set) var catalogStatus = CatalogStatus()
     public var isBuilding = false {
-        didSet { if isBuilding { pickRequest = nil; trial = nil } else { runDeferredReconcile() } }
+        didSet {
+            if isBuilding {
+                picker.cancel(); pickRequest = nil; trial = nil
+                announcements.cancel(.pickerFilter); announcements.cancel(.trialBanner)
+                announcements.cancel(.pickerScan)
+            } else {
+                runDeferredReconcile()
+            }
+        }
     }
     public var pickRequest: PickRequest?
-    let picker = PickerModel()
+    let picker: PickerModel
     var platformPreferredNames: [String: String] = [:]
     @ObservationIgnored var platformFontLookup: (@Sendable ([String: String]) async -> [String: String])? = nil
-    public var trial: PreviewTrial?
-    public var builtFont: BuiltFontPreview?
+    public var trial: PreviewTrial? {
+        didSet {
+            if let banner = trial?.banner {
+                announcements.announce(banner, priority: .low, channel: .trialBanner)
+            } else {
+                announcements.clear(.trialBanner)
+            }
+            scheduleMissingGlyphAnnouncement()
+        }
+    }
+    public var builtFont: BuiltFontPreview? {
+        didSet {
+            if let builtFont, !builtFont.isStale(for: recipe), trial == nil {
+                announcements.announce(
+                    PreviewText.builtBadgeAccessibilityLabel, priority: .medium, channel: .previewBuilt)
+            } else if builtFont == nil {
+                announcements.clear(.previewBuilt)
+            }
+            scheduleMissingGlyphAnnouncement()
+        }
+    }
     public var previewPointSize: Int { didSet { if oldValue != previewPointSize { schedulePreferenceSave() } } }
     public var colourByFont: Bool { didSet { if oldValue != colourByFont { schedulePreferenceSave() } } }
     public private(set) var launchPhase: LaunchPhase = .starting
@@ -121,10 +149,12 @@ public struct CatalogStatus: Equatable, Sendable {
         // UI-15: collapse before presentation; native minimum-size propagation otherwise widens the window first.
         sidebarVisibility = .detailOnly
     }
-    public init(services: AppServices) {
+    public init(services: AppServices, clock: any Clock<Duration> = ContinuousClock()) {
         self.services = services
         settings = SettingsStore(defaults: services.defaults, probe: services.fileProbe)
         renderer = services.renderer; build = BuildController()
+        announcements = AccessibilityAnnouncementCoordinator(system: services.system, clock: clock)
+        picker = PickerModel(clock: clock)
         let empty = Recipe(); recipe = empty; analysis = empty.analyze()
         previewPointSize = settings.value.previewPointSize; colourByFont = settings.value.colourByFont
         inspectorPresented = settings.inspectorPresented; increaseContrast = services.system.increaseContrast
@@ -151,7 +181,43 @@ public struct CatalogStatus: Equatable, Sendable {
         analysisRunCount += 1
         if stage == .full { fullPlanCount += 1 }
         analysis = recipe.analyze(reusing: analysis, from: old)
+        if let builtFont, !builtFont.isStale(for: recipe), trial == nil {
+            announcements.announce(PreviewText.builtBadgeAccessibilityLabel, priority: .medium, channel: .previewBuilt)
+        } else {
+            announcements.clear(.previewBuilt)
+        }
+        announceRecipeWarnings()
+        scheduleMissingGlyphAnnouncement()
         if launchPhase == .ready { scheduleAutosave() }
+    }
+    private func announceRecipeWarnings() {
+        if let nameProblem = NameValidation.problem(family: recipe.names.family, style: recipe.names.style) {
+            announcements.announce(nameProblem, priority: .high, channel: .buildWarning)
+        } else if let validity = analysis.validity, validity != .empty {
+            announcements.announce(ModelText.problem(validity, in: recipe), priority: .high, channel: .buildWarning)
+        } else if let warning = analysis.glyphWarning {
+            announcements.announce(ModelText.glyphWarning(warning), priority: .high, channel: .buildWarning)
+        } else if case .unavailable = engineStatus {
+            announcements.announce(BuildText.engineMissing, priority: .high, channel: .buildWarning)
+        } else {
+            announcements.clear(.buildWarning)
+        }
+    }
+    func scheduleMissingGlyphAnnouncement() {
+        guard !recipe.materials.isEmpty || trial != nil else {
+            announcements.clear(.missingGlyphs)
+            return
+        }
+        announcements.announceDebounced(priority: .high, channel: .missingGlyphs) { [weak self] in
+            guard let self else { return nil }
+            return PreviewText.missingNote(self.previewConfiguration, text: self.recipe.sampleText)?.text
+        }
+    }
+    func announceWeightSwaps(_ swaps: [WeightSwap]) {
+        guard !swaps.isEmpty else { return }
+        let notes = swaps.map(ModelText.weightSwap).joined(separator: " ")
+        announcements.announce(
+            ShellText.weightSwapAnnouncement(notes), priority: .medium, channel: .weightSwap, deduplicate: false)
     }
     func advancedModel(locale: Locale = .current) -> AdvancedModel {
         let key = AdvancedModelCacheKey(
@@ -171,7 +237,14 @@ public struct CatalogStatus: Equatable, Sendable {
     }
     // State transitions live beside private setters; workflow code stays in focused extensions.
     func setLaunchPhase(_ phase: LaunchPhase) { launchPhase = phase }
-    func setEngineStatus(_ status: EngineStatus) { engineStatus = status }
+    func setEngineStatus(_ status: EngineStatus) {
+        engineStatus = status
+        if case .unavailable = status {
+            announcements.announce(BuildText.engineMissing, priority: .high, channel: .buildWarning)
+        } else {
+            announceRecipeWarnings()
+        }
+    }
     func setFolderIssues(_ issues: [String: String]) { folderIssues = issues }
     public func displayOptionsChanged() { increaseContrast = services.system.increaseContrast }
     public var commandState: CommandState {

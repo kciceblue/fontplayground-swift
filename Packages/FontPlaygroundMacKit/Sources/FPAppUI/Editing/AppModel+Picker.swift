@@ -53,6 +53,18 @@ extension AppModel {
         }
         picker.onUse = { [weak self] in self?.usePickedFace($0) }
         picker.onCancel = { [weak self] in self?.cancelPicker() }
+        picker.onFilterStatusChanged = { [weak self] status in
+            self?.announcements.announceDebounced(status, priority: .low, channel: .pickerFilter)
+        }
+        picker.onScanStatusChanged = { [weak self] status, priority in
+            self?.announcements.announce(status, priority: priority, channel: .pickerScan)
+        }
+        picker.onClosed = { [weak self] in
+            guard let self else { return }
+            self.announcements.cancel(.pickerFilter)
+            self.announcements.cancel(.trialBanner)
+            self.announcements.cancel(.pickerScan)
+        }
         picker.open(
             .init(
                 request: request, main: recipe.main, recipeKeys: Set(recipe.keys), suggestions: suggestions,

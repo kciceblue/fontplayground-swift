@@ -6,6 +6,14 @@ public struct AppNotice: Identifiable, Equatable {
         case unresolvedFonts, fontsUnavailable, damagedRecipe, engineUnavailable, settingsIssues, restorationIssues,
             fileDropped, imported,
             importFailed, autosaveFailed
+        public var announcementPriority: AnnouncementPriority {
+            switch self {
+            case .fileDropped, .imported: .medium
+            case .unresolvedFonts, .fontsUnavailable, .damagedRecipe, .engineUnavailable,
+                .settingsIssues, .restorationIssues, .importFailed, .autosaveFailed:
+                .high
+            }
+        }
     }
     public struct Replacement: Equatable {
         public var missing: FaceKey

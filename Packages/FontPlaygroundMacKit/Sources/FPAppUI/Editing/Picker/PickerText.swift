@@ -26,6 +26,7 @@ enum PickerText {
     static let back = String(localized: "Back", bundle: .module, comment: "picker.back")
     static let cancel = String(localized: "Cancel", bundle: .module, comment: "picker.cancel")
     static let style = String(localized: "Style", bundle: .module, comment: "picker.style")
+    static let scanStart = String(localized: "Looking for fonts…", bundle: .module, comment: "picker.scan.start")
     static func number(_ value: Int, locale: Locale) -> String { value.formatted(.number.locale(locale)) }
     static func title(language: Language, main: FaceRecord?, replaced: String?) -> String {
         if let replaced {
@@ -85,9 +86,7 @@ enum PickerText {
         unreadable: Int, locale: Locale
     ) -> String {
         if scanning {
-            if total == 0 {
-                return String(localized: "Looking for fonts…", bundle: .module, comment: "picker.scan.start")
-            }
+            if total == 0 { return scanStart }
             let done = number(done, locale: locale), total = number(total, locale: locale)
             return String(
                 localized: "Looking for fonts… \(done) / \(total)", bundle: .module, comment: "picker.scan.progress")

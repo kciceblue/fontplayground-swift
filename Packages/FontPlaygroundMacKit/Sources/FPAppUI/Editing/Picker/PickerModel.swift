@@ -20,9 +20,9 @@ import os
     private(set) var isOpen = false
     private(set) var context = Context(
         request: .init(languageID: "any"), main: nil, recipeKeys: [], suggestions: [], preferredFamilies: [:])
-    var languageID = "any" { didSet { if languageID != oldValue { rebuild() } } }
-    var query = "" { didSet { if query != oldValue { rebuild() } } }
-    var showsUnshapable = false { didSet { if showsUnshapable != oldValue { rebuild() } } }
+    var languageID = "any" { didSet { if languageID != oldValue { rebuild(); notifyFilterStatus() } } }
+    var query = "" { didSet { if query != oldValue { rebuild(); notifyFilterStatus() } } }
+    var showsUnshapable = false { didSet { if showsUnshapable != oldValue { rebuild(); notifyFilterStatus() } } }
     private(set) var rows: [PickerRow] = []
     private(set) var currentRowID: PickerRow.ID?
     var chosenStyle: FaceRecord? { didSet { if chosenStyle != oldValue { scheduleCandidate() } } }
@@ -45,6 +45,9 @@ import os
     @ObservationIgnored var visibleRowCount: () -> Int = { 10 }
     @ObservationIgnored var insertSearchText: (String) -> Void = { _ in }
     @ObservationIgnored var scanStarted: () -> Void = {}
+    @ObservationIgnored var onFilterStatusChanged: (String) -> Void = { _ in }
+    @ObservationIgnored var onScanStatusChanged: (String, AnnouncementPriority) -> Void = { _, _ in }
+    @ObservationIgnored var onClosed: () -> Void = {}
 
     init(
         locale: Locale = .current, candidateDelay: Duration = .milliseconds(120),
@@ -88,19 +91,33 @@ import os
             .init(section: .all, text: $0.family, faceKey: nil)
         }
         isOpen = true; opening = true; rebuild(); opening = false
+        if status.isScanning { onScanStatusChanged(PickerText.scanStart, .low) }
     }
     func catalogChanged(_ catalog: [FaceRecord], status: CatalogStatus) {
+        guard self.status != status || self.catalog != catalog else { return }
         let started = !self.status.isScanning && status.isScanning
+        let finished = self.status.isScanning && !status.isScanning
         self.catalog = catalog; index = .init(catalog); self.status = status
-        if started { scanStarted() }
+        if started {
+            scanStarted()
+            if isOpen { onScanStatusChanged(PickerText.scanStart, .low) }
+        }
         guard isOpen else { return }
-        if !status.isScanning { refreshTask?.cancel(); refreshTask = nil; rebuild(); return }
+        if !status.isScanning {
+            refreshTask?.cancel(); refreshTask = nil; rebuild()
+            if finished { onScanStatusChanged(statusText, .medium) }
+            return
+        }
         guard refreshTask == nil else { return }
         refreshTask = Task { [weak self, refreshInterval, clock] in
             do { try await clock.sleep(for: refreshInterval) } catch { return }
             guard let self, self.isOpen else { return }
             self.refreshTask = nil; self.rebuild()
         }
+    }
+    private func notifyFilterStatus() {
+        guard isOpen, !status.isScanning else { return }
+        onFilterStatusChanged(statusText)
     }
     private func rebuild() {
         guard isOpen else { return }
@@ -151,6 +168,7 @@ import os
     func cancel() {
         firstTableDraw()
         isOpen = false; candidateTask?.cancel(); candidateTask = nil; refreshTask?.cancel(); refreshTask = nil
+        onClosed()
     }
     func choose() { if let face = use() { onUse(face) } }
     func requestCancel() { cancel(); onCancel() }

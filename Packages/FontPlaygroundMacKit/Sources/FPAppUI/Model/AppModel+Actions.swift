@@ -10,8 +10,12 @@ extension AppModel {
         } else {
             notices.append(notice)
         }
+        announcements.announce(notice.text, priority: notice.kind.announcementPriority, channel: .notice)
     }
-    public func dismissNotice(_ id: UUID) { notices.removeAll { $0.id == id } }
+    public func dismissNotice(_ id: UUID) {
+        notices.removeAll { $0.id == id }
+        announcements.clear(.notice)
+    }
     public func revealNotice(_ notice: AppNotice) { if let url = notice.revealURL { services.system.reveal([url]) } }
     func postBadFolders(_ paths: [String]) {
         postNotice(AppNotice(kind: .settingsIssues, text: ShellText.badFolders(paths: ShellText.quoted(paths))))

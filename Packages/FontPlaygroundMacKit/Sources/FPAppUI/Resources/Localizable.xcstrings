@@ -6620,6 +6620,44 @@
           }
         }
       }
+    },
+    "Build report copied.": {
+      "comment": "shell.reportCopied",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Build report copied."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拷贝生成报告。"
+          }
+        }
+      }
+    },
+    "%@ Undo is available.": {
+      "comment": "shell.weightSwapAnnouncement",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ Undo is available."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 可撤销。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

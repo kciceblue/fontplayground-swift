@@ -13,9 +13,13 @@ public struct ReportSheet: View {
                     maxWidth: .infinity, alignment: .leading)
             }
             HStack {
-                Button(ShellText.copy) { system.copyToPasteboard(text) }; Spacer();
+                Button(ShellText.copy) { copyReport() }; Spacer();
                 Button(ShellText.done) { dismiss() }.keyboardShortcut(.defaultAction)
             }
         }.padding().frame(minWidth: 520, idealWidth: 650, minHeight: 360, idealHeight: 520)
+    }
+    func copyReport() {
+        system.copyToPasteboard(text)
+        system.announce(ShellText.reportCopied, priority: .medium)
     }
 }

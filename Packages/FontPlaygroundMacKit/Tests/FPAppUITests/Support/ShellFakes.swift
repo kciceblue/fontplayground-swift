@@ -178,6 +178,10 @@ actor ShellFakeInstaller: FontInstalling {
     }
     func installedFonts() -> [InstalledFont] { [] }
 }
+struct RecordedAnnouncement: Equatable, Sendable {
+    var message: String
+    var priority: AnnouncementPriority
+}
 @MainActor final class ShellFakeSystemActions: SystemActions {
     var isAppActive = true
     var increaseContrast = false
@@ -195,6 +199,7 @@ actor ShellFakeInstaller: FontInstalling {
     var endedActivities: [ActivityToken] = []
     var credits: [String] = []
     var copied: [String] = []
+    var announcements: [RecordedAnnouncement] = []
     init() {
         let stream = AsyncStream<SystemEvent>.makeStream(); events = stream.stream; continuation = stream.continuation
     }
@@ -212,6 +217,9 @@ actor ShellFakeInstaller: FontInstalling {
     func endActivity(_ token: ActivityToken) { endedActivities.append(token) }
     func showAboutPanel(credits: String) { self.credits.append(credits) }
     func copyToPasteboard(_ text: String) { copied.append(text) }
+    func announce(_ message: String, priority: AnnouncementPriority) {
+        announcements.append(.init(message: message, priority: priority))
+    }
     var runningLanguage = "en"
     var systemLanguages = ["en-US"]
     var languageOverride: [String]?
