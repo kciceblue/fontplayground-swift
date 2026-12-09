@@ -13,6 +13,7 @@ from fpengine.prepare import (
     KEEP_TABLES,
     PREPARE_TABLES,
     VARIATION_TABLES,
+    cff_to_glyf,
     drop_unused_tables,
     prepare,
     subset_font,
@@ -332,3 +333,143 @@ def test_variable_feature_variations_preserves_diverging_feature_and_prunes_inac
         assert "uni0063" not in reg_out.getGlyphOrder()
         assert "uni0062" not in reg_out.getGlyphOrder()
         assert reg_out.getGlyphOrder() == [".notdef", "uni0061"]
+
+
+def test_cff_to_glyf_skips_eager_table_compiles(font_dir, monkeypatch):
+    from fontTools.ttLib.tables._g_l_y_f import table__g_l_y_f
+    from fontTools.ttLib.tables._m_a_x_p import table__m_a_x_p
+    from fontTools.ttLib.tables._p_o_s_t import table__p_o_s_t
+
+    def fail_compile(table_name: str):
+        def _fail(self, ttFont):
+            raise AssertionError(f"{table_name}.compile must not run inside cff_to_glyf")
+
+        return _fail
+
+    monkeypatch.setattr(table__g_l_y_f, "compile", fail_compile("glyf"))
+    monkeypatch.setattr(table__m_a_x_p, "compile", fail_compile("maxp"))
+    monkeypatch.setattr(table__p_o_s_t, "compile", fail_compile("post"))
+
+    with TTFont(font_dir / "B.otf") as font:
+        cff_to_glyf(font)
+        assert "glyf" in font and "CFF " not in font
+        assert font.sfntVersion == "\x00\x01\x00\x00"
+        assert font["post"].formatType == 2.0
+
+
+def test_cff_to_glyf_updates_non_empty_lsb_and_preserves_empty_glyph_lsb(tmp_path):
+    from fontTools.pens.t2CharStringPen import T2CharStringPen
+
+    fb = FontBuilder(1000, isTTF=False)
+    fb.setupGlyphOrder([".notdef", "space", "A"])
+    fb.setupCharacterMap({0x20: "space", 0x41: "A"})
+
+    charstrings = {}
+    empty_pen = T2CharStringPen(500, None)
+    charstrings[".notdef"] = empty_pen.getCharString()
+
+    space_pen = T2CharStringPen(250, None)
+    charstrings["space"] = space_pen.getCharString()
+
+    a_pen = T2CharStringPen(600, None)
+    a_pen.moveTo((75, 0))
+    a_pen.lineTo((75, 700))
+    a_pen.lineTo((525, 700))
+    a_pen.lineTo((525, 0))
+    a_pen.closePath()
+    charstrings["A"] = a_pen.getCharString()
+
+    fb.setupCFF("TestCFF", {}, charstrings, {})
+    fb.setupHorizontalMetrics({".notdef": (500, 0), "space": (250, 42), "A": (600, 10)})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "TestCFF", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+
+    otf_path = tmp_path / "empty_and_non_empty.otf"
+    fb.save(otf_path)
+
+    with TTFont(otf_path) as font:
+        cff_to_glyf(font)
+        assert font["glyf"]["A"].numberOfContours > 0
+        assert font["glyf"]["A"].xMin == 75
+        assert font["hmtx"]["A"] == (600, 75)
+
+        assert font["glyf"]["space"].numberOfContours == 0
+        assert not hasattr(font["glyf"]["space"], "xMin")
+        assert font["hmtx"]["space"] == (250, 42)
+
+
+def test_cff_to_glyf_initializes_maxp_before_and_after_save(font_dir, tmp_path):
+    with TTFont(font_dir / "B.otf") as font:
+        expected_glyphs = len(font.getGlyphOrder())
+        cff_to_glyf(font)
+        maxp = font["maxp"]
+        assert maxp.tableVersion == 0x00010000
+        assert maxp.numGlyphs == expected_glyphs
+        assert maxp.maxPoints == 0
+        assert maxp.maxContours == 0
+        assert maxp.maxCompositePoints == 0
+        assert maxp.maxCompositeContours == 0
+        assert maxp.maxComponentDepth == 0
+
+        # Saving with recalcBBoxes=False must still serialize valid maxp fields.
+        no_recalc_path = tmp_path / "no_recalc.ttf"
+        font.recalcBBoxes = False
+        font.save(no_recalc_path)
+        with TTFont(no_recalc_path) as saved_no_recalc:
+            assert saved_no_recalc["maxp"].numGlyphs == expected_glyphs
+            assert saved_no_recalc["maxp"].maxPoints == 0
+
+        # Saving with recalcBBoxes=True recalculates exact maxp values.
+        recalc_path = tmp_path / "recalc.ttf"
+        font.recalcBBoxes = True
+        font.save(recalc_path)
+        with TTFont(recalc_path) as saved_recalc:
+            assert saved_recalc["maxp"].numGlyphs == expected_glyphs
+            assert saved_recalc["maxp"].maxPoints > 0
+            assert saved_recalc["maxp"].maxContours > 0
+
+
+@pytest.mark.parametrize(
+    ("extra_count", "include_standard", "expected_format"),
+    [
+        (65278, False, 2.0),
+        (65279, False, 3),
+        (65278, True, 2.0),
+    ],
+)
+def test_cff_to_glyf_post_format_overflow_threshold(extra_count, include_standard, expected_format):
+    from fontTools.ttLib import newTable
+
+    class _EmptyGlyph:
+        def draw(self, pen):
+            pass
+
+    class _MinimalCFFFont(dict):
+        def __init__(self, order: list[str]):
+            super().__init__()
+            self._order = order
+            self.sfntVersion = "OTTO"
+            head = newTable("head")
+            head.unitsPerEm = 1000
+            self["head"] = head
+            self["CFF "] = object()
+            self["hmtx"] = dict.fromkeys(order, (500, 0))
+            self["post"] = newTable("post")
+            empty = _EmptyGlyph()
+            self._glyph_set = dict.fromkeys(order, empty)
+
+        def getGlyphSet(self):
+            return self._glyph_set
+
+        def getGlyphOrder(self):
+            return self._order
+
+    order = [f"g{i}" for i in range(extra_count)]
+    if include_standard:
+        order = [".notdef", "space", "A", *order]
+    font = _MinimalCFFFont(order)
+    cff_to_glyf(font)
+    assert font["post"].formatType == expected_format
+    assert font["maxp"].numGlyphs == len(order)
