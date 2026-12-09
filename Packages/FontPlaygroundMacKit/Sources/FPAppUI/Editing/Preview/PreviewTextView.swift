@@ -1,11 +1,22 @@
 import AppKit
+import FPCore
+
+extension NSAttributedString.Key {
+    /// Programmatic per-run font attribution exposed through `accessibilityAttributedString(for:)`.
+    public static let fpFontAttribution = NSAttributedString.Key("FPFontAttribution")
+}
 
 final class PreviewTextView: NSTextView {
     var pointSize = PreviewZoom.defaultSize
     var onZoom: (Int) -> Void = { _ in }
+    var attributionConfiguration: PreviewConfiguration?
+    var announcementDelay: Duration = .milliseconds(120)
+    var announcementHandler: ((String) -> Void)?
     private var startSize = PreviewZoom.defaultSize
     private var magnification = 0.0
     private var scrollCarry = 0.0
+    private var lastAnnouncedAttribution: PreviewCaretAttribution?
+    private var announcementTask: Task<Void, Never>?
     // UI-6: Tab follows the window key-view loop; marked-text commands still belong to the input method.
     override func insertTab(_ sender: Any?) {
         if hasMarkedText() { super.insertTab(sender) } else { window?.selectNextKeyView(self) }
@@ -25,5 +36,76 @@ final class PreviewTextView: NSTextView {
         let steps = PreviewZoom.scrollSteps(
             delta: Double(event.scrollingDeltaY), precise: event.hasPreciseScrollingDeltas, carry: &scrollCarry)
         if steps != 0 { onZoom(min(96, max(10, pointSize + steps))) }
+    }
+    override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+        guard let storage = textStorage, range.location != NSNotFound, range.length > 0,
+            NSMaxRange(range) <= storage.length
+        else {
+            return super.accessibilityAttributedString(for: range)
+        }
+        let base = super.accessibilityAttributedString(for: range) ?? storage.attributedSubstring(from: range)
+        guard let configuration = attributionConfiguration, let mix = configuration.mix, !mix.fonts.isEmpty else {
+            return base
+        }
+        let mutable = NSMutableAttributedString(attributedString: base)
+        let axFontKey = NSAttributedString.Key(rawValue: "AXFont")
+        for run in PreviewAttribution.runs(in: storage.string, range: range, configuration: configuration) {
+            let localRange = NSRange(location: run.range.location - range.location, length: run.range.length)
+            guard localRange.location >= 0, NSMaxRange(localRange) <= mutable.length else { continue }
+            let label = PreviewText.runAccessibilityLabel(run.attribution)
+            mutable.addAttribute(.fpFontAttribution, value: label, range: localRange)
+            switch run.attribution {
+            case .attributed(let token, let family, let style):
+                let material = mix.fonts.indices.contains(token.materialIndex) ? mix.fonts[token.materialIndex] : nil
+                let fontName = material?.face.postscriptName ?? (style.isEmpty ? family : "\(family) \(style)")
+                let fontSize = CGFloat(configuration.pointSize) * (material?.scale ?? 1.0)
+                let visibleName =
+                    material.map { PreviewText.runToolTip(token: token, face: $0.face) } ?? label
+                let axFont: [String: Any] = [
+                    "AXFontName": fontName,
+                    "AXFontFamily": family,
+                    "AXVisibleName": visibleName,
+                    "AXFontSize": fontSize,
+                ]
+                mutable.addAttribute(axFontKey, value: axFont, range: localRange)
+                mutable.addAttribute(.toolTip, value: visibleName, range: localRange)
+            case .missing:
+                mutable.addAttribute(.toolTip, value: PreviewText.missingRunToolTip, range: localRange)
+            }
+        }
+        return mutable
+    }
+    func scheduleAttributionAnnouncement(for attribution: PreviewCaretAttribution?) {
+        guard let attribution else {
+            announcementTask?.cancel()
+            announcementTask = nil
+            lastAnnouncedAttribution = nil
+            return
+        }
+        guard attribution != lastAnnouncedAttribution else { return }
+        announcementTask?.cancel()
+        let delay = announcementDelay
+        let message = PreviewText.runAccessibilityLabel(attribution)
+        announcementTask = Task { @MainActor [weak self] in
+            if delay > .zero {
+                try? await Task.sleep(for: delay)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.lastAnnouncedAttribution = attribution
+            self.postAnnouncement(message)
+        }
+    }
+    private func postAnnouncement(_ message: String) {
+        if let announcementHandler {
+            announcementHandler(message)
+            return
+        }
+        let target: Any = window ?? NSApplication.shared
+        NSAccessibility.post(
+            element: target, notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ])
     }
 }

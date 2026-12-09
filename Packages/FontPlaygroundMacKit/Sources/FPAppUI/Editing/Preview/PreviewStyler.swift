@@ -103,6 +103,12 @@ import os
                     result[.strokeWidth] = -(d * 0.02); result[.strokeColor] = colour
                     result[.kern] = d / 1000 * 0.2 * CTFontGetSize(font)
                 }
+                if configuration.colourByFont {
+                    let token = MixPalette.attributionToken(forMaterialAt: index)
+                    result[.underlineStyle] = token.underlineStyle.rawValue
+                    result[.underlineColor] = colour
+                    result[.toolTip] = PreviewText.runToolTip(token: token, face: material.face)
+                }
             }
             return result
         }
@@ -110,6 +116,10 @@ import os
             .font: fonts[0], .foregroundColor: NSColor.textColor, .backgroundColor: MixPalette.missingBackground,
             .paragraphStyle: paragraph,
         ]
+        if configuration.mix != nil && configuration.colourByFont {
+            missing[.toolTip] = PreviewText.missingRunToolTip
+        }
+        textView?.attributionConfiguration = configuration
         textView?.typingAttributes = attributes[0]
     }
     private func missingFont(size: CGFloat, path: String, error: any Error) -> CTFont {

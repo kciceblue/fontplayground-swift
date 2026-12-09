@@ -47,10 +47,23 @@ public struct PreviewPane: View {
                         Text(PreviewText.placeholder).foregroundStyle(.tertiary).padding(14).allowsHitTesting(false)
                     }
                 }
+            if configuration.mix != nil, let attribution = model.previewCaretAttribution {
+                CaretAttributionStrip(
+                    attribution: attribution, colourByFont: model.colourByFont,
+                    draws: caretDrawsSummary(for: attribution, configuration: configuration))
+            }
             if let note = PreviewText.missingNote(configuration, text: model.recipe.sampleText) {
                 MissingNoteStrip(note: note, disabled: model.isBuilding) { model.openPicker(note.request) }
             }
         }.padding(12)
+    }
+    private func caretDrawsSummary(
+        for attribution: PreviewCaretAttribution, configuration: PreviewConfiguration
+    ) -> String? {
+        guard case .mix = configuration.mode, case .attributed(let token, _, _) = attribution,
+            model.analysis.tallies.indices.contains(token.materialIndex)
+        else { return nil }
+        return ModelText.draws(Languages.namedGroups(model.analysis.tallies[token.materialIndex]))
     }
     private var heading: some View {
         HStack {
@@ -88,6 +101,39 @@ public struct PreviewPane: View {
             }
         }.fixedSize(horizontal: true, vertical: false).help(Text(PreviewText.sampleHelp))
             .accessibilityLabel(Text(PreviewText.sampleText)).accessibilityValue(Text(label))
+    }
+}
+
+struct CaretAttributionStrip: View {
+    let attribution: PreviewCaretAttribution
+    let colourByFont: Bool
+    let draws: String?
+
+    var body: some View {
+        let description = PreviewText.caretAttributionText(attribution, draws: draws)
+        HStack(spacing: 8) {
+            switch attribution {
+            case .attributed(let token, _, _):
+                MixAttributionBadge(token: token, showsColour: colourByFont)
+            case .missing:
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+            }
+            Text(description)
+                .font(.callout)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: MixPalette.cardStroke), lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(PreviewText.runAccessibilityLabel(attribution))
+        .accessibilityValue(description)
     }
 }
 

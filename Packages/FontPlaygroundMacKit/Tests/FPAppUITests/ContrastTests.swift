@@ -22,9 +22,10 @@ import Testing
             for contrast in [false, true] {
                 let background: UInt32 = dark ? 0x1e1e1e : 0xffffff
                 for index in 0..<4 {
-                    #expect(
-                        ratio(MixPalette.hex(forMaterialAt: index, dark: dark, increasedContrast: contrast), background)
-                            >= (contrast ? 7 : 4.5))
+                    let material = MixPalette.hex(forMaterialAt: index, dark: dark, increasedContrast: contrast)
+                    #expect(ratio(material, background) >= (contrast ? 7 : 4.5))
+                    let badgeText = MixPalette.badgeForegroundHex(dark: dark, increasedContrast: contrast)
+                    #expect(ratio(badgeText, material) >= (contrast ? 7 : 4.5))
                 }
                 let missing = MixPalette.missingHex(dark: dark, increasedContrast: contrast)
                 #expect(ratio(missing, dark ? 0xffffff : 0x000000) >= 7)

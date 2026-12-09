@@ -221,7 +221,11 @@ import Testing
         #expect(MixPalette.colour(forMaterialAt: 0) != MixPalette.colour(forMaterialAt: 1))
         #expect(
             RecipeText.dotAccessibilityLabel(index: 0, locale: Locale(identifier: "en_US"))
-                == "Colour 1 in Colour by Font")
+                == "Font #1, solid underline in Colour by Font")
+        #expect(
+            RecipeText.dotAccessibilityLabel(
+                index: 0, family: "Inter", style: "Regular", locale: Locale(identifier: "en_US"))
+                == "Font #1, solid underline — Inter Regular")
     }
     @Test("ENGINE-4: weight choice uses a real heavier face") func engine4WeightChoiceUsesARealHeavierFace() throws {
         let rig = try RecipeTestRig(); defer { rig.cleanup() }; let a = try RecipeTestFaces.basic()[0]

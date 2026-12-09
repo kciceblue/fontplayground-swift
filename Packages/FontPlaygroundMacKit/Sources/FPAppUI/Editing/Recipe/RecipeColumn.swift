@@ -18,7 +18,8 @@ import SwiftUI
                     ForEach(state.cards) { card in
                         VStack(alignment: .leading, spacing: 5) {
                             FontCardView(
-                                state: card, renderer: model.renderer, colourByFont: model.colourByFont,
+                                state: card, renderer: model.renderer,
+                                colourByFont: model.colourByFont && !model.previewConfiguration.isBuilt,
                                 isLocked: state.isLocked, onAction: perform)
                             ForEach(Array(swaps.filter { $0.to.key == card.id }.enumerated()), id: \.offset) {
                                 _, swap in

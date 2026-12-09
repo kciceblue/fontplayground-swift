@@ -93,14 +93,22 @@ import SwiftUI
         .accessibilityValue(state.draws)
         .onChange(of: state.sizePercent) { _, value in draftSize = value }
     }
-    private var dot: some View {
-        let colour = Color(nsColor: MixPalette.colour(forMaterialAt: state.dotColourIndex))
-        return Circle().fill(colourByFont ? colour : .clear).overlay(
-            Circle().stroke(Color(nsColor: MixPalette.cardStroke), lineWidth: 1)
-        )
-        .frame(width: 9, height: 9).accessibilityLabel(
-            RecipeText.dotAccessibilityLabel(index: state.dotColourIndex)
-        ).accessibilityAddTraits(.isImage)
+    @ViewBuilder private var dot: some View {
+        let token = MixPalette.attributionToken(forMaterialAt: state.dotColourIndex)
+        let label = RecipeText.dotAccessibilityLabel(
+            index: state.dotColourIndex, family: state.face.family, style: state.face.style)
+        if colourByFont {
+            MixAttributionBadge(token: token, showsColour: true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(.isImage)
+        } else {
+            Circle()
+                .stroke(Color(nsColor: MixPalette.cardStroke), lineWidth: 1)
+                .frame(width: 9, height: 9)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(.isImage)
+        }
     }
     @ViewBuilder private var actions: some View {
         if state.canMakeMain { Button(RecipeText.makeMain) { onAction(.makeMain(state.id)) } }

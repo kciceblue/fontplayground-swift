@@ -57,6 +57,7 @@ struct PreviewTextEditor: NSViewRepresentable {
             model?.previewPointSize = size; view?.pointSize = size
         }
         model.previewController.textView = view
+        coordinator.updateCaretAttribution(announce: false)
         return (scroll, view)
     }
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
@@ -84,6 +85,21 @@ struct PreviewTextEditor: NSViewRepresentable {
             else { return }
             model.recipe.setSampleText(view.string)
             if recordsHistory { recipeUpdates.append(view.string) }
+            updateCaretAttribution(announce: false)
+        }
+        func textViewDidChangeSelection(_ notification: Notification) {
+            updateCaretAttribution(announce: true)
+        }
+        func updateCaretAttribution(announce: Bool) {
+            guard let view = textView else { return }
+            let next = PreviewAttribution.caretAttribution(
+                in: view.string, selectedRange: view.selectedRange(), configuration: model.previewConfiguration)
+            if model.previewCaretAttribution != next {
+                model.previewCaretAttribution = next
+            }
+            if announce, view.window?.firstResponder === view {
+                view.scheduleAttributionAnnouncement(for: next)
+            }
         }
         func refresh() {
             guard let view = textView else { return }
@@ -95,6 +111,7 @@ struct PreviewTextEditor: NSViewRepresentable {
                 undo.enableUndoRegistration(); undo.removeAllActions(); isApplyingModelText = false
             }
             styler.apply(model.previewConfiguration); view.pointSize = model.previewPointSize
+            updateCaretAttribution(announce: false)
         }
     }
 }

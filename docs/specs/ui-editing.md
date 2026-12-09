@@ -879,10 +879,12 @@ Ranges are counted in **UTF-16 units**, so a scalar above U+FFFF counts 2 (`prev
 | Mode / source | `.font` | `.foregroundColor` | `.backgroundColor` | extra |
 |---|---|---|---|---|
 | `.empty` | `NSFont.systemFont(ofSize: size)` | `.tertiaryLabelColor` | — | — |
-| mix/trial, source i | font i (below) | `colourByFont ? MixPalette.colour(forMaterialAt: i) : .textColor` | — | synthetic bold of i |
-| mix/trial, missing | font 0 | `.textColor` | `MixPalette.missingBackground` | — |
+| mix/trial, source i | font i (below) | `colourByFont ? MixPalette.colour(forMaterialAt: i) : .textColor` | — | synthetic bold of i; when `colourByFont`: `.underlineStyle` (`MixAttributionToken(materialIndex: i).underlineStyle.rawValue`), `.underlineColor` (same as foreground), `.toolTip` (`#N Family Style`) |
+| mix/trial, missing | font 0 | `.textColor` | `MixPalette.missingBackground` | when `colourByFont`: `.toolTip` (missing-character notice) |
 | built, 0 | the built font at size | `.textColor` | — | — |
 | built, missing | the built font | `.textColor` | `MixPalette.missingBackground` | — |
+
+**Shared attribution tokens, badges, and caret readout (WCAG 1.4.1 / 1.3.1).** `MixAttributionToken` in `EditingShared.swift` maps each material index `i` to a 1-based `badgeNumber` (`i + 1`), a `MixPalette` colour, and a `MixUnderlinePattern` cycling across five distinct `NSUnderlineStyle` patterns (`.single`, `.double`, `[.single, .patternDot]`, `[.single, .patternDash]`, `[.single, .patternDashDot]`). When `colourByFont` is active and not in `.built` mode, each font card in `RecipeColumn` renders `MixAttributionBadge` (the numbered pill + matching underline pattern swatch), and `PreviewStyler` applies the matching `.underlineStyle`, `.underlineColor`, and `.toolTip` to each mix/trial run without altering `minimumLineHeight`/`maximumLineHeight`. Moving the caret in `PreviewTextView` updates `AppModel.previewCaretAttribution` (without registering undo or mutating `recipe.sampleText`) to drive the live `CaretAttributionStrip` below the editor, showing the active run's 1-based number, family, style, and draws summary—or a missing-character notice when uncovered. `PreviewTextView.accessibilityAttributedString(for:)` exposes per-run font attribution programmatically (via `AXFont`, `.toolTip`, and `.fpFontAttribution`) without accessing `layoutManager`, and coalesces VoiceOver announcements when the active run changes.
 
 Every run also gets `.paragraphStyle`: `baseWritingDirection = .natural`, `alignment = .natural`. In every mode except `.empty`, it also gets `minimumLineHeight = maximumLineHeight = ascent + descent + leading` of the **base** material's font (`mix.baseIndex`; the built font in `.built`). This matches the result, which takes its vertical metrics from the base font.
 

@@ -1914,7 +1914,121 @@
         }
       }
     },
-    "Colour %@ in Colour by Font": {
+    "solid underline": {
+      "comment": "attribution.pattern.single",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "solid underline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实线下划线"
+          }
+        }
+      }
+    },
+    "double underline": {
+      "comment": "attribution.pattern.double",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "double underline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "双下划线"
+          }
+        }
+      }
+    },
+    "dotted underline": {
+      "comment": "attribution.pattern.dotted",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "dotted underline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点状下划线"
+          }
+        }
+      }
+    },
+    "dashed underline": {
+      "comment": "attribution.pattern.dashed",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "dashed underline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "虚线下划线"
+          }
+        }
+      }
+    },
+    "dash-dot underline": {
+      "comment": "attribution.pattern.dashDot",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "dash-dot underline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点划线"
+          }
+        }
+      }
+    },
+    "Font #%@, %@ — %@": {
+      "comment": "recipe.dot.accessibility.attributed",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Font #%@, %@ — %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字体 #%1$@，%2$@ — %3$@"
+          }
+        }
+      }
+    },
+    "Font #%@, %@ in Colour by Font": {
       "comment": "recipe.dot.accessibility",
       "extractionState": "manual",
       "generatesSymbol": false,
@@ -1922,13 +2036,146 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Colour %@ in Colour by Font"
+            "value": "Font #%@, %@ in Colour by Font"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "“按字体着色”中的颜色 %@"
+            "value": "“按字体着色”中的字体 #%1$@，%2$@"
+          }
+        }
+      }
+    },
+    "#%@ %@": {
+      "comment": "preview.run.toolTip",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "#%@ %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "#%@ %@"
+          }
+        }
+      }
+    },
+    "Missing character — no font in your recipe covers it": {
+      "comment": "preview.run.missingToolTip",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing character — no font in your recipe covers it"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺失字符 — 你的字体方案中没有字体包含它"
+          }
+        }
+      }
+    },
+    "Cursor at #%@ %@ — %@": {
+      "comment": "preview.caret.attributedWithDraws",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cursor at #%@ %@ — %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "光标位于 #%1$@ %2$@ — %3$@"
+          }
+        }
+      }
+    },
+    "Cursor at #%@ %@": {
+      "comment": "preview.caret.attributed",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cursor at #%@ %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "光标位于 #%1$@ %2$@"
+          }
+        }
+      }
+    },
+    "Missing character “%@” — no font in your recipe covers it": {
+      "comment": "preview.caret.missing",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing character “%@” — no font in your recipe covers it"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺失字符“%@” — 你的字体方案中没有字体包含它"
+          }
+        }
+      }
+    },
+    "Font #%@, %@, %@": {
+      "comment": "preview.run.accessibility",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Font #%@, %@, %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字体 #%1$@，%2$@，%3$@"
+          }
+        }
+      }
+    },
+    "Missing character “%@”, not covered by any font": {
+      "comment": "preview.run.missingAccessibility",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing character “%@”, not covered by any font"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "缺失字符“%@”，没有字体包含它"
           }
         }
       }
