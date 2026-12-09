@@ -8,7 +8,7 @@ import os
 import tempfile
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -121,6 +121,88 @@ def explain_unshaped(codepoints: Iterable[int], gsub: Iterable[str], gpos: Itera
         if related and related <= failed:
             unshaped[cp] = min(related, key=_SCRIPT_ORDER.__getitem__)
     return unshaped
+
+
+def _script_members_from_ranges(codepoint_ranges: Sequence[tuple[int, int]]) -> dict[str, list[tuple[int, int]]]:
+    members: dict[str, list[tuple[int, int]]] = {}
+    i = 0
+    n_ranges = len(codepoint_ranges)
+    for start, end, code in _TABLE_RANGES:
+        table_hi = end - 1
+        while i < n_ranges and codepoint_ranges[i][1] < start:
+            i += 1
+        j = i
+        while j < n_ranges and codepoint_ranges[j][0] <= table_hi:
+            lo, hi = codepoint_ranges[j]
+            inter_lo = lo if lo > start else start
+            inter_hi = hi if hi < table_hi else table_hi
+            if inter_lo <= inter_hi:
+                members.setdefault(code, []).append((inter_lo, inter_hi))
+            if hi <= table_hi:
+                j += 1
+                i = j
+            else:
+                break
+    return members
+
+
+def explain_unshaped_ranges(
+    codepoint_ranges: Sequence[tuple[int, int]], gsub: Iterable[str], gpos: Iterable[str]
+) -> dict[int, str]:
+    if not codepoint_ranges:
+        return {}
+    gsub_set, gpos_set = set(gsub), set(gpos)
+    unshaped: dict[int, str] = {}
+    failed: set[str] = set()
+    for code, ranges_for_script in _script_members_from_ranges(codepoint_ranges).items():
+        shaping = SCRIPT_SHAPING[code]
+        if not satisfied(shaping, gsub_set, gpos_set) and any(
+            needs_shaping(cp, shaping) for lo, hi in ranges_for_script for cp in range(lo, hi + 1)
+        ):
+            # ENGINE-2: move the entire script, including its digits and precomposed forms.
+            failed.add(code)
+            for lo, hi in ranges_for_script:
+                for cp in range(lo, hi + 1):
+                    unshaped[cp] = code
+    if not failed:
+        return unshaped
+
+    covered: set[str] = set()
+    shared_ranges: list[tuple[int, int]] = []
+    i = 0
+    n_ranges = len(codepoint_ranges)
+    for start, end, code in _SCRIPT_RANGES:
+        table_hi = end - 1
+        while i < n_ranges and codepoint_ranges[i][1] < start:
+            i += 1
+        j = i
+        while j < n_ranges and codepoint_ranges[j][0] <= table_hi:
+            lo, hi = codepoint_ranges[j]
+            inter_lo = lo if lo > start else start
+            inter_hi = hi if hi < table_hi else table_hi
+            if inter_lo <= inter_hi:
+                if code in {"Zyyy", "Zinh"}:
+                    shared_ranges.append((inter_lo, inter_hi))
+                elif code != "Zzzz":
+                    covered.add(code)
+            if hi <= table_hi:
+                j += 1
+                i = j
+            else:
+                break
+
+    for lo, hi in shared_ranges:
+        for cp in range(lo, hi + 1):
+            related = set(script_extension(chr(cp))) & covered
+            if related and related <= failed:
+                unshaped[cp] = min(related, key=_SCRIPT_ORDER.__getitem__)
+    return unshaped
+
+
+def unshaped_codepoints_from_ranges(
+    codepoint_ranges: Sequence[tuple[int, int]], gsub: Iterable[str], gpos: Iterable[str]
+) -> frozenset[int]:
+    return frozenset(explain_unshaped_ranges(codepoint_ranges, gsub, gpos))
 
 
 def unshaped_codepoints(codepoints: Iterable[int], gsub: Iterable[str], gpos: Iterable[str]) -> frozenset[int]:

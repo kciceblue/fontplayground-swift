@@ -13,6 +13,7 @@ from fontTools.ttLib.tables._n_a_m_e import makeName
 from fontTools.ttLib.tables.TupleVariation import TupleVariation
 
 from fpengine.face import FontFace
+from fpengine.records import ranges
 
 STEM, HEIGHT, LSB = 100, 700, 50
 
@@ -152,7 +153,7 @@ def fake_face(
         italic=False,
         upem=upem,
         glyph_count=len(codepoints) + 1,
-        codepoints=frozenset(codepoints),
+        codepoint_ranges=tuple((lo, hi) for lo, hi in ranges(codepoints)),
         embedding=embedding,
         has_color=has_color,
         size=1,

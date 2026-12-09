@@ -199,3 +199,23 @@ def test_face_record_derives_hand_built_names_and_counts() -> None:
     record = face_record(fake_face(cps("aΩ一")))
     assert record["full_name"] == "Fake Regular"
     assert record["group_counts"] == {"latin": 1, "greek": 1, "han": 1}
+
+
+def test_face_from_dict_and_record_canonicalize_non_canonical_ranges(font_dir: Path) -> None:
+    (face,) = read_faces(font_dir / "V.ttf")
+    assert face.codepoint_ranges == ((97, 98),)
+
+    record = face_record(face)
+    record["coverage"] = [[98, 98], [97, 97], [97, 98], [100, 99]]
+    from_rec = face_from_record(record)
+    assert from_rec == face and hash(from_rec) == hash(face)
+    assert from_rec.codepoint_ranges == ((97, 98),)
+    assert "codepoints" not in from_rec.__dict__
+
+    encoded = face_to_dict(face)
+    assert "codepoint_ranges" not in encoded
+    encoded["codepoints"] = [[98, 98], [97, 97]]
+    from_dict = face_from_dict(encoded)
+    assert from_dict == face and hash(from_dict) == hash(face)
+    assert from_dict.codepoint_ranges == ((97, 98),)
+    assert "codepoints" not in from_dict.__dict__

@@ -6,6 +6,7 @@ import array
 import os
 import struct
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -22,7 +23,7 @@ from fpengine.licence import (
 )
 from fpengine.naming import FORGED_NOTICE
 from fpengine.scripts import GROUP_IDS, group_of
-from fpengine.shaping import shapes_groups, unshaped_codepoints
+from fpengine.shaping import COMPLEX_GROUPS, unshaped_codepoints_from_ranges
 
 READER_VERSION = 8
 SUSPICIOUS_MIN_CODEPOINTS = 256
@@ -60,7 +61,7 @@ class FontFace:
     italic: bool
     upem: int
     glyph_count: int
-    codepoints: frozenset[int]
+    codepoint_ranges: tuple[tuple[int, int], ...]
     embedding: str  # "installable" | "editable" | "preview-print" | "restricted"
     has_color: bool
     size: int
@@ -109,6 +110,10 @@ class FontFace:
     def has_wght_axis(self) -> bool:
         return any(a[0] == "wght" for a in self.axes)
 
+    @cached_property
+    def codepoints(self) -> frozenset[int]:
+        return frozenset(cp for lo, hi in self.codepoint_ranges for cp in range(lo, hi + 1))
+
     @property
     def unsupported_reason(self) -> str | None:
         if self.outline == "none":
@@ -117,7 +122,7 @@ class FontFace:
             return "CFF2 outlines are not supported"
         if self.has_color:
             return "colour fonts are not supported"
-        if not self.codepoints:
+        if not self.codepoint_ranges:
             return "no Unicode characters (symbol or empty character map)"
         return None
 
@@ -132,8 +137,16 @@ class FontFace:
         if self.group_counts:
             counts.update(self.group_counts)
         else:  # a face built by hand (tests) or read by an older reader
-            for cp in self.codepoints - self.unshaped:
-                counts[group_of(cp)] += 1
+            unshaped = self.unshaped
+            if unshaped:
+                for lo, hi in self.codepoint_ranges:
+                    for cp in range(lo, hi + 1):
+                        if cp not in unshaped:
+                            counts[group_of(cp)] += 1
+            else:
+                for lo, hi in self.codepoint_ranges:
+                    for cp in range(lo, hi + 1):
+                        counts[group_of(cp)] += 1
         return counts
 
     @cached_property
@@ -230,10 +243,53 @@ def _local_names(name, family: str) -> tuple[str, ...]:
     return tuple(names)
 
 
-def _group_counts(codepoints) -> tuple[tuple[str, int], ...]:
+def canonical_ranges(rs: Iterable[Iterable[int]]) -> tuple[tuple[int, int], ...]:
+    """Normalize inclusive [lo, hi] intervals into sorted, disjoint, non-adjacent (lo, hi) tuples."""
+    pairs = sorted((int(lo), int(hi)) for lo, hi in rs if lo <= hi)
+    if not pairs:
+        return ()
+    merged: list[tuple[int, int]] = []
+    cur_lo, cur_hi = pairs[0]
+    for lo, hi in pairs[1:]:
+        if lo <= cur_hi + 1:
+            if hi > cur_hi:
+                cur_hi = hi
+        else:
+            merged.append((cur_lo, cur_hi))
+            cur_lo, cur_hi = lo, hi
+    merged.append((cur_lo, cur_hi))
+    return tuple(merged)
+
+
+def _ranges_from_codepoints(codepoints: Iterable[int]) -> tuple[tuple[int, int], ...]:
+    ordered = sorted(set(codepoints))
+    if not ordered:
+        return ()
+    out: list[tuple[int, int]] = []
+    lo = hi = ordered[0]
+    for cp in ordered[1:]:
+        if cp == hi + 1:
+            hi = cp
+        else:
+            out.append((lo, hi))
+            lo = hi = cp
+    out.append((lo, hi))
+    return tuple(out)
+
+
+def _group_counts_from_ranges(
+    codepoint_ranges: tuple[tuple[int, int], ...], unshaped: frozenset[int]
+) -> tuple[tuple[str, int], ...]:
     counts = dict.fromkeys(GROUP_IDS, 0)
-    for cp in codepoints:
-        counts[group_of(cp)] += 1
+    if unshaped:
+        for lo, hi in codepoint_ranges:
+            for cp in range(lo, hi + 1):
+                if cp not in unshaped:
+                    counts[group_of(cp)] += 1
+    else:
+        for lo, hi in codepoint_ranges:
+            for cp in range(lo, hi + 1):
+                counts[group_of(cp)] += 1
     return tuple((g, n) for g, n in counts.items() if n)
 
 
@@ -275,7 +331,7 @@ def is_apple_kern(font: TTFont) -> bool:
         return False
 
 
-def _parse_cmap_format_4(subtable: memoryview) -> frozenset[int] | None:
+def _parse_cmap_format_4(subtable: memoryview) -> tuple[tuple[int, int], ...] | None:
     if len(subtable) < 14:
         return None
     (seg_count_x2,) = struct.unpack_from(">H", subtable, 6)
@@ -298,32 +354,59 @@ def _parse_cmap_format_4(subtable: memoryview) -> frozenset[int] | None:
     glyph_index_array = all_codes[4 * seg_count + 1 :]
     len_gi = len(glyph_index_array)
 
-    codepoints: set[int] = set()
+    out: list[tuple[int, int]] = []
+    needs_sort = False
+
+    def emit(lo: int, hi: int) -> None:
+        nonlocal needs_sort
+        if out:
+            prev_lo, prev_hi = out[-1]
+            if lo < prev_lo:
+                needs_sort = True
+                out.append((lo, hi))
+            elif lo <= prev_hi + 1:
+                if hi > prev_hi:
+                    out[-1] = (prev_lo, hi)
+            else:
+                out.append((lo, hi))
+        else:
+            out.append((lo, hi))
+
     for i in range(seg_count - 1):  # skip the 0xFFFF sentinel segment
         start = start_code[i]
         end = end_code[i]
+        if start > end:
+            continue
         delta = id_delta[i]
         range_offset = id_range_offset[i]
         if range_offset == 0:
             zero_cp = (-delta) & 0xFFFF
             if start <= zero_cp <= end:
-                codepoints.update(range(start, zero_cp))
-                codepoints.update(range(zero_cp + 1, end + 1))
+                if start < zero_cp:
+                    emit(start, zero_cp - 1)
+                if zero_cp < end:
+                    emit(zero_cp + 1, end)
             else:
-                codepoints.update(range(start, end + 1))
+                emit(start, end)
         else:
             partial = range_offset // 2 - start + i - seg_count
+            if start + partial < 0 or end + partial >= len_gi:
+                return None
+            run_start = -1
             for char_code in range(start, end + 1):
-                index = char_code + partial
-                if not 0 <= index < len_gi:
-                    return None
-                gid = glyph_index_array[index]
+                gid = glyph_index_array[char_code + partial]
                 if gid != 0 and (gid + delta) & 0xFFFF != 0:
-                    codepoints.add(char_code)
-    return frozenset(codepoints)
+                    if run_start < 0:
+                        run_start = char_code
+                elif run_start >= 0:
+                    emit(run_start, char_code - 1)
+                    run_start = -1
+            if run_start >= 0:
+                emit(run_start, end)
+    return canonical_ranges(out) if needs_sort else tuple(out)
 
 
-def _parse_cmap_format_12(subtable: memoryview) -> frozenset[int] | None:
+def _parse_cmap_format_12(subtable: memoryview) -> tuple[tuple[int, int], ...] | None:
     if len(subtable) < 16:
         return None
     (n_groups,) = struct.unpack_from(">L", subtable, 12)
@@ -336,7 +419,7 @@ def _parse_cmap_format_12(subtable: memoryview) -> frozenset[int] | None:
     if sys.byteorder != "big":
         groups.byteswap()
 
-    codepoints: set[int] = set()
+    out: list[tuple[int, int]] = []
     last_end = 0
     for i in range(0, len(groups), 3):
         start_cp = groups[i]
@@ -351,12 +434,16 @@ def _parse_cmap_format_12(subtable: memoryview) -> frozenset[int] | None:
             start_cp += 1
             if start_cp > end_cp:
                 continue
-        codepoints.update(range(start_cp, end_cp + 1))
-    return frozenset(codepoints)
+        if out and start_cp <= out[-1][1] + 1:
+            if end_cp > out[-1][1]:
+                out[-1] = (out[-1][0], end_cp)
+        else:
+            out.append((start_cp, end_cp))
+    return tuple(out)
 
 
-def _raw_unicode_codepoints(data: bytes) -> frozenset[int] | None:
-    """Parse raw cmap bytes for format 4/12 without loading glyph names; None means fall back."""
+def _raw_unicode_ranges(data: bytes) -> tuple[tuple[int, int], ...] | None:
+    """Parse raw cmap bytes for format 4/12 into canonical ranges without loading glyph names; None means fall back."""
     view = memoryview(data)
     data_len = len(view)
     if data_len < 4:
@@ -400,19 +487,24 @@ def _raw_unicode_codepoints(data: bytes) -> frozenset[int] | None:
             if fmt == 12:
                 return _parse_cmap_format_12(subtable)
             return None
-    return frozenset()
+    return ()
 
 
-def unicode_codepoints(font: TTFont) -> frozenset[int]:
-    """Read Unicode code points from raw cmap bytes so scanning avoids CFF/post decompilation."""
+def unicode_codepoint_ranges(font: TTFont) -> tuple[tuple[int, int], ...]:
+    """Read canonical Unicode code point intervals from raw cmap bytes without CFF/post decompilation."""
     if "DMAP" not in font and not font.isLoaded("cmap") and font.reader is not None and "cmap" in font.reader:
         try:
-            raw = _raw_unicode_codepoints(font.reader["cmap"])
+            raw = _raw_unicode_ranges(font.reader["cmap"])
         except Exception:
             raw = None
         if raw is not None:
             return raw
-    return frozenset(font.getBestCmap() or {})
+    return _ranges_from_codepoints(font.getBestCmap() or ())
+
+
+def unicode_codepoints(font: TTFont) -> frozenset[int]:
+    """Read Unicode code points as a frozenset by expanding canonical cmap ranges."""
+    return frozenset(cp for lo, hi in unicode_codepoint_ranges(font) for cp in range(lo, hi + 1))
 
 
 def _is_forged(name) -> bool:
@@ -465,9 +557,13 @@ def _face(
     family = _best_name(name, (21, 16, 1)) or path.stem
     style = _best_name(name, (22, 17, 2)) or "Regular"
     postscript_name = (name.getDebugName(6) or "").strip() or None
-    codepoints = unicode_codepoints(font)
+    cp_ranges = unicode_codepoint_ranges(font)
     ot_gsub, ot_gpos = script_tags(font, "GSUB"), script_tags(font, "GPOS")
-    unshaped = unshaped_codepoints(codepoints, ot_gsub, ot_gpos)
+    unshaped = unshaped_codepoints_from_ranges(cp_ranges, ot_gsub, ot_gpos)
+    group_counts = _group_counts_from_ranges(cp_ranges, unshaped)
+    present_groups = {g for g, _ in group_counts}
+    face_shapes_groups = tuple(group for group in COMPLEX_GROUPS if group in present_groups)
+    n_codepoints = sum(hi - lo + 1 for lo, hi in cp_ranges)
     glyph_count = int(font["maxp"].numGlyphs)
     forged = _is_forged(name)
     vendor = vendor_id_of(os2)
@@ -488,21 +584,21 @@ def _face(
         italic=bool(os2.fsSelection & 1) if os2 else bool(head.macStyle & 2),
         upem=int(head.unitsPerEm),
         glyph_count=glyph_count,
-        codepoints=codepoints,
+        codepoint_ranges=cp_ranges,
         embedding=_embedding(int(os2.fsType)) if os2 else "installable",
         has_color=any(t in font for t in COLOR_TABLES),
         size=size,
         mtime=mtime,
         local_names=_local_names(name, family),
-        group_counts=_group_counts(codepoints - unshaped),
+        group_counts=group_counts,
         unshaped=unshaped,
-        shapes_groups=shapes_groups(codepoints, unshaped),
+        shapes_groups=face_shapes_groups,
         full_name=_best_name(name, (4,)) or f"{family} {style}",
         postscript_name=postscript_name,
         fs_type=int(os2.fsType) if os2 else None,
         has_os2=os2 is not None,
         hidden=is_hidden(family, postscript_name),
-        suspicious_coverage=is_suspicious_coverage(len(codepoints), glyph_count),
+        suspicious_coverage=is_suspicious_coverage(n_codepoints, glyph_count),
         ot_gsub=ot_gsub,
         ot_gpos=ot_gpos,
         aat_morx="morx" in font or "mort" in font,

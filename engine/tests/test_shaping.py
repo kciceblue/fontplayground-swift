@@ -8,18 +8,21 @@ import pytest
 from fontTools import unicodedata
 from fontTools.unicodedata import Scripts, ot_tags_from_script
 
+from fpengine.records import ranges
 from fpengine.scripts import group_of
 from fpengine.shaping import (
     COMPLEX_GROUPS,
     OT_ALTERNATIVES,
     SCRIPT_SHAPING,
     explain_unshaped,
+    explain_unshaped_ranges,
     fixture_payload,
     join_names,
     responsible_scripts,
     script_members,
     shapes_groups,
     unshaped_codepoints,
+    unshaped_codepoints_from_ranges,
 )
 
 ARABIC = set(range(0x0627, 0x064B)) | set(range(0x0660, 0x066A)) | {0xFE8D, 0x064E}
@@ -62,6 +65,19 @@ def test_unshaped_and_shapes_groups_cases(codepoints, gsub, gpos, expected, grou
     unshaped = unshaped_codepoints(codepoints, gsub, gpos)
     assert unshaped == frozenset(expected)
     assert shapes_groups(codepoints, unshaped) == groups
+    cp_ranges = tuple((lo, hi) for lo, hi in ranges(codepoints))
+    assert explain_unshaped_ranges(cp_ranges, gsub, gpos) == explain_unshaped(codepoints, gsub, gpos)
+    assert unshaped_codepoints_from_ranges(cp_ranges, gsub, gpos) == unshaped
+
+
+def test_explain_unshaped_ranges_matches_across_script_boundaries() -> None:
+    # Single closed interval spanning Hebrew (0x0590..0x05FF) and Arabic (0x0600..0x06FF) boundaries.
+    spanning = ((0x0590, 0x06FF),)
+    expanded = range(0x0590, 0x0700)
+    assert explain_unshaped_ranges(spanning, (), ()) == explain_unshaped(expanded, (), ())
+    assert explain_unshaped_ranges(spanning, ("arab",), ()) == explain_unshaped(expanded, ("arab",), ())
+    assert explain_unshaped_ranges(spanning, (), ("hebr",)) == explain_unshaped(expanded, (), ("hebr",))
+    assert explain_unshaped_ranges((), (), ()) == {}
 
 
 def test_script_ranges_handle_full_unicode_without_per_character_script_lookup(monkeypatch) -> None:
