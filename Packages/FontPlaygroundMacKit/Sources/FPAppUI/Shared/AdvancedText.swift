@@ -46,7 +46,7 @@ public enum AdvancedText {
         String(localized: "\(value) %", bundle: .module, comment: "advanced.percent")
     }
     public static var percentSuffix: String {
-        String(localized: "%", bundle: .module, comment: "advanced.percentSuffix")
+        SizePercentText.percentSuffix
     }
     public static var defaultsNote: String {
         String(localized: "For fonts without their own setting.", bundle: .module, comment: "advanced.defaultsNote")
@@ -58,7 +58,7 @@ public enum AdvancedText {
     }
     public static var defaultSizeHelp: String {
         String(
-            localized: "Size of every font that has no Size of its own", bundle: .module,
+            localized: "Size of every font that has no Size of its own, from 10% to 1000%", bundle: .module,
             comment: "advanced.defaultSizeHelp")
     }
     public static var undo: String { String(localized: "Undo", bundle: .module, comment: "advanced.undo") }

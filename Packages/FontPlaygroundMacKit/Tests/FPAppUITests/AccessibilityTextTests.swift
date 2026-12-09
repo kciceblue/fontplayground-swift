@@ -42,5 +42,13 @@ import Testing
         model.edit { $0.add(ShellFaces.make(text: "a")) }
         let row = try #require(AdvancedIntents.state(model).rows.first)
         #expect(row.label == ModelText.groupLabel(row.id) && !row.drawnByText.isEmpty)
+        #expect(SizePercentText.rangeInstruction == "10% to 1000%")
+        #expect(SizePercentText.rangeAccessibilityHint == "Allowed range: 10% to 1000%.")
+        #expect(SizePercentText.emptyError == "Type a size from 10% to 1000%.")
+        #expect(SizePercentText.nonNumericError == "Use a whole number from 10% to 1000%.")
+        #expect(SizePercentText.belowMinimumError == "Size must be at least 10%.")
+        #expect(SizePercentText.aboveMaximumError == "Size must be at most 1000%.")
+        #expect(RecipeText.sizeHelp.contains("10% to 1000%"))
+        #expect(AdvancedText.defaultSizeHelp.contains("10% to 1000%"))
     }
 }
