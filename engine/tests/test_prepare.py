@@ -15,6 +15,7 @@ from fpengine.prepare import (
     VARIATION_TABLES,
     drop_unused_tables,
     prepare,
+    scale_font,
     subset_font,
 )
 from fpengine.spec import ForgeError, MaterialSpec
@@ -332,3 +333,262 @@ def test_variable_feature_variations_preserves_diverging_feature_and_prunes_inac
         assert "uni0063" not in reg_out.getGlyphOrder()
         assert "uni0062" not in reg_out.getGlyphOrder()
         assert reg_out.getGlyphOrder() == [".notdef", "uni0061"]
+
+
+def _build_rich_ttf(path, *, upem: int = 2048, os2_version: int = 4, with_gpos_gdef: bool = True) -> None:
+    """Build a TrueType font exercising all KEEP_TABLES scaled by scale_font."""
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib import newTable
+    from fontTools.ttLib.tables._g_l_y_f import Glyph
+    from fontTools.ttLib.tables._k_e_r_n import KernTable_format_0
+
+    order = [".notdef", "space", "uni0061", "uni0062", "uni0301", "uni00E1", "uniFB01"]
+    fb = FontBuilder(upem, isTTF=True)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap(
+        {
+            0x20: "space",
+            0x61: "uni0061",
+            0x62: "uni0062",
+            0x0301: "uni0301",
+            0xE1: "uni00E1",
+            0xFB01: "uniFB01",
+        }
+    )
+
+    glyphs = {}
+    for name in (".notdef", "uni0061", "uni0062", "uni0301", "uniFB01"):
+        pen = TTGlyphPen(None)
+        pen.moveTo((50, 0))
+        pen.lineTo((250, 0))
+        pen.lineTo((250, 700))
+        pen.lineTo((50, 700))
+        pen.closePath()
+        glyphs[name] = pen.glyph()
+    glyphs["space"] = Glyph()  # empty glyph
+
+    comp_pen = TTGlyphPen(glyphs)
+    comp_pen.addComponent("uni0061", (1, 0, 0, 1, 12, -34))
+    comp_pen.addComponent("uni0301", (1, 0, 0, 1, 45, 180))
+    glyphs["uni00E1"] = comp_pen.glyph()
+
+    fb.setupGlyf(glyphs)
+    fb.setupHorizontalMetrics(
+        {
+            ".notdef": (500, 50),
+            "space": (300, 0),
+            "uni0061": (600, 50),
+            "uni0062": (620, 40),
+            "uni0301": (0, -20),
+            "uni00E1": (600, 62),
+            "uniFB01": (900, 50),
+        }
+    )
+    fb.setupHorizontalHeader(ascent=1600, descent=-400, lineGap=120, caretOffset=15)
+    fb.setupNameTable({"familyName": "RichTTF", "styleName": "Regular"})
+    os2_kwargs = dict(
+        version=os2_version,
+        sTypoAscender=1600,
+        sTypoDescender=-400,
+        sTypoLineGap=120,
+        usWinAscent=1650,
+        usWinDescent=420,
+        ySubscriptXSize=1300,
+        ySubscriptYSize=1200,
+        ySubscriptXOffset=0,
+        ySubscriptYOffset=150,
+        ySuperscriptXSize=1300,
+        ySuperscriptYSize=1200,
+        ySuperscriptXOffset=0,
+        ySuperscriptYOffset=700,
+        yStrikeoutSize=100,
+        yStrikeoutPosition=500,
+    )
+    if os2_version >= 2:
+        os2_kwargs["sxHeight"] = 900
+        os2_kwargs["sCapHeight"] = 1400
+    fb.setupOS2(**os2_kwargs)
+    fb.setupPost(underlinePosition=-150, underlineThickness=80)
+
+    kern = newTable("kern")
+    kern.version = 0
+    sub = KernTable_format_0(apple=False)
+    sub.version, sub.coverage, sub.format = 0, 1, 0
+    sub.kernTable = {("uni0061", "uni0062"): -75, ("uni0062", "uni0061"): 35}
+    kern.kernTables = [sub]
+    fb.font["kern"] = kern
+
+    if with_gpos_gdef:
+        addOpenTypeFeaturesFromString(
+            fb.font,
+            """
+            languagesystem DFLT dflt;
+            table GDEF {
+                GlyphClassDef [uni0061 uni0062], [uniFB01], [uni0301], ;
+                LigatureCaretByPos uniFB01 450;
+            } GDEF;
+            feature kern {
+                pos uni0061 uni0062 -60;
+                pos uni0062 <10 20 30 40>;
+            } kern;
+            markClass uni0301 <anchor 150 700> @TOP_MARKS;
+            feature mark {
+                pos base uni0061 <anchor 160 720> mark @TOP_MARKS;
+            } mark;
+            """,
+        )
+
+    fb.save(str(path))
+
+
+@pytest.mark.parametrize(
+    ("src_upem", "target_upem", "scale", "os2_version"),
+    [
+        (2048, 1000, 1.0, 4),  # downscale
+        (1000, 2048, 1.0, 4),  # upscale
+        (1000, 1000, 0.75, 4),  # fractional downscale
+        (1000, 1000, 1.35, 1),  # fractional upscale + OS/2 v1 (no sxHeight/sCapHeight)
+    ],
+)
+def test_scale_font_matches_scale_upem(tmp_path, src_upem, target_upem, scale, os2_version):
+    from fontTools.ttLib.scaleUpem import scale_upem
+
+    font_path = tmp_path / f"rich_{src_upem}_{target_upem}_{scale}_{os2_version}.ttf"
+    _build_rich_ttf(font_path, upem=src_upem, os2_version=os2_version, with_gpos_gdef=True)
+
+    # Open freshly from disk so glyf records start lazy/unexpanded.
+    with TTFont(font_path) as actual, TTFont(font_path) as expected:
+        assert set(actual.keys()) - {"GlyphOrder"} <= KEEP_TABLES
+        assert hasattr(actual["glyf"].glyphs["uni0061"], "data")
+
+        scaled = scale_font(actual, target_upem, scale)
+        assert scaled is True
+
+        scale_upem(expected, round(target_upem * scale))
+        expected["head"].unitsPerEm = target_upem
+
+        for tag, attrs in (
+            ("head", ("unitsPerEm", "xMin", "yMin", "xMax", "yMax")),
+            (
+                "hhea",
+                (
+                    "ascent",
+                    "descent",
+                    "lineGap",
+                    "advanceWidthMax",
+                    "minLeftSideBearing",
+                    "minRightSideBearing",
+                    "xMaxExtent",
+                    "caretOffset",
+                ),
+            ),
+            ("post", ("underlinePosition", "underlineThickness")),
+            (
+                "OS/2",
+                (
+                    "xAvgCharWidth",
+                    "ySubscriptXSize",
+                    "ySubscriptYSize",
+                    "ySubscriptXOffset",
+                    "ySubscriptYOffset",
+                    "ySuperscriptXSize",
+                    "ySuperscriptYSize",
+                    "ySuperscriptXOffset",
+                    "ySuperscriptYOffset",
+                    "yStrikeoutSize",
+                    "yStrikeoutPosition",
+                    "sTypoAscender",
+                    "sTypoDescender",
+                    "sTypoLineGap",
+                    "usWinAscent",
+                    "usWinDescent",
+                    "sxHeight",
+                    "sCapHeight",
+                ),
+            ),
+        ):
+            for attr in attrs:
+                assert getattr(actual[tag], attr, None) == getattr(expected[tag], attr, None), f"{tag}.{attr}"
+
+        assert actual["hmtx"].metrics == expected["hmtx"].metrics
+        assert actual["kern"].kernTables[0].kernTable == expected["kern"].kernTables[0].kernTable
+
+        for name in actual.getGlyphOrder():
+            ag, eg = actual["glyf"][name], expected["glyf"][name]
+            for attr in ("xMin", "xMax", "yMin", "yMax"):
+                assert getattr(ag, attr, None) == getattr(eg, attr, None), f"glyf[{name}].{attr}"
+            if eg.isComposite():
+                assert [(c.x, c.y) for c in ag.components] == [(c.x, c.y) for c in eg.components]
+            elif hasattr(eg, "coordinates"):
+                assert ag.coordinates == eg.coordinates
+
+        # Compare GPOS (ValueRecords + Anchors) and GDEF (CaretValues) via compiled bytes.
+        assert actual["GPOS"].compile(actual) == expected["GPOS"].compile(expected)
+        assert actual["GDEF"].compile(actual) == expected["GDEF"].compile(expected)
+
+
+def test_scale_font_point_matched_composite_component(tmp_path):
+    from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphComponent
+
+    font_path = tmp_path / "pt_match.ttf"
+    _build_rich_ttf(font_path, upem=2048, with_gpos_gdef=False)
+    with TTFont(font_path) as font:
+        comp = GlyphComponent()
+        comp.glyphName = "uni0061"
+        comp.firstPt = 0
+        comp.secondPt = 1
+        comp.flags = 0
+        g = Glyph()
+        g.numberOfContours = -1
+        g.components = [comp]
+        font["glyf"]["uni00E1"] = g
+
+        assert scale_font(font, 1000, 1.0) is True
+        assert not hasattr(font["glyf"]["uni00E1"].components[0], "x")
+        assert not hasattr(font["glyf"]["uni00E1"].components[0], "y")
+
+
+def test_scale_font_fallback_for_non_keep_tables(tmp_path):
+    from fontTools.ttLib.scaleUpem import scale_upem
+
+    font_path = tmp_path / "with_vhea.ttf"
+    _build_rich_ttf(font_path, upem=2048, with_gpos_gdef=False)
+    with TTFont(font_path) as font:
+        fb = FontBuilder(font=font)
+        fb.setupVerticalHeader(ascent=500, descent=-500)
+        fb.setupVerticalMetrics({name: (1000, 100) for name in font.getGlyphOrder()})
+        font.save(font_path)
+
+    with TTFont(font_path) as actual, TTFont(font_path) as expected:
+        assert not (set(actual.keys()) - {"GlyphOrder"} <= KEEP_TABLES)
+        assert scale_font(actual, 1000, 1.0) is True
+        scale_upem(expected, 1000)
+
+        assert actual["vhea"].ascent == expected["vhea"].ascent
+        assert actual["vhea"].descent == expected["vhea"].descent
+        assert actual["vmtx"].metrics == expected["vmtx"].metrics
+        assert actual["hmtx"].metrics == expected["hmtx"].metrics
+
+
+def test_scale_font_avoids_visitor_and_coord_getitem_on_prepared_ttf(tmp_path, monkeypatch):
+    from fontTools.misc.visitor import Visitor
+    from fontTools.ttLib.tables._g_l_y_f import GlyphCoordinates
+
+    font_path = tmp_path / "prepared_no_gpos.ttf"
+    _build_rich_ttf(font_path, upem=2048, with_gpos_gdef=False)
+
+    def fail_visitors_for(cls, thing, *args, **kwargs):
+        raise AssertionError(f"Visitor._visitorsFor should not be called (got {type(thing).__name__})")
+
+    def fail_getitem(self, k):
+        raise AssertionError("GlyphCoordinates.__getitem__ should not be called")
+
+    monkeypatch.setattr(Visitor, "_visitorsFor", classmethod(fail_visitors_for))
+    monkeypatch.setattr(GlyphCoordinates, "__getitem__", fail_getitem)
+
+    with TTFont(font_path) as font:
+        assert "GPOS" not in font and "GDEF" not in font
+        assert scale_font(font, 1000, 1.0) is True
+        assert font["head"].unitsPerEm == 1000
+        assert font["hmtx"]["uni0061"] == (293, 24)
+        assert list(font["glyf"]["uni0061"].coordinates.array) == [24.0, 0.0, 122.0, 0.0, 122.0, 342.0, 24.0, 342.0]
