@@ -188,4 +188,174 @@ import Testing
         m.previewPointSize = 12; e.coordinator.refresh();
         #expect(CTFontGetSize(previewFont(v, at: 0)) == 12 && v.textLayoutManager != nil)
     }
+    @Test func colourTogglePreservesCachesAndSkipsFontLoadingAndRuns() throws {
+        let f = try PreviewFixtureFonts()
+        let spy = CountingFontRenderer()
+        let m = f.model([f.a, f.b], text: "a漢한\nb漢a", renderer: spy)
+        let e = PreviewTextEditor.makeEditor(model: m, recordHistory: true)
+        let styler = e.coordinator.styler!
+        let v = e.textView
+
+        spy.resetCounts()
+        let beforeRebuild = styler.fontRebuildCount
+        let beforeRescale = styler.fontRescaleCount
+        let beforeLookup = styler.sourceLookupCount
+        let beforeClear = styler.sourceCacheClearCount
+        let beforeRuns = styler.runComputeCount
+
+        for enabled in [true, false, true] {
+            m.colourByFont = enabled
+            e.coordinator.refresh()
+        }
+
+        #expect(spy.totalFontLoads == 0)
+        #expect(styler.fontRebuildCount == beforeRebuild)
+        #expect(styler.fontRescaleCount == beforeRescale)
+        #expect(styler.sourceLookupCount == beforeLookup)
+        #expect(styler.sourceCacheClearCount == beforeClear)
+        #expect(styler.runComputeCount == beforeRuns)
+        #expect(
+            v.textStorage!.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+                == MixPalette.colour(forMaterialAt: 0))
+        #expect(
+            v.textStorage!.attribute(.foregroundColor, at: 1, effectiveRange: nil) as? NSColor
+                == MixPalette.colour(forMaterialAt: 1))
+        #expect(v.textStorage!.attribute(.foregroundColor, at: 2, effectiveRange: nil) as? NSColor == .textColor)
+
+        // Built mode returns early on colour-only toggle without touching fonts or storage.
+        m.builtFont = .init(url: URL(fileURLWithPath: f.a.path), displayName: "built", spec: m.recipe.forgeSpec())
+        e.coordinator.refresh()
+        spy.resetCounts()
+        styler.resetRestyleLog()
+        let builtRebuild = styler.fontRebuildCount
+        let builtRuns = styler.runComputeCount
+        m.colourByFont = false
+        e.coordinator.refresh()
+        #expect(spy.totalFontLoads == 0)
+        #expect(styler.fontRebuildCount == builtRebuild)
+        #expect(styler.runComputeCount == builtRuns)
+        #expect(styler.restyledRanges.isEmpty)
+
+        // Empty mode also returns early on colour-only toggle.
+        let emptyModel = f.model([], text: "abc", renderer: spy)
+        let emptyEditor = PreviewTextEditor.makeEditor(model: emptyModel, recordHistory: true)
+        let emptyStyler = emptyEditor.coordinator.styler!
+        spy.resetCounts()
+        emptyStyler.resetRestyleLog()
+        let emptyRebuild = emptyStyler.fontRebuildCount
+        let emptyRuns = emptyStyler.runComputeCount
+        emptyModel.colourByFont = true
+        emptyEditor.coordinator.refresh()
+        #expect(spy.totalFontLoads == 0)
+        #expect(emptyStyler.fontRebuildCount == emptyRebuild)
+        #expect(emptyStyler.runComputeCount == emptyRuns)
+        #expect(emptyStyler.restyledRanges.isEmpty)
+    }
+    @Test func pointSizeDragRescalesCachedFontsIdenticallyToFreshRebuild() throws {
+        let f = try PreviewFixtureFonts()
+        let spy = CountingFontRenderer()
+        let mix = Mix(fonts: [
+            .init(face: f.v, weight: 700),
+            .init(face: f.b, scale: 0.8),
+            .init(face: f.a, weight: 700),
+        ])
+        let text = "ab漢c한"
+        let m = f.model([], text: text, renderer: spy)
+        m.trial = PreviewTrial(mix: mix, banner: "test")
+        m.previewPointSize = 30
+        m.colourByFont = true
+        let e = PreviewTextEditor.makeEditor(model: m)
+        let styler = e.coordinator.styler!
+
+        spy.resetCounts()
+        let beforeRebuild = styler.fontRebuildCount
+        let beforeRescale = styler.fontRescaleCount
+        let beforeLookup = styler.sourceLookupCount
+        let beforeClear = styler.sourceCacheClearCount
+        let beforeRuns = styler.runComputeCount
+
+        let steps = [10, 14, 24, 48, 72, 96, 48]
+        for size in steps {
+            m.previewPointSize = size
+            e.coordinator.refresh()
+        }
+
+        #expect(spy.totalFontLoads == 0)
+        #expect(styler.fontRebuildCount == beforeRebuild)
+        #expect(styler.fontRescaleCount == beforeRescale + steps.count)
+        #expect(styler.sourceLookupCount == beforeLookup)
+        #expect(styler.sourceCacheClearCount == beforeClear)
+        #expect(styler.runComputeCount == beforeRuns)
+
+        let fresh = f.styled(mix, text: text, size: 48, colour: true)
+        let actualStorage = try #require(e.textView.textStorage)
+        let expectedStorage = try #require(fresh.1.textStorage)
+        #expect(actualStorage.length == expectedStorage.length)
+
+        for index in 0..<actualStorage.length {
+            let actual = actualStorage.attributes(at: index, effectiveRange: nil)
+            let expected = expectedStorage.attributes(at: index, effectiveRange: nil)
+            let actualFont = previewFont(e.textView, at: index)
+            let expectedFont = previewFont(fresh.1, at: index)
+            #expect(CTFontGetSize(actualFont) == CTFontGetSize(expectedFont))
+            #expect(previewURL(actualFont) == previewURL(expectedFont))
+            #expect(
+                (CTFontCopyVariation(actualFont) as? [NSNumber: NSNumber])
+                    == (CTFontCopyVariation(expectedFont) as? [NSNumber: NSNumber]))
+            #expect(
+                (CTFontCopyAttribute(actualFont, kCTFontOpticalSizeAttribute) as? String)
+                    == (CTFontCopyAttribute(expectedFont, kCTFontOpticalSizeAttribute) as? String))
+            let actualParagraph = try #require(actual[.paragraphStyle] as? NSParagraphStyle)
+            let expectedParagraph = try #require(expected[.paragraphStyle] as? NSParagraphStyle)
+            #expect(abs(actualParagraph.minimumLineHeight - expectedParagraph.minimumLineHeight) < 0.0001)
+            #expect(abs(actualParagraph.maximumLineHeight - expectedParagraph.maximumLineHeight) < 0.0001)
+            #expect((actual[.strokeWidth] as? Double) == (expected[.strokeWidth] as? Double))
+            #expect((actual[.strokeColor] as? NSColor) == (expected[.strokeColor] as? NSColor))
+            #expect(abs((actual[.kern] as? Double ?? 0) - (expected[.kern] as? Double ?? 0)) < 0.0001)
+            #expect((actual[.foregroundColor] as? NSColor) == (expected[.foregroundColor] as? NSColor))
+            #expect((actual[.backgroundColor] as? NSColor) == (expected[.backgroundColor] as? NSColor))
+        }
+
+        // Built mode point-size drag also avoids FontRenderer calls and matches fresh size.
+        let builtModel = f.model([f.a], text: "abc", renderer: spy)
+        builtModel.builtFont = .init(
+            url: URL(fileURLWithPath: f.a.path), displayName: f.a.displayName, spec: builtModel.recipe.forgeSpec())
+        let builtEditor = PreviewTextEditor.makeEditor(model: builtModel)
+        spy.resetCounts()
+        builtModel.previewPointSize = 64
+        builtEditor.coordinator.refresh()
+        #expect(spy.totalFontLoads == 0)
+        #expect(CTFontGetSize(previewFont(builtEditor.textView, at: 0)) == 64)
+        #expect(previewURL(previewFont(builtEditor.textView, at: 0))?.path == f.a.path)
+    }
+    @Test func incrementalEditsKeepCachedRunsConsistentAcrossDisplayChanges() throws {
+        let f = try PreviewFixtureFonts()
+        let m = f.model([f.a, f.b], text: "a\n漢\nb")
+        let e = PreviewTextEditor.makeEditor(model: m)
+        let v = e.textView
+
+        v.insertText("c漢", replacementRange: NSRange(location: 4, length: 1))
+        v.insertText("\n", replacementRange: NSRange(location: 5, length: 0))
+        v.insertText("", replacementRange: NSRange(location: 2, length: 2))
+        m.colourByFont = true
+        m.previewPointSize = 24
+        e.coordinator.refresh()
+
+        let expectedModel = f.model([f.a, f.b], text: v.string)
+        expectedModel.colourByFont = true
+        expectedModel.previewPointSize = 24
+        let expectedEditor = PreviewTextEditor.makeEditor(model: expectedModel)
+        let actualStorage = try #require(v.textStorage)
+        let expectedStorage = try #require(expectedEditor.textView.textStorage)
+        #expect(actualStorage.length == expectedStorage.length)
+        for index in 0..<actualStorage.length {
+            let actualFont = previewFont(v, at: index)
+            let expectedFont = previewFont(expectedEditor.textView, at: index)
+            #expect(previewURL(actualFont) == previewURL(expectedFont))
+            #expect(CTFontGetSize(actualFont) == CTFontGetSize(expectedFont))
+            #expect(
+                (actualStorage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor)
+                    == (expectedStorage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor))
+        }
+    }
 }

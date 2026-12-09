@@ -113,7 +113,7 @@ public final class FontRenderer: FontRendering, @unchecked Sendable {
 
     /// The font cache is keyed by the effective size rounded to 1/64 pt, so fonts are built and reported at that
     /// size too; otherwise two requests sharing a key would get whichever size happened to be cached first.
-    static func quantized(_ size: CGFloat) -> CGFloat {
+    public static func quantized(_ size: CGFloat) -> CGFloat {
         (size * 64).rounded() / 64
     }
 
