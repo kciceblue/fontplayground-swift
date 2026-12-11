@@ -1,4 +1,5 @@
 import struct
+import tracemalloc
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
 from fpengine.face import (
     READER_VERSION,
     _head,
+    _parse_cmap_format_4,
     is_apple_kern,
     is_hidden,
     is_suspicious_coverage,
@@ -456,6 +458,34 @@ def test_unicode_codepoint_ranges_merges_adjacent_overlapping_and_unsorted_segme
     with TTFont(fmt12_path, lazy=True) as font:
         assert unicode_codepoint_ranges(font) == ((0x41, 0x47),)
         assert not font.isLoaded("cmap")
+
+
+def test_format_4_overlapping_sparse_segments_keep_parser_memory_bounded() -> None:
+    # A malformed table can repeat one sparse segment many times; its runs must not be stored once per copy.
+    width, copies = 4096, 64
+    seg_count = copies + 1
+    segments = [(0, width - 1, 0, 2 * (seg_count - i)) for i in range(copies)]  # all read glyph_index_array[cp]
+    segments.append((0xFFFF, 0xFFFF, 1, 0))
+    glyphs = [1 - cp % 2 for cp in range(width)]  # every other code point maps to .notdef
+    subtable = memoryview(_pack_format_4(segments, glyphs))
+    tracemalloc.start()
+    try:
+        got = _parse_cmap_format_4(subtable)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert got == tuple((cp, cp) for cp in range(0, width, 2))
+    assert peak < 2_000_000  # storing every copy's runs takes over 20 MB
+
+
+def test_hand_built_faces_keep_canonical_coverage() -> None:
+    face = replace(fake_face(cps("a")), codepoint_ranges=((65, 66), (66, 67), (70, 69), [60, 60]))
+    assert face.codepoint_ranges == ((60, 60), (65, 67))
+    assert face.codepoints == frozenset({60, 65, 66, 67})
+    assert face.counts["latin"] == 4
+    assert face_record(face)["coverage"] == [[60, 60], [65, 67]]
+    assert face_from_dict(face_to_dict(face)) == face
+    assert face == replace(face, codepoint_ranges=((60, 60), (65, 66), (67, 67)))
 
 
 def test_read_faces_and_face_record_keep_codepoints_lazy(tmp_path: Path) -> None:

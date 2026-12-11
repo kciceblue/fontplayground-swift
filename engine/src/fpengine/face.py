@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import array
+import operator
 import os
 import struct
 import sys
@@ -10,6 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
+from typing import TypeGuard
 
 from fontTools.ttLib import TTCollection, TTFont
 
@@ -89,6 +91,11 @@ class FontFace:
     licence_classes: tuple[str, ...] = ()
     unshaped: frozenset[int] = frozenset()
     shapes_groups: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        # Hand-built faces and replace() bypass the readers; keep coverage canonical so counts,
+        # records and == agree with what read_faces would produce.
+        object.__setattr__(self, "codepoint_ranges", canonical_ranges(self.codepoint_ranges))
 
     @property
     def key(self) -> tuple[str, int]:
@@ -243,9 +250,26 @@ def _local_names(name, family: str) -> tuple[str, ...]:
     return tuple(names)
 
 
+def _is_canonical(rs: object) -> TypeGuard[tuple[tuple[int, int], ...]]:
+    if type(rs) is not tuple:
+        return False
+    prev = -2
+    for pair in rs:
+        if type(pair) is not tuple or len(pair) != 2:
+            return False
+        lo, hi = pair
+        if type(lo) is not int or type(hi) is not int or lo <= prev + 1 or hi < lo:
+            return False
+        prev = hi
+    return True
+
+
 def canonical_ranges(rs: Iterable[Iterable[int]]) -> tuple[tuple[int, int], ...]:
     """Normalize inclusive [lo, hi] intervals into sorted, disjoint, non-adjacent (lo, hi) tuples."""
-    pairs = sorted((int(lo), int(hi)) for lo, hi in rs if lo <= hi)
+    if _is_canonical(rs):  # what the cmap readers produce: skip the sort on the scan path
+        return rs
+    # operator.index rejects floats and strings like range() did, instead of silently changing coverage.
+    pairs = sorted(pair for pair in ((operator.index(lo), operator.index(hi)) for lo, hi in rs) if pair[0] <= pair[1])
     if not pairs:
         return ()
     merged: list[tuple[int, int]] = []
@@ -355,15 +379,22 @@ def _parse_cmap_format_4(subtable: memoryview) -> tuple[tuple[int, int], ...] | 
     len_gi = len(glyph_index_array)
 
     out: list[tuple[int, int]] = []
-    needs_sort = False
+    # A run that starts before the previous one (unsorted or overlapping segments: a malformed table)
+    # switches to a BMP bitmap. Appending such runs could store the same sparse runs once per segment.
+    bitmap: bytearray | None = None
 
     def emit(lo: int, hi: int) -> None:
-        nonlocal needs_sort
+        nonlocal bitmap
+        if bitmap is not None:
+            bitmap[lo : hi + 1] = b"\x01" * (hi - lo + 1)
+            return
         if out:
             prev_lo, prev_hi = out[-1]
             if lo < prev_lo:
-                needs_sort = True
-                out.append((lo, hi))
+                bitmap = bytearray(0x10000)
+                for run_lo, run_hi in out:
+                    bitmap[run_lo : run_hi + 1] = b"\x01" * (run_hi - run_lo + 1)
+                bitmap[lo : hi + 1] = b"\x01" * (hi - lo + 1)
             elif lo <= prev_hi + 1:
                 if hi > prev_hi:
                     out[-1] = (prev_lo, hi)
@@ -403,7 +434,19 @@ def _parse_cmap_format_4(subtable: memoryview) -> tuple[tuple[int, int], ...] | 
                     run_start = -1
             if run_start >= 0:
                 emit(run_start, end)
-    return canonical_ranges(out) if needs_sort else tuple(out)
+    return _ranges_from_bitmap(bitmap) if bitmap is not None else tuple(out)
+
+
+def _ranges_from_bitmap(bitmap: bytearray) -> tuple[tuple[int, int], ...]:
+    out: list[tuple[int, int]] = []
+    lo = bitmap.find(1)
+    while lo >= 0:
+        hi = bitmap.find(0, lo)
+        if hi < 0:
+            hi = len(bitmap)
+        out.append((lo, hi - 1))
+        lo = bitmap.find(1, hi)
+    return tuple(out)
 
 
 def _parse_cmap_format_12(subtable: memoryview) -> tuple[tuple[int, int], ...] | None:

@@ -3,6 +3,8 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from fpengine.face import read_faces
 from fpengine.records import (
     FACE_RECORD_KEYS,
@@ -219,3 +221,17 @@ def test_face_from_dict_and_record_canonicalize_non_canonical_ranges(font_dir: P
     assert from_dict == face and hash(from_dict) == hash(face)
     assert from_dict.codepoint_ranges == ((97, 98),)
     assert "codepoints" not in from_dict.__dict__
+
+
+@pytest.mark.parametrize("coverage", [[[97.5, 98]], [["9", "10"]], [[97, None]]])
+def test_face_from_record_and_dict_reject_non_integer_coverage(font_dir: Path, coverage) -> None:
+    # Coercing or comparing these would silently change coverage; expand() raised for them too.
+    (face,) = read_faces(font_dir / "V.ttf")
+    record = face_record(face)
+    record["coverage"] = coverage
+    with pytest.raises(TypeError):
+        face_from_record(record)
+    encoded = face_to_dict(face)
+    encoded["codepoints"] = coverage
+    with pytest.raises(TypeError):
+        face_from_dict(encoded)
