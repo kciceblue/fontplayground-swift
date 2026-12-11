@@ -64,7 +64,7 @@ import Testing
                 LintRule(
                     id: "L11",
                     pattern: try Regex(
-                        #"\.(?:orange|red|green|systemGreen|systemOrange|systemRed|tertiary|tertiaryLabelColor)\b"#
+                        #"\.(?:orange|red|green|systemGreen|systemOrange|systemRed|tertiary|tertiaryLabelColor)(?!\w)"#
                     ), allowedFiles: [], positive: ".foregroundStyle(.orange)",
                     negative: ".foregroundStyle(Color(nsColor: MixPalette.warningText))"),
             ]
@@ -113,7 +113,9 @@ import Testing
         for forbidden in [
             ".foregroundStyle(.orange)", ".foregroundStyle(.red)", ".foregroundStyle(.green)",
             ".foregroundStyle(.tertiary)", "colour: .systemGreen", "colour: .systemOrange", "colour: .systemRed",
-            "colour = .tertiaryLabelColor",
+            "colour = .tertiaryLabelColor", ".foregroundStyle(Color.red.opacity(0.5))",
+            ".foregroundStyle(.orange.opacity(0.8))", "NSColor.systemGreen.withAlphaComponent(0.5)",
+            "isDimmed ? .tertiaryLabelColor : .labelColor",
         ] {
             #expect(Self.matches(rule, text: forbidden), "Expected L11 to reject: \(forbidden)")
         }
@@ -124,6 +126,8 @@ import Testing
             ".foregroundStyle(Color(nsColor: MixPalette.placeholderText))",
             "colour = MixPalette.placeholderText",
             "family.unavailableReason != nil ? .tertiaryLabelColor : .labelColor",
+            "family.unavailableReason != nil\n    ? .tertiaryLabelColor : selected ? .selected : .labelColor",
+            "rgb.greenComponent", ".redacted(reason: .placeholder)",
         ] {
             #expect(!Self.matches(rule, text: allowed), "Expected L11 to allow: \(allowed)")
         }
@@ -166,9 +170,12 @@ import Testing
             }
         return source.firstMatch(of: rule.pattern) != nil
     }
-    /// Disabled picker rows (unavailableReason != nil) are inactive UI components exempt under WCAG 1.4.3.
+    /// Disabled picker rows (`family.unavailableReason != nil`, not selectable) are inactive UI components, exempt
+    /// under WCAG 1.4.3. Swift Regex's default `\b` follows UAX #29, which keeps `family.unavailableReason` and
+    /// `red.opacity` together as one word, so L11 ends identifiers with `(?!\w)` instead.
     static func withoutDisabledRowTertiary(_ text: String) -> String {
-        text.replacing(try! Regex(#"\bunavailableReason\s*!=\s*nil\s*\?\s*\.tertiaryLabelColor\b"#), with: "")
+        text.replacing(
+            try! Regex(#"family\.unavailableReason\s*!=\s*nil\s*\?\s*\.tertiaryLabelColor(?!\w)"#), with: "")
     }
     /// Label owns its icon's accessible name, including the trailing icon closure form.
     static func withoutLabelImages(_ text: String) -> String {
