@@ -34,6 +34,7 @@ public struct CatalogStatus: Equatable, Sendable {
     @ObservationIgnored var commandStateEvaluationCount = 0
     public internal(set) var catalogFaces: [FaceRecord] = [] {
         didSet {
+            if !applyingSnapshotFaces { appliedFacesRevision = 0 }
             if oldValue != catalogFaces {
                 faceCatalog = FaceCatalog(catalogFaces)
                 faceCatalogBuildCount += 1
@@ -87,6 +88,8 @@ public struct CatalogStatus: Equatable, Sendable {
     @ObservationIgnored var pendingLegacy: Data?
     @ObservationIgnored var legacySettingsImported = false
     @ObservationIgnored var handledGeneration = -1
+    @ObservationIgnored var appliedFacesRevision = 0
+    @ObservationIgnored var applyingSnapshotFaces = false
     @ObservationIgnored var deferredSnapshot: CatalogSnapshot?
     @ObservationIgnored var terminated = false
     @ObservationIgnored var faceCatalogBuildCount = 0

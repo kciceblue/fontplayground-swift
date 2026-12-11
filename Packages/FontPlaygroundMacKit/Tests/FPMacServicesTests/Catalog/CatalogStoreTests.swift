@@ -411,6 +411,98 @@ struct CatalogStoreTests {
         #expect(afterStamp.inode == beforeStamp.inode)
         #expect(afterStamp.mtime == beforeStamp.mtime)
     }
+    @Test func progressTicksSkipFullCatalogRebuildAndPreserveFacesRevision() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        for i in 0..<100 { _ = try f.stub(String(format: "%03d.ttf", i)) }
+        await f.engine.setDelay(.milliseconds(60))
+        let store = await f.store(), log = SnapshotLog(), stream = await store.snapshots()
+        let reader = Task { for await snapshot in stream { await log.record(snapshot) } }; defer { reader.cancel() }
+
+        let first = try await store.refresh(.incremental)
+        try await eventually { await log.values.last?.1.generation == first.generation }
+        #expect(await store.snapshotBuildCount == 1)
+        #expect(first.faces.count == 100 && first.facesRevision == 1 && first.isComplete)
+        let firstIntermediate = await log.values.filter {
+            if case .refreshing = $0.1.activity { return true }; return false
+        }
+        #expect(firstIntermediate.count >= 2)
+        #expect(firstIntermediate.allSatisfy { $0.1.faces.isEmpty && $0.1.facesRevision == 0 && !$0.1.isComplete })
+
+        let countBeforeSecond = await log.values.count
+        let second = try await store.refresh(.full)
+        try await eventually { await log.values.last?.1.generation == second.generation }
+        #expect(await store.snapshotBuildCount == 2)
+        #expect(second.facesRevision == 1)
+        let secondIntermediate = await log.values.dropFirst(countBeforeSecond).filter {
+            if case .refreshing = $0.1.activity { return true }; return false
+        }
+        #expect(secondIntermediate.count >= 2)
+        #expect(secondIntermediate.allSatisfy { $0.1.faces.count == 100 && $0.1.facesRevision == 1 })
+
+        _ = try f.stub("extra.ttf")
+        await f.engine.setDelay(.zero)
+        let third = try await store.refresh(.incremental)
+        #expect(await store.snapshotBuildCount == 3)
+        #expect(third.faces.count == 101 && third.facesRevision == 2)
+    }
+    @Test func cancelledRefreshBuildsSnapshotOnce() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        _ = try f.stub("A.ttf"); _ = try f.stub("B.ttf"); _ = try f.stub("C.ttf")
+        var config = f.configuration
+        config.batchMaxFiles = 1; config.maxConcurrentScans = 1; config.publishInterval = .milliseconds(5)
+        await f.engine.blockScan(2)
+        let store = await f.store(config: config)
+        let task = Task { try await store.refresh(.incremental) }
+        try await eventually { await f.engine.calls.count == 3 }
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        let snapshot = await store.currentSnapshot()
+        #expect(await store.snapshotBuildCount == 1)
+        #expect(!snapshot.isComplete && snapshot.activity == .idle)
+        #expect(snapshot.faces.count == 2 && snapshot.facesRevision == 1)
+    }
+    @Test func largeLibraryMultiBatchRefreshBuildsSnapshotOnce() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let fileCount = 200
+        let facesPerFile = 10
+        var registered: [RegisteredFaceInfo] = []
+        registered.reserveCapacity(fileCount * facesPerFile)
+        for i in 0..<fileCount {
+            let url = try f.stub(String(format: "pack-%03d.ttc", i))
+            let fileFaces = (0..<facesPerFile).map { idx -> FaceRecord in
+                var face = FakeEngine.face(url.path, name: "Pack-\(i)-Face-\(idx)")
+                face.index = idx
+                face.family = String(format: "Pack Family %03d", i)
+                return face
+            }
+            await f.engine.script(fileFaces, path: url.path)
+            for face in fileFaces {
+                registered.append(
+                    .init(postscriptName: face.postscriptName!, path: url.path, priority: 100, enabled: true))
+            }
+        }
+        f.registry.faces = registered
+        var config = f.configuration
+        config.batchMaxFiles = 48
+        config.publishInterval = .milliseconds(10)
+        let store = await f.store(config: config), log = SnapshotLog(), stream = await store.snapshots()
+        let reader = Task { for await snapshot in stream { await log.record(snapshot) } }; defer { reader.cancel() }
+
+        let start = ContinuousClock.now
+        let snapshot = try await store.refresh(.incremental)
+        let elapsed = start.duration(to: .now)
+        try await eventually { await log.values.last?.1.generation == snapshot.generation }
+        print(
+            "Catalog 2000-face refresh: \(elapsed), builds=\(await store.snapshotBuildCount), faces=\(snapshot.faces.count)"
+        )
+        #expect(snapshot.faces.count == fileCount * facesPerFile)
+        #expect(await store.snapshotBuildCount == 1)
+        #expect(snapshot.facesRevision == 1)
+        let intermediate = await log.values.filter {
+            if case .refreshing = $0.1.activity { return true }; return false
+        }
+        #expect(intermediate.allSatisfy { $0.1.facesRevision == 0 && !$0.1.isComplete })
+    }
 }
 
 private final class RenameCounter: @unchecked Sendable {

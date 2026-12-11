@@ -115,4 +115,69 @@ struct CatalogBuilderTests {
                 if case .duplicate(let kept, _, _) = $0 { return kept.path == urls[2].path }; return false
             })
     }
+    @Test func multiFaceCollectionAndRepeatedRegistryPathsAvoidRedundantStats() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let collectionURL = try f.stub("Collection.ttc")
+        let targetURL = try f.stub("Target.ttc")
+        let aliasURL = f.root.appendingPathComponent("outside/Alias.ttc")
+        try FileManager.default.createDirectory(
+            at: aliasURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.linkItem(at: targetURL, to: aliasURL)
+        let missingPath = f.root.appendingPathComponent("missing/Gone.ttc").path
+
+        let collectionStamp = try #require(DiscoveredFileStamp(collectionURL.path))
+        let targetStamp = try #require(DiscoveredFileStamp(targetURL.path))
+        let collectionFile = DiscoveredFile(
+            path: collectionURL.path, origin: .system, stamp: collectionStamp,
+            registeredPostscriptNames: ["Coll-0", "Coll-1", "Coll-2", "Coll-3"])
+        let targetFile = DiscoveredFile(
+            path: targetURL.path, origin: .user, stamp: targetStamp,
+            registeredPostscriptNames: ["Alias-0", "Alias-1"])
+
+        let collectionFaces = (0..<4).map { idx -> FaceRecord in
+            var face = FakeEngine.face(collectionURL.path, name: "Coll-\(idx)")
+            face.index = idx
+            return face
+        }
+        let targetFaces = (0..<2).map { idx -> FaceRecord in
+            var face = FakeEngine.face(targetURL.path, name: "Alias-\(idx)")
+            face.index = idx
+            return face
+        }
+        let registeredFaces: [RegisteredFaceInfo] = [
+            .init(postscriptName: "Coll-0", path: collectionURL.path, priority: 100, enabled: true),
+            .init(postscriptName: "Coll-0", path: collectionURL.path, priority: 500, enabled: true),
+            .init(postscriptName: "Coll-1", path: collectionURL.path, priority: 200, enabled: false),
+            .init(postscriptName: "Coll-2", path: collectionURL.path, priority: 300, enabled: true),
+            .init(postscriptName: "Coll-3", path: collectionURL.path, priority: 400, enabled: true),
+            .init(postscriptName: "Alias-0", path: aliasURL.path, priority: 50, enabled: true),
+            .init(postscriptName: "Alias-1", path: aliasURL.path, priority: 80, enabled: false),
+            .init(postscriptName: "Alias-1", path: aliasURL.path, priority: 120, enabled: true),
+            .init(postscriptName: "Gone-0", path: missingPath, priority: 10, enabled: false),
+            .init(postscriptName: "Gone-1", path: missingPath, priority: 20, enabled: false),
+        ]
+
+        var statCalls: [String: Int] = [:]
+        let snapshot = CatalogBuilder.build(
+            files: [collectionFile, targetFile],
+            faces: [collectionURL.path: collectionFaces, targetURL.path: targetFaces],
+            errors: [:], skipped: [], folderIssues: [], menuVisible: ["Coll-0", "Alias-0"],
+            registeredFaces: registeredFaces, generation: 1, isComplete: true, activity: .idle,
+            resolveIdentity: { path in
+                statCalls[path, default: 0] += 1
+                return DiscoveredFileStamp(path)?.identity
+            })
+
+        #expect(statCalls[collectionURL.path] == nil)
+        #expect(statCalls[targetURL.path] == nil)
+        #expect(statCalls[aliasURL.path] == 1)
+        #expect(statCalls[missingPath] == 1)
+        #expect(snapshot.faces.count == 6)
+        #expect(snapshot.counts.disabledFaces == 2)
+        #expect(snapshot.counts.disabledUnlocated == 2)
+        #expect(snapshot.annotations[collectionFaces[0].key]?.disabledInFontBook == false)
+        #expect(snapshot.annotations[collectionFaces[1].key]?.disabledInFontBook == true)
+        #expect(snapshot.annotations[targetFaces[0].key]?.disabledInFontBook == false)
+        #expect(snapshot.annotations[targetFaces[1].key]?.disabledInFontBook == true)
+    }
 }

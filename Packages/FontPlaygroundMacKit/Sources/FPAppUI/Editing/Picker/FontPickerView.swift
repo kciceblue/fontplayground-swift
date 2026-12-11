@@ -60,8 +60,7 @@ public struct FontPickerView: View {
             }
         }.padding(12)
             .onChange(of: model.catalogFaces) { _, faces in picker.catalogChanged(faces, status: model.catalogStatus) }
-            .onChange(of: model.catalogStatus) { _, status in picker.catalogChanged(model.catalogFaces, status: status)
-            }
+            .onChange(of: model.catalogStatus) { _, status in picker.statusChanged(status) }
             .onDisappear { picker.cancel() }
     }
 }

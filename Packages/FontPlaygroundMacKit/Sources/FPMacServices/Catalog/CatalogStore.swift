@@ -44,6 +44,7 @@ public actor CatalogStore: FontCataloging {
     private var lastFingerprint: String?
     private var changeGeneration = 0
     private(set) var refreshCount = 0
+    private(set) var snapshotBuildCount = 0
     /// Paths whose faces or errors are held for the next snapshot; tests check none outlives its file entry.
     var retainedPaths: Set<String> { Set(working.faces.keys).union(working.errors.keys) }
 
@@ -64,8 +65,16 @@ public actor CatalogStore: FontCataloging {
         }
     }
     private func removeSubscriber(_ id: UUID) { subscribers.removeValue(forKey: id) }
-    private func publish(_ value: CatalogSnapshot) {
-        var value = value; value.generation = snapshot.generation + 1; snapshot = value
+    private func buildSnapshot(complete: Bool, activity: CatalogActivity) -> CatalogSnapshot {
+        snapshotBuildCount += 1
+        return working.snapshot(complete: complete, activity: activity)
+    }
+    private func publish(_ value: CatalogSnapshot, facesChanged: Bool? = nil) {
+        var value = value
+        value.generation = snapshot.generation + 1
+        let changed = facesChanged ?? (value.faces != snapshot.faces)
+        value.facesRevision = changed ? snapshot.facesRevision + 1 : snapshot.facesRevision
+        snapshot = value
         for continuation in subscribers.values { continuation.yield(value) }
     }
     public func extraFolders() -> [URL] { folders }
@@ -183,7 +192,7 @@ public actor CatalogStore: FontCataloging {
             }
             var initial = previous
             initial.isComplete = false; initial.activity = .refreshing(.init(filesDone: 0, filesTotal: misses.count))
-            publish(initial)
+            publish(initial, facesChanged: false)
             var batches: [[DiscoveredFile]] = [], batch: [DiscoveredFile] = [], bytes: Int64 = 0
             for file in misses {
                 if !batch.isEmpty
@@ -215,10 +224,10 @@ public actor CatalogStore: FontCataloging {
                         if elapsed < configuration.publishInterval {
                             try await Task.sleep(for: configuration.publishInterval - elapsed)
                         }
-                        publish(
-                            working.snapshot(
-                                complete: false, activity: .refreshing(.init(filesDone: done, filesTotal: misses.count))
-                            ))
+                        var progress = previous
+                        progress.isComplete = false
+                        progress.activity = .refreshing(.init(filesDone: done, filesTotal: misses.count))
+                        publish(progress, facesChanged: false)
                         lastPublish = .now
                     }
                     if next < batches.count { enqueue() }
@@ -227,7 +236,7 @@ public actor CatalogStore: FontCataloging {
             try Task.checkCancellation()
             let paths = Set(working.files.map(\.path))
             cache?.prune(keeping: paths)
-            publish(working.snapshot(complete: true, activity: .idle))
+            publish(buildSnapshot(complete: true, activity: .idle))
             if cache?.isDirty == true { saveCache() }
             lastFingerprint = fingerprint
             return snapshot
@@ -244,12 +253,12 @@ public actor CatalogStore: FontCataloging {
                 working.faces[file.path] = partial.faces[file.path];
                 working.errors[file.path] = partial.errors[file.path]
             }
-            publish(working.snapshot(complete: false, activity: .idle))
+            publish(buildSnapshot(complete: false, activity: .idle))
             if !completed.isEmpty && cache?.isDirty == true { saveCache() }
             throw CancellationError()
         } catch {
             working = oldWorking; cache = oldCache
-            var restored = previous; restored.activity = .idle; publish(restored)
+            var restored = previous; restored.activity = .idle; publish(restored, facesChanged: false)
             throw error
         }
     }
@@ -341,7 +350,7 @@ public actor CatalogStore: FontCataloging {
         }
         working.files.append(file); merge(result)
         working.menuVisible.formUnion((result.faces[path] ?? []).compactMap(\.postscriptName))
-        publish(working.snapshot(complete: true, activity: .idle))
+        publish(buildSnapshot(complete: true, activity: .idle))
         if cache?.isDirty == true { saveCache() }
         return snapshot
     }
@@ -355,7 +364,7 @@ public actor CatalogStore: FontCataloging {
             working.faces.removeValue(forKey: key); working.errors.removeValue(forKey: key)
         }
         cache?.removeValues(forKeys: paths)
-        publish(working.snapshot(complete: snapshot.isComplete, activity: .idle))
+        publish(buildSnapshot(complete: snapshot.isComplete, activity: .idle))
         if cache?.isDirty == true { saveCache() }
         return snapshot
     }

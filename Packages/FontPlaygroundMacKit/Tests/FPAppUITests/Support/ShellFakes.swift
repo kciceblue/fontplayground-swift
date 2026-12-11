@@ -118,13 +118,13 @@ actor ShellFakeCatalog: FontCataloging {
 enum ShellSnapshot {
     static func make(
         faces: [FaceRecord] = [], isComplete: Bool = true, scanning: Bool = false, generation: Int = 1,
-        issues: [CatalogIssue] = []
+        facesRevision: Int = 0, done: Int = 1, total: Int = 2, issues: [CatalogIssue] = []
     ) -> CatalogSnapshot {
         var counts = CatalogCounts(); counts.faces = faces.count
         return CatalogSnapshot(
-            generation: generation, faces: faces, annotations: [:], counts: counts, issues: issues,
-            isComplete: isComplete,
-            activity: scanning ? .refreshing(CatalogProgress(filesDone: 1, filesTotal: 2)) : .idle)
+            generation: generation, facesRevision: facesRevision, faces: faces, annotations: [:], counts: counts,
+            issues: issues, isComplete: isComplete,
+            activity: scanning ? .refreshing(CatalogProgress(filesDone: done, filesTotal: total)) : .idle)
     }
 }
 final class ShellFakeRenderer: FontRendering, @unchecked Sendable {
