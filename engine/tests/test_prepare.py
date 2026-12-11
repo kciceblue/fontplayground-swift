@@ -526,26 +526,51 @@ def test_scale_font_matches_scale_upem(tmp_path, src_upem, target_upem, scale, o
         assert actual["GPOS"].compile(actual) == expected["GPOS"].compile(expected)
         assert actual["GDEF"].compile(actual) == expected["GDEF"].compile(expected)
 
+        # Whole-file check: catches anything scale_upem scales that the lists above (copied from the
+        # implementation) would miss, e.g. after a fontTools upgrade.
+        actual.recalcTimestamp = expected.recalcTimestamp = False
+        actual.save(tmp_path / "actual.ttf")
+        expected.save(tmp_path / "expected.ttf")
+    assert (tmp_path / "actual.ttf").read_bytes() == (tmp_path / "expected.ttf").read_bytes()
+
 
 def test_scale_font_point_matched_composite_component(tmp_path):
-    from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphComponent
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib.tables._g_l_y_f import GlyphComponent
 
     font_path = tmp_path / "pt_match.ttf"
     _build_rich_ttf(font_path, upem=2048, with_gpos_gdef=False)
     with TTFont(font_path) as font:
-        comp = GlyphComponent()
-        comp.glyphName = "uni0061"
-        comp.firstPt = 0
-        comp.secondPt = 1
-        comp.flags = 0
-        g = Glyph()
-        g.numberOfContours = -1
-        g.components = [comp]
-        font["glyf"]["uni00E1"] = g
+        glyf = font["glyf"]
+        # A valid point-matched composite: an XY-positioned base, then a mark whose point 0
+        # is attached to point 2 (top right) of the base as already placed in the composite.
+        pen = TTGlyphPen(glyf)
+        pen.addComponent("uni0061", (1, 0, 0, 1, 12, -34))
+        glyph = pen.glyph()
+        mark = GlyphComponent()
+        mark.glyphName = "uni0301"
+        mark.firstPt, mark.secondPt = 2, 0
+        mark.flags = 0
+        glyph.components.append(mark)
+        glyf["uni00E1"] = glyph
+        font.save(font_path)
 
+    with TTFont(font_path) as font:
         assert scale_font(font, 1000, 1.0) is True
-        assert not hasattr(font["glyf"]["uni00E1"].components[0], "x")
-        assert not hasattr(font["glyf"]["uni00E1"].components[0], "y")
+        mark = font["glyf"]["uni00E1"].components[1]
+        assert not hasattr(mark, "x") and not hasattr(mark, "y")  # compile would ignore them; check before save
+        font.save(tmp_path / "pt_match_scaled.ttf")
+
+    with TTFont(tmp_path / "pt_match_scaled.ttf") as font:
+        glyf = font["glyf"]
+        base, mark = glyf["uni00E1"].components
+        assert (base.x, base.y) == (6, -17)  # otRound(12 * 1000 / 2048), otRound(-34 * 1000 / 2048)
+        assert (mark.firstPt, mark.secondPt) == (2, 0)
+        assert not hasattr(mark, "x") and not hasattr(mark, "y")
+        coords, _, _ = glyf["uni00E1"].getCoordinates(glyf)
+        # Base uni0061 scales to (24, 0)-(122, 342); its offset moves it by (6, -17).
+        assert list(coords)[:4] == [(30, -17), (128, -17), (128, 325), (30, 325)]
+        assert coords[4] == coords[2]  # the mark still hangs off the base's top-right point
 
 
 def test_scale_font_fallback_for_non_keep_tables(tmp_path):

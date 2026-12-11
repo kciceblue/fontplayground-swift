@@ -528,6 +528,8 @@ def _scale_glyf(font: TTFont, factor: float) -> None:
                 setattr(glyph, attr, round_fn(value * factor))
         if glyph.isComposite():
             for component in glyph.components:
+                # Point-matched components carry firstPt/secondPt instead of x/y; point indices survive
+                # uniform scaling unchanged (fontTools' scale_upem raises AttributeError on them).
                 x = getattr(component, "x", None)
                 if x is not None:
                     component.x = round_fn(x * factor)
@@ -552,6 +554,8 @@ def _scale_prepared_ttf(font: TTFont, factor: float) -> None:
             metrics[name] = (round_fn(advance * factor), round_fn(lsb * factor))
     if "kern" in font:
         for subtable in font["kern"].kernTables:
+            # Unparsed (format 2/3) subtables stay raw: the merger drops 'kern', and kerning_source
+            # in prepare() already reports their loss.
             kern_table = getattr(subtable, "kernTable", None)
             if kern_table is not None:
                 for pair, value in kern_table.items():
