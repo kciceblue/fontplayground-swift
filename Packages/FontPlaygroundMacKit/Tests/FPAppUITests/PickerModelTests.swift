@@ -1,5 +1,6 @@
 import CoreText
 import FPCore
+import FPMacServices
 import Foundation
 import Testing
 
@@ -124,23 +125,185 @@ import Testing
     }
     @Test func rowFontsRespectTheBudgetAndCache() async throws {
         let renderer = PickerTestRenderer(delay: 0.003), cache = RowFontCache(renderer: renderer)
-        let faces = (0..<20).map { F.make("Cache \($0)") }; var ready: Set<FaceKey> = []
+        defer { cache.removeAll() }
+        let faces = (0..<20).map { F.make("Cache \($0)") }
+        var ready: Set<FaceKey> = []
         cache.onFontsReady = { ready.formUnion($0) }
+        for face in faces {
+            #expect(cache.font(for: face, size: 18) == nil)
+        }
+        try await pickerEventually(timeout: .seconds(30)) { ready.count == 20 }
         let first = try #require(cache.font(for: faces[0], size: 18))
-        for face in faces.dropFirst() { _ = cache.font(for: face, size: 18) }
-        #expect(renderer.count <= 3)
-        // AC-503-25 bounds synchronous work, not wall time spent waiting behind other MainActor test suites.
-        try await pickerEventually(timeout: .seconds(30)) { renderer.count == 20 }
-        #expect(!ready.isEmpty && cache.font(for: faces[0], size: 18) === first)
-        let lruRenderer = PickerTestRenderer(),
-            lru = RowFontCache(renderer: lruRenderer, capacity: 4, budgetPerTurn: .seconds(1))
-        for face in faces.prefix(4) { _ = lru.font(for: face, size: 18) }
-        _ = lru.font(for: faces[0], size: 18); _ = lru.font(for: faces[4], size: 18)
-        _ = lru.font(for: faces[0], size: 18); #expect(lruRenderer.count == 5)
-        _ = lru.font(for: faces[1], size: 18); #expect(lruRenderer.count == 6)
-        let failingRenderer = PickerTestRenderer(failurePath: F.l.path),
-            failing = RowFontCache(renderer: failingRenderer)
-        #expect(failing.font(for: F.l, size: 18) == nil); #expect(failing.font(for: F.l, size: 18) == nil)
-        #expect(failingRenderer.count == 1)
+        #expect(cache.font(for: faces[0], size: 18) === first && renderer.count == 20)
+
+        let lruRenderer = PickerTestRenderer(), lru = RowFontCache(renderer: lruRenderer, capacity: 4)
+        defer { lru.removeAll() }
+        var lruReady: Set<FaceKey> = []
+        lru.onFontsReady = { lruReady.formUnion($0) }
+        for face in faces.prefix(4) { #expect(lru.font(for: face, size: 18) == nil) }
+        try await pickerEventually { lruReady.count == 4 }
+        #expect(lru.font(for: faces[0], size: 18) != nil)
+        #expect(lru.font(for: faces[4], size: 18) == nil)
+        try await pickerEventually { lruReady.contains(faces[4].key) }
+        #expect(lru.font(for: faces[0], size: 18) != nil && lruRenderer.count == 5)
+        #expect(lru.font(for: faces[1], size: 18) == nil)
+        try await pickerEventually { lruRenderer.count == 6 && lru.font(for: faces[1], size: 18) != nil }
+
+        let failingRenderer = PickerTestRenderer(failurePath: F.l.path)
+        let failing = RowFontCache(renderer: failingRenderer)
+        defer { failing.removeAll() }
+        var failingReady: Set<FaceKey> = []
+        failing.onFontsReady = { failingReady.formUnion($0) }
+        #expect(failing.font(for: F.l, size: 18) == nil)
+        #expect(failing.font(for: F.z, size: 18) == nil)
+        try await pickerEventually { failingReady.contains(F.z.key) }
+        #expect(!failingReady.contains(F.l.key))
+        #expect(failing.font(for: F.l, size: 18) == nil)
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(failing.font(for: F.l, size: 18) == nil && failingRenderer.count == 2)
     }
+
+    @Test func rowFontsLoadOffMainThread() async throws {
+        let renderer = OffMainThreadTestRenderer()
+        let cache = RowFontCache(renderer: renderer)
+        defer { cache.removeAll() }
+        var ready: Set<FaceKey> = []
+        cache.onFontsReady = { ready.formUnion($0) }
+        #expect(cache.font(for: F.l, size: 18) == nil)
+        cache.prefetch([F.z], sizes: [14])
+        try await pickerEventually { ready.contains(F.l.key) && ready.contains(F.z.key) }
+        #expect(renderer.count == 2 && !renderer.calledOnMainThread)
+        #expect(cache.font(for: F.l, size: 18) != nil && cache.font(for: F.z, size: 14) != nil)
+    }
+
+    @Test func rowFontsRemoveAllDiscardsInFlightResults() async throws {
+        let stale = F.make("Stale")
+        let fresh = F.make("Fresh")
+        let renderer = BlockingTestRenderer(blockedPath: stale.path)
+        let cache = RowFontCache(renderer: renderer)
+        defer {
+            renderer.unblock()
+            cache.removeAll()
+        }
+        var ready: Set<FaceKey> = []
+        cache.onFontsReady = { ready.formUnion($0) }
+        #expect(cache.font(for: stale, size: 18) == nil)
+        try await pickerEventually { renderer.enteredBlocked }
+        cache.removeAll()
+        #expect(cache.font(for: fresh, size: 18) == nil)
+        renderer.unblock()
+        try await pickerEventually { ready.contains(fresh.key) }
+        #expect(ready == [fresh.key])
+        #expect(cache.font(for: fresh, size: 18) != nil)
+        #expect(cache.font(for: stale, size: 18) == nil)
+    }
+
+    @Test func rowFontsPrioritizeVisibleMissesOverPrefetch() async throws {
+        let offscreen = (0..<4).map { F.make("Offscreen \($0)") }
+        let visible = F.make("Visible")
+        let renderer = RecordingOrderTestRenderer()
+        let cache = RowFontCache(renderer: renderer, batchSize: 1)
+        defer { cache.removeAll() }
+        var ready: Set<FaceKey> = []
+        cache.onFontsReady = { ready.formUnion($0) }
+        cache.prefetch(offscreen, sizes: [18])
+        #expect(cache.font(for: visible, size: 18) == nil)
+        #expect(cache.font(for: offscreen[3], size: 18) == nil)
+        try await pickerEventually { ready.count == 5 }
+        let order = renderer.order
+        #expect(Array(order.prefix(2)) == [visible.key, offscreen[3].key])
+    }
+}
+
+private final class OffMainThreadTestRenderer: FontRendering, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    private var sawMainThread = false
+    var count: Int { lock.withLock { calls } }
+    var calledOnMainThread: Bool { lock.withLock { sawMainThread } }
+
+    func font(for request: FaceRenderRequest) throws -> RenderedFont {
+        let isMain = Thread.isMainThread
+        #expect(!isMain)
+        lock.withLock {
+            calls += 1
+            if isMain { sawMainThread = true }
+        }
+        return RenderedFont(
+            ctFont: CTFontCreateUIFontForLanguage(.system, request.pointSize, nil)!,
+            fileURL: URL(fileURLWithPath: request.face.path), postscriptName: "PickerSystem",
+            pointSize: request.pointSize)
+    }
+    func builtFont(at url: URL, pointSize: CGFloat) throws -> RenderedFont {
+        throw RenderError.fileMissing(path: url.path)
+    }
+    func hasGlyph(for scalar: Unicode.Scalar, in font: RenderedFont) -> Bool { true }
+    func missingScalars(in text: String, for font: RenderedFont) -> [Unicode.Scalar] { [] }
+    func coverage(of font: RenderedFont) -> CodepointSet { .empty }
+    func invalidate(path: String) {}
+    func invalidateAll() {}
+}
+
+private final class BlockingTestRenderer: FontRendering, @unchecked Sendable {
+    private let blockedPath: String
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private var didEnter = false
+    private var released = false
+    var enteredBlocked: Bool { lock.withLock { didEnter } }
+
+    init(blockedPath: String) { self.blockedPath = blockedPath }
+
+    func unblock() {
+        let shouldSignal = lock.withLock {
+            guard !released else { return false }
+            released = true
+            return true
+        }
+        if shouldSignal { gate.signal() }
+    }
+
+    func font(for request: FaceRenderRequest) throws -> RenderedFont {
+        if request.face.path == blockedPath {
+            let shouldWait = lock.withLock {
+                didEnter = true
+                return !released
+            }
+            if shouldWait { gate.wait() }
+        }
+        return RenderedFont(
+            ctFont: CTFontCreateUIFontForLanguage(.system, request.pointSize, nil)!,
+            fileURL: URL(fileURLWithPath: request.face.path), postscriptName: "PickerSystem",
+            pointSize: request.pointSize)
+    }
+    func builtFont(at url: URL, pointSize: CGFloat) throws -> RenderedFont {
+        throw RenderError.fileMissing(path: url.path)
+    }
+    func hasGlyph(for scalar: Unicode.Scalar, in font: RenderedFont) -> Bool { true }
+    func missingScalars(in text: String, for font: RenderedFont) -> [Unicode.Scalar] { [] }
+    func coverage(of font: RenderedFont) -> CodepointSet { .empty }
+    func invalidate(path: String) {}
+    func invalidateAll() {}
+}
+
+private final class RecordingOrderTestRenderer: FontRendering, @unchecked Sendable {
+    private let lock = NSLock()
+    private var loaded: [FaceKey] = []
+    var order: [FaceKey] { lock.withLock { loaded } }
+
+    func font(for request: FaceRenderRequest) throws -> RenderedFont {
+        lock.withLock { loaded.append(request.face.key) }
+        return RenderedFont(
+            ctFont: CTFontCreateUIFontForLanguage(.system, request.pointSize, nil)!,
+            fileURL: URL(fileURLWithPath: request.face.path), postscriptName: "PickerSystem",
+            pointSize: request.pointSize)
+    }
+    func builtFont(at url: URL, pointSize: CGFloat) throws -> RenderedFont {
+        throw RenderError.fileMissing(path: url.path)
+    }
+    func hasGlyph(for scalar: Unicode.Scalar, in font: RenderedFont) -> Bool { true }
+    func missingScalars(in text: String, for font: RenderedFont) -> [Unicode.Scalar] { [] }
+    func coverage(of font: RenderedFont) -> CodepointSet { .empty }
+    func invalidate(path: String) {}
+    func invalidateAll() {}
 }
