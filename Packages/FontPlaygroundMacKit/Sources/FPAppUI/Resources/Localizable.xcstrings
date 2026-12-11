@@ -2161,6 +2161,44 @@
         }
       }
     },
+    "Font #%@, %@": {
+      "comment": "preview.run.accessibilityPlain",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Font #%@, %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字体 #%1$@，%2$@"
+          }
+        }
+      }
+    },
+    "Font #%@ — %@": {
+      "comment": "recipe.dot.accessibility.plain",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Font #%@ — %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字体 #%1$@ — %2$@"
+          }
+        }
+      }
+    },
     "Missing character “%@”, not covered by any font": {
       "comment": "preview.run.missingAccessibility",
       "extractionState": "manual",

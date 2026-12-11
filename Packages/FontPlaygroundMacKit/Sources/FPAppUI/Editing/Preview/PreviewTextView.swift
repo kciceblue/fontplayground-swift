@@ -1,11 +1,6 @@
 import AppKit
 import FPCore
 
-extension NSAttributedString.Key {
-    /// Programmatic per-run font attribution exposed through `accessibilityAttributedString(for:)`.
-    public static let fpFontAttribution = NSAttributedString.Key("FPFontAttribution")
-}
-
 final class PreviewTextView: NSTextView {
     var pointSize = PreviewZoom.defaultSize
     var onZoom: (Int) -> Void = { _ in }
@@ -52,8 +47,9 @@ final class PreviewTextView: NSTextView {
         for run in PreviewAttribution.runs(in: storage.string, range: range, configuration: configuration) {
             let localRange = NSRange(location: run.range.location - range.location, length: run.range.length)
             guard localRange.location >= 0, NSMaxRange(localRange) <= mutable.length else { continue }
-            let label = PreviewText.runAccessibilityLabel(run.attribution)
-            mutable.addAttribute(.fpFontAttribution, value: label, range: localRange)
+            let label = PreviewText.runAccessibilityLabel(run.attribution, showsPattern: configuration.colourByFont)
+            // A standard AX text attribute, so clients read the run's font (or missing notice) without the caret.
+            mutable.addAttribute(.accessibilityCustomText, value: [label], range: localRange)
             switch run.attribution {
             case .attributed(let token, let family, let style):
                 let material = mix.fonts.indices.contains(token.materialIndex) ? mix.fonts[token.materialIndex] : nil
@@ -76,16 +72,17 @@ final class PreviewTextView: NSTextView {
         return mutable
     }
     func scheduleAttributionAnnouncement(for attribution: PreviewCaretAttribution?) {
+        // Cancel first: after A → B → A within the delay, the pending B must not be spoken over A.
+        announcementTask?.cancel()
+        announcementTask = nil
         guard let attribution else {
-            announcementTask?.cancel()
-            announcementTask = nil
             lastAnnouncedAttribution = nil
             return
         }
         guard attribution != lastAnnouncedAttribution else { return }
-        announcementTask?.cancel()
         let delay = announcementDelay
-        let message = PreviewText.runAccessibilityLabel(attribution)
+        let message = PreviewText.runAccessibilityLabel(
+            attribution, showsPattern: attributionConfiguration?.colourByFont ?? false)
         announcementTask = Task { @MainActor [weak self] in
             if delay > .zero {
                 try? await Task.sleep(for: delay)

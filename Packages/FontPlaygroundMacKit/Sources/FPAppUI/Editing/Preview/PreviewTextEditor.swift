@@ -91,9 +91,10 @@ struct PreviewTextEditor: NSViewRepresentable {
             updateCaretAttribution(announce: true)
         }
         func updateCaretAttribution(announce: Bool) {
-            guard let view = textView else { return }
+            // The styler's configuration is what is drawn, and reading it skips the built font's staleness check.
+            guard let view = textView, let configuration = styler?.configuration else { return }
             let next = PreviewAttribution.caretAttribution(
-                in: view.string, selectedRange: view.selectedRange(), configuration: model.previewConfiguration)
+                in: view.string, selectedRange: view.selectedRange(), configuration: configuration)
             if model.previewCaretAttribution != next {
                 model.previewCaretAttribution = next
             }

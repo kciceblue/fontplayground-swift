@@ -16,6 +16,13 @@ import Testing
                 index: 1, family: "PingFang SC", style: "Regular", locale: Locale(identifier: "en"))
                 == "Font #2, double underline — PingFang SC Regular"
         )
+        // The hollow dot (Colour by Font off, or built mode) draws no underline, so its label names none.
+        #expect(
+            RecipeText.dotAccessibilityLabel(
+                index: 1, family: "PingFang SC", style: "Regular", showsPattern: false,
+                locale: Locale(identifier: "en"))
+                == "Font #2 — PingFang SC Regular"
+        )
         #expect(
             RecipeText.cardAccessibilityLabel(role: "MAIN FONT", family: "Helvetica", style: "Regular")
                 == "MAIN FONT: Helvetica Regular")

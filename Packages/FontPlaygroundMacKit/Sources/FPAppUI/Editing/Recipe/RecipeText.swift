@@ -93,14 +93,20 @@ enum RecipeText {
     static func cardAccessibilityLabel(role: String, family: String, style: String) -> String {
         String(localized: "\(role): \(family) \(style)", bundle: .module, comment: "recipe.card.accessibility")
     }
+    /// `showsPattern` is false while the card shows the hollow dot (Colour by Font off or built mode).
     static func dotAccessibilityLabel(
-        index: Int, family: String? = nil, style: String? = nil, locale: Locale = .current
+        index: Int, family: String? = nil, style: String? = nil, showsPattern: Bool = true, locale: Locale = .current
     ) -> String {
         let token = MixPalette.attributionToken(forMaterialAt: index)
         let number = token.badgeNumber.formatted(.number.locale(locale))
         let pattern = token.pattern.localizedName
         if let family, !family.isEmpty {
             let fontName = style.map { $0.isEmpty ? family : "\(family) \($0)" } ?? family
+            guard showsPattern else {
+                return String(
+                    localized: "Font #\(number) — \(fontName)", bundle: .module,
+                    comment: "recipe.dot.accessibility.plain")
+            }
             return String(
                 localized: "Font #\(number), \(pattern) — \(fontName)", bundle: .module,
                 comment: "recipe.dot.accessibility.attributed")

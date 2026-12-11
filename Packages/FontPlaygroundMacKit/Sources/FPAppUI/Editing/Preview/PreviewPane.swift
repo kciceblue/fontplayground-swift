@@ -47,23 +47,14 @@ public struct PreviewPane: View {
                         Text(PreviewText.placeholder).foregroundStyle(.tertiary).padding(14).allowsHitTesting(false)
                     }
                 }
-            if configuration.mix != nil, let attribution = model.previewCaretAttribution {
-                CaretAttributionStrip(
-                    attribution: attribution, colourByFont: model.colourByFont,
-                    draws: caretDrawsSummary(for: attribution, configuration: configuration))
+            if configuration.mix != nil {
+                // A trial mix has no tallies of its own (mix and trial are the only modes with a mix).
+                CaretAttributionReadout(model: model, showsDraws: model.trial == nil)
             }
             if let note = PreviewText.missingNote(configuration, text: model.recipe.sampleText) {
                 MissingNoteStrip(note: note, disabled: model.isBuilding) { model.openPicker(note.request) }
             }
         }.padding(12)
-    }
-    private func caretDrawsSummary(
-        for attribution: PreviewCaretAttribution, configuration: PreviewConfiguration
-    ) -> String? {
-        guard case .mix = configuration.mode, case .attributed(let token, _, _) = attribution,
-            model.analysis.tallies.indices.contains(token.materialIndex)
-        else { return nil }
-        return ModelText.draws(Languages.namedGroups(model.analysis.tallies[token.materialIndex]))
     }
     private var heading: some View {
         HStack {
@@ -104,6 +95,23 @@ public struct PreviewPane: View {
     }
 }
 
+/// Reads the caret itself, so a caret-only move re-evaluates this view, not `PreviewPane.body` and its missing note.
+struct CaretAttributionReadout: View {
+    let model: AppModel
+    let showsDraws: Bool
+    var body: some View {
+        if let attribution = model.previewCaretAttribution {
+            CaretAttributionStrip(attribution: attribution, colourByFont: model.colourByFont, draws: draws(attribution))
+        }
+    }
+    private func draws(_ attribution: PreviewCaretAttribution) -> String? {
+        guard showsDraws, case .attributed(let token, _, _) = attribution,
+            model.analysis.tallies.indices.contains(token.materialIndex)
+        else { return nil }
+        return ModelText.draws(Languages.namedGroups(model.analysis.tallies[token.materialIndex]))
+    }
+}
+
 struct CaretAttributionStrip: View {
     let attribution: PreviewCaretAttribution
     let colourByFont: Bool
@@ -129,10 +137,9 @@ struct CaretAttributionStrip: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: MixPalette.cardStroke), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: MixPalette.cardStroke), lineWidth: 1))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(PreviewText.runAccessibilityLabel(attribution))
+        .accessibilityLabel(PreviewText.runAccessibilityLabel(attribution, showsPattern: colourByFont))
         .accessibilityValue(description)
     }
 }

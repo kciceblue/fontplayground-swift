@@ -119,13 +119,19 @@ public enum PreviewText {
                 comment: "preview.caret.missing")
         }
     }
+    /// `showsPattern` is false while Colour by Font is off: no underline is drawn then, so none is described.
     public static func runAccessibilityLabel(
-        _ attribution: PreviewCaretAttribution, locale: Locale = .current
+        _ attribution: PreviewCaretAttribution, showsPattern: Bool = true, locale: Locale = .current
     ) -> String {
         switch attribution {
         case .attributed(let token, let family, let style):
             let number = token.badgeNumber.formatted(.number.locale(locale))
             let fontName = style.isEmpty ? family : "\(family) \(style)"
+            guard showsPattern else {
+                return String(
+                    localized: "Font #\(number), \(fontName)", bundle: .module,
+                    comment: "preview.run.accessibilityPlain")
+            }
             let pattern = token.pattern.localizedName
             return String(
                 localized: "Font #\(number), \(fontName), \(pattern)", bundle: .module,

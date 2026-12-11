@@ -538,7 +538,7 @@ WP-501 creates `MixPalette` with ui-editing.md §S3's exact content (system blue
 
 - `colour(forMaterialAt:)` and `missingBackground` become dynamic `NSColor(name:dynamicProvider:)` values. `colour(forMaterialAt:)` returns one of four cached colours, so index 4 still equals index 0.
 - The provider picks the column from the appearance alone. Use `bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])`. The chosen name determines dark and increased-contrast flags. No global flag is read inside the provider.
-- Pure table functions are added for tests: `static func hex(forMaterialAt:dark:increasedContrast:) -> UInt32`, `static func missingHex(dark:increasedContrast:) -> UInt32`, and `static func cardStrokeHex(dark:increasedContrast:) -> UInt32`, plus `static let cardStroke: NSColor` for any custom stroke.
+- Pure table functions are added for tests: `static func hex(forMaterialAt:dark:increasedContrast:) -> UInt32`, `static func missingHex(dark:increasedContrast:) -> UInt32`, `static func cardStrokeHex(dark:increasedContrast:) -> UInt32`, and `static func badgeForegroundHex(dark:increasedContrast:) -> UInt32`, plus `static let cardStroke: NSColor` for any custom stroke and `static let badgeForeground: NSColor` for the number on a Colour by Font card badge.
 
 Tests check the pure functions and all four `bestMatch` result-to-palette mappings, then resolve dynamic colours under Aqua and Dark Aqua. AppKit documents the accessibility appearance names as matching results; constructing them with `NSAppearance(named:)` is unsupported (Xcode 27 `NSAppearance.h`, accessibility-name declarations, and [Apple's documentation](https://developer.apple.com/documentation/appkit/nsappearance/name-swift.struct/accessibilityhighcontrastdarkaqua)). On the implementation Mac those requests collapse to ordinary Aqua/Dark Aqua. Read sRGB channel components inside `performAsCurrentDrawingAppearance`. Live Increase Contrast switching remains AC-507-M3, with no system preference changes in automated tests.
 
@@ -551,6 +551,7 @@ Tests check the pure functions and all four `bestMatch` result-to-palette mappin
 | mix 3 | #7c3aed | #c79bff | #5b21b6 | #dcc6ff | same |
 | missing | #ffb3b3 | #7a2e2e | #ff8a8a | #a32b2b | label (#000000 light, #ffffff dark) on the fill ≥ 7.0; fill against the text background ≥ 1.6 standard, ≥ 2.2 increased |
 | cardStroke | #c6c6c8 | #3a3a3c | #6e6e73 | #98989d | against the text background ≥ 1.4 standard, ≥ 3.0 increased |
+| badgeForeground | #ffffff | #000000 | #ffffff | #000000 | the badge number on each mix colour ≥ 4.5 standard, ≥ 7.0 increased |
 
 - **Text background.** #ffffff (light) and #1e1e1e (dark): `NSColor.textBackgroundColor` / `controlBackgroundColor` as measured on macOS 27 with the SDK-27 look (CRIT-1).
 - **Measured ratios**, in the order light / dark / light increased / dark increased:
@@ -1910,7 +1911,7 @@ make app
 | Control | Role / trait | Label | Value / hint | Owner |
 |---|---|---|---|---|
 | Recipe card "more" menu | menu button | "More actions for %@" (the family) | — | 502 |
-| Recipe card colour dot | image | "Colour %lld in Colour by Font" (ui-editing) | — | 502 |
+| Recipe card colour dot | image | "Font #%@, %@ — %@" (number, underline pattern, family and style) with Colour by Font on; "Font #%@ — %@" otherwise (ui-editing) | — | 502 |
 | Recipe card | group (`.accessibilityElement(children: .contain)`) | "%1$@: %2$@" (role, display name; ui-editing) | the "Draws …" sentence | 502 |
 | Picker search field | search field | "Search fonts" | — | 503 |
 | Picker list | list | "Fonts" | — | 503 |

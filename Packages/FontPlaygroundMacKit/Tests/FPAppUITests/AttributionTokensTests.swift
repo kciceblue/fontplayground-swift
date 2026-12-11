@@ -137,26 +137,87 @@ import Testing
         let secondFont = try #require(axString.attribute(axFontKey, at: 1, effectiveRange: nil) as? [String: Any])
         #expect(firstFont["AXVisibleName"] as? String == "#1 Fixture A Regular")
         #expect(secondFont["AXVisibleName"] as? String == "#2 Fixture B Bold")
+        // The standard AX custom-text attribute carries each run's label, missing runs included.
         #expect(
-            axString.attribute(.fpFontAttribution, at: 0, effectiveRange: nil) as? String
-                == "Font #1, Fixture A Regular, solid underline")
+            axString.attribute(.accessibilityCustomText, at: 0, effectiveRange: nil) as? [String]
+                == ["Font #1, Fixture A Regular, solid underline"])
         #expect(
-            axString.attribute(.fpFontAttribution, at: 1, effectiveRange: nil) as? String
-                == "Font #2, Fixture B Bold, double underline")
+            axString.attribute(.accessibilityCustomText, at: 1, effectiveRange: nil) as? [String]
+                == ["Font #2, Fixture B Bold, double underline"])
         #expect(
-            axString.attribute(.fpFontAttribution, at: 2, effectiveRange: nil) as? String
-                == "Missing character “한”, not covered by any font")
+            axString.attribute(.accessibilityCustomText, at: 2, effectiveRange: nil) as? [String]
+                == ["Missing character “한”, not covered by any font"])
         #expect(v.textLayoutManager != nil)
 
         // Rapid caret changes coalesce so only the final attribution is announced.
+        let a = PreviewCaretAttribution.attributed(
+            token: MixAttributionToken(materialIndex: 0), family: "Fixture A", style: "Regular")
+        let b = PreviewCaretAttribution.attributed(
+            token: MixAttributionToken(materialIndex: 1), family: "Fixture B", style: "Bold")
         var announced: [String] = []
         v.announcementDelay = .milliseconds(20)
         v.announcementHandler = { announced.append($0) }
-        v.scheduleAttributionAnnouncement(
-            for: .attributed(token: MixAttributionToken(materialIndex: 0), family: "Fixture A", style: "Regular"))
-        v.scheduleAttributionAnnouncement(
-            for: .attributed(token: MixAttributionToken(materialIndex: 1), family: "Fixture B", style: "Bold"))
-        try await Task.sleep(for: .milliseconds(60))
+        v.scheduleAttributionAnnouncement(for: a)
+        v.scheduleAttributionAnnouncement(for: b)
+        try await Self.waitUntil { announced.count == 1 }
         #expect(announced == ["Font #2, Fixture B Bold, double underline"])
+
+        // B announced; C pending; back to B before the delay: C is cancelled, B is not repeated.
+        let c = PreviewCaretAttribution.missing(character: "한")
+        v.scheduleAttributionAnnouncement(for: c)
+        v.scheduleAttributionAnnouncement(for: b)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(announced == ["Font #2, Fixture B Bold, double underline"])
+
+        // With Colour by Font off no underline is drawn, so neither VoiceOver path describes one.
+        m.colourByFont = false
+        e.coordinator.refresh()
+        let plain = try #require(v.accessibilityAttributedString(for: NSRange(location: 0, length: 3)))
+        #expect(
+            plain.attribute(.accessibilityCustomText, at: 1, effectiveRange: nil) as? [String]
+                == ["Font #2, Fixture B Bold"])
+        v.scheduleAttributionAnnouncement(for: a)
+        try await Self.waitUntil { announced.count == 2 }
+        #expect(announced.last == "Font #1, Fixture A Regular")
+        #expect(
+            PreviewText.runAccessibilityLabel(b, showsPattern: false, locale: Locale(identifier: "en"))
+                == "Font #2, Fixture B Bold")
+    }
+
+    @Test func caretAttributionMatchesTheStyledRunAtEveryOffset() throws {
+        let faces = [
+            ShellFaces.make("Font One", style: "Regular", path: "/1.ttf", text: "ax "),
+            ShellFaces.make("Font Two", style: "Medium", path: "/2.ttf", text: "漢 "),
+        ]
+        let config = PreviewConfiguration(
+            mode: .mix(Mix(fonts: faces.map { .init(face: $0) })), pointSize: 30, colourByFont: true)
+        // "\n漢": the first paragraph has no visible scalar, so the styler gives its newline font #1, not #2.
+        for text in ["\n漢", "漢\r\n a", "a  漢\n\n한 x", " 𠀀x\u{2028}漢", "漢 \u{200B}"] {
+            let ns = text as NSString
+            var styled: [Int?] = []
+            var start = 0
+            while start < ns.length {
+                let paragraph = ns.paragraphRange(for: NSRange(location: start, length: 0))
+                for run in PreviewRuns.runs(ns.substring(with: paragraph)[...], source: config.source) {
+                    styled += Array(repeating: run.source, count: run.range.length)
+                }
+                start = NSMaxRange(paragraph)
+            }
+            for offset in 0..<ns.length {
+                let got = PreviewAttribution.caretAttribution(
+                    in: text, selectedRange: NSRange(location: offset, length: 0), configuration: config)
+                let index: Int? =
+                    switch got {
+                    case .attributed(let token, _, _): token.materialIndex
+                    case .missing, nil: nil
+                    }
+                #expect(index == styled[offset], "\(text.debugDescription) at \(offset)")
+            }
+        }
+    }
+
+    private static func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
     }
 }

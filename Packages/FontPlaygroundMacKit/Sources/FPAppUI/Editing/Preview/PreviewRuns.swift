@@ -56,13 +56,15 @@ public enum PreviewAttribution {
             }
             return .missing(character: String(probed.scalar))
         }
+        // Same paragraph bounds as PreviewStyler, so a caret on a line break never borrows the next line's font.
+        let paragraph = nsText.paragraphRange(for: NSRange(location: probed.range.location, length: 0))
         if let source = precedingVisibleSource(
-            in: nsText, beforeUTF16Index: probed.range.location, configuration: configuration)
+            in: nsText, from: probed.range.location, to: paragraph.location, configuration: configuration)
         {
             return attributed(source: source, in: mix)
         }
         if let source = followingVisibleSource(
-            in: nsText, fromUTF16Index: NSMaxRange(probed.range), configuration: configuration)
+            in: nsText, from: NSMaxRange(probed.range), to: NSMaxRange(paragraph), configuration: configuration)
         {
             return attributed(source: source, in: mix)
         }
@@ -128,17 +130,12 @@ public enum PreviewAttribution {
         return (value, NSRange(location: index, length: 1))
     }
 
-    private static func isLineBreak(_ scalar: Unicode.Scalar) -> Bool {
-        scalar == "\n" || scalar == "\r" || scalar.value == 0x2028 || scalar.value == 0x2029
-    }
-
     private static func precedingVisibleSource(
-        in nsText: NSString, beforeUTF16Index location: Int, configuration: PreviewConfiguration
+        in nsText: NSString, from location: Int, to lowerBound: Int, configuration: PreviewConfiguration
     ) -> Int? {
         var cursor = location
-        while cursor > 0 {
+        while cursor > lowerBound {
             guard let prev = scalar(in: nsText, atUTF16Index: cursor - 1) else { break }
-            if isLineBreak(prev.scalar) { break }
             if !TextUtil.isIgnorable(prev.scalar) { return configuration.source(of: prev.scalar) ?? 0 }
             cursor = prev.range.location
         }
@@ -146,12 +143,11 @@ public enum PreviewAttribution {
     }
 
     private static func followingVisibleSource(
-        in nsText: NSString, fromUTF16Index location: Int, configuration: PreviewConfiguration
+        in nsText: NSString, from location: Int, to upperBound: Int, configuration: PreviewConfiguration
     ) -> Int? {
         var cursor = location
-        while cursor < nsText.length {
+        while cursor < upperBound {
             guard let next = scalar(in: nsText, atUTF16Index: cursor) else { break }
-            if isLineBreak(next.scalar) { break }
             if !TextUtil.isIgnorable(next.scalar) { return configuration.source(of: next.scalar) ?? 0 }
             cursor = NSMaxRange(next.range)
         }

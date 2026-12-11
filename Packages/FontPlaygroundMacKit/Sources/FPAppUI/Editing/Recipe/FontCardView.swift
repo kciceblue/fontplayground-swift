@@ -96,7 +96,7 @@ import SwiftUI
     @ViewBuilder private var dot: some View {
         let token = MixPalette.attributionToken(forMaterialAt: state.dotColourIndex)
         let label = RecipeText.dotAccessibilityLabel(
-            index: state.dotColourIndex, family: state.face.family, style: state.face.style)
+            index: state.dotColourIndex, family: state.face.family, style: state.face.style, showsPattern: colourByFont)
         if colourByFont {
             MixAttributionBadge(token: token, showsColour: true)
                 .accessibilityElement(children: .ignore)

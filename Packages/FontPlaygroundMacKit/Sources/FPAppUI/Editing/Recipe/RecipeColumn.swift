@@ -10,6 +10,8 @@ import SwiftUI
     var body: some View {
         let state = RecipeColumnState.make(
             recipe: model.recipe, analysis: model.analysis, catalog: model.faceCatalog, isBuilding: model.isBuilding)
+        // Once per body, not per card: `previewConfiguration` checks the built font's staleness via `forgeSpec()`.
+        let colourByFont = model.colourByFont && !model.previewConfiguration.isBuilt
         VStack(alignment: .leading, spacing: 10) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -19,7 +21,7 @@ import SwiftUI
                         VStack(alignment: .leading, spacing: 5) {
                             FontCardView(
                                 state: card, renderer: model.renderer,
-                                colourByFont: model.colourByFont && !model.previewConfiguration.isBuilt,
+                                colourByFont: colourByFont,
                                 isLocked: state.isLocked, onAction: perform)
                             ForEach(Array(swaps.filter { $0.to.key == card.id }.enumerated()), id: \.offset) {
                                 _, swap in
