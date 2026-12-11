@@ -536,9 +536,9 @@ A list inside a notice joins names with ", " and puts each name in “ ”. Name
 
 WP-501 creates `MixPalette` with ui-editing.md §S3's exact content (system blue, orange, green and purple). On white, `systemOrange` and `systemGreen` measure 2.31 and 2.22 (measured on the audit Mac). That is below the original's own rule of ≥ 3.0 for mix colours (`tests/test_theme.py:23-28`) and below WCAG's 4.5 for text. WP-507 (UI-M4) therefore replaces `MixPalette`'s colours with this table and keeps its API:
 
-- `colour(forMaterialAt:)` and `missingBackground` become dynamic `NSColor(name:dynamicProvider:)` values. `colour(forMaterialAt:)` returns one of four cached colours, so index 4 still equals index 0.
+- `colour(forMaterialAt:)`, `missingBackground`, and `missingUnderline` become dynamic `NSColor(name:dynamicProvider:)` values. `colour(forMaterialAt:)` returns one of four cached colours, so index 4 still equals index 0.
 - The provider picks the column from the appearance alone. Use `bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])`. The chosen name determines dark and increased-contrast flags. No global flag is read inside the provider.
-- Pure table functions are added for tests: `static func hex(forMaterialAt:dark:increasedContrast:) -> UInt32`, `static func missingHex(dark:increasedContrast:) -> UInt32`, and `static func cardStrokeHex(dark:increasedContrast:) -> UInt32`, plus `static let cardStroke: NSColor` for any custom stroke.
+- Pure table functions are added for tests: `static func hex(forMaterialAt:dark:increasedContrast:) -> UInt32`, `static func missingHex(dark:increasedContrast:) -> UInt32`, `static func missingUnderlineHex(dark:increasedContrast:) -> UInt32`, and `static func cardStrokeHex(dark:increasedContrast:) -> UInt32`, plus `static let missingUnderline: NSColor` for dashed missing-glyph underlines and `static let cardStroke: NSColor` for any custom stroke.
 
 Tests check the pure functions and all four `bestMatch` result-to-palette mappings, then resolve dynamic colours under Aqua and Dark Aqua. AppKit documents the accessibility appearance names as matching results; constructing them with `NSAppearance(named:)` is unsupported (Xcode 27 `NSAppearance.h`, accessibility-name declarations, and [Apple's documentation](https://developer.apple.com/documentation/appkit/nsappearance/name-swift.struct/accessibilityhighcontrastdarkaqua)). On the implementation Mac those requests collapse to ordinary Aqua/Dark Aqua. Read sRGB channel components inside `performAsCurrentDrawingAppearance`. Live Increase Contrast switching remains AC-507-M3, with no system preference changes in automated tests.
 
@@ -549,7 +549,8 @@ Tests check the pure functions and all four `bestMatch` result-to-palette mappin
 | mix 1 | #b85209 | #f5a25d | #8a3800 | #ffc58f | same |
 | mix 2 | #267a3a | #5cc27a | #1c6630 | #8fe3a8 | same |
 | mix 3 | #7c3aed | #c79bff | #5b21b6 | #dcc6ff | same |
-| missing | #ffb3b3 | #7a2e2e | #ff8a8a | #a32b2b | label (#000000 light, #ffffff dark) on the fill ≥ 7.0; fill against the text background ≥ 1.6 standard, ≥ 2.2 increased |
+| missing | #ffb3b3 | #7a2e2e | #ff8a8a | #a32b2b | secondary tint; label (#000000 light, #ffffff dark) on the fill ≥ 7.0; fill against the text background ≥ 1.6 standard, ≥ 2.2 increased |
+| missingUnderline | #b91c1c | #ff7a7a | #7a0a0a | #ffc2c2 | dashed underline on uncovered runs (primary [WCAG 2.2 SC 1.4.11](https://www.w3.org/TR/WCAG22/#non-text-contrast) & [SC 1.4.1](https://www.w3.org/TR/WCAG22/#use-of-color) cue): against text background ≥ 4.5 standard, ≥ 7.0 increased; against missing fill ≥ 3.0 standard, ≥ 4.5 increased |
 | cardStroke | #c6c6c8 | #3a3a3c | #6e6e73 | #98989d | against the text background ≥ 1.4 standard, ≥ 3.0 increased |
 
 - **Text background.** #ffffff (light) and #1e1e1e (dark): `NSColor.textBackgroundColor` / `controlBackgroundColor` as measured on macOS 27 with the SDK-27 look (CRIT-1).
@@ -563,9 +564,11 @@ Tests check the pure functions and all four `bestMatch` result-to-palette mappin
 | mix 0–3, dark increased | 9.82, 10.82, 10.89, 10.77 |
 | missing, text on fill | 12.35, 9.30, 9.25, 7.15 |
 | missing, fill against background | 1.70, 1.79, 2.27, 2.33 |
+| missingUnderline, against background | 6.47, 6.60, 11.20, 10.91 |
+| missingUnderline, against missing fill | 3.81, 3.68, 4.93, 4.68 |
 | cardStroke | 1.71, 1.47, 5.07, 5.81 |
 
-- **Origin of the values.** The light and dark mix colours are the original's (`theme.py:110`, `theme.py:124`); mix 1 and mix 2 were darkened to reach 4.5. The missing fills are the original's `missing` token (`theme.py:109`, `theme.py:123`) and ui-editing's dynamic colour.
+- **Origin of the values.** The light and dark mix colours are the original's (`theme.py:110`, `theme.py:124`); mix 1 and mix 2 were darkened to reach 4.5. The missing fills are the original's `missing` token (`theme.py:109`, `theme.py:123`) and ui-editing's dynamic colour. `missingUnderline` carries the primary [WCAG 2.2 SC 1.4.11 Non-text Contrast](https://www.w3.org/TR/WCAG22/#non-text-contrast) and [WCAG 2.2 SC 1.4.1 Use of Color](https://www.w3.org/TR/WCAG22/#use-of-color) signal as a dashed underline while `missingBackground` remains a readable secondary tint (`≥ 7:1` text-on-fill contrast).
 - **Colour index.** Colours repeat every four materials.
 
 ### S10. Build report text (`Shared/ReportText.swift`)

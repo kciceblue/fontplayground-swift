@@ -47,22 +47,39 @@ import Testing
     }
     @Test func missingIsMarkedButSpacesAndJoinersNeverAre() throws {
         let f = try PreviewFixtureFonts(), m = f.model([f.a], text: "a 漢‍b"), e = PreviewTextEditor.makeEditor(model: m),
-            v = e.textView
+            v = e.textView, dashed = NSUnderlineStyle([.single, .patternDash]).rawValue
         #expect(
             v.textStorage!.attribute(.backgroundColor, at: 2, effectiveRange: nil) as? NSColor
                 == MixPalette.missingBackground)
+        #expect(v.textStorage!.attribute(.underlineStyle, at: 2, effectiveRange: nil) as? Int == dashed)
+        #expect(
+            v.textStorage!.attribute(.underlineColor, at: 2, effectiveRange: nil) as? NSColor
+                == MixPalette.missingUnderline)
         #expect(previewURL(previewFont(v, at: 2))?.path == f.a.path)
         #expect(
-            [0, 1, 3, 4].allSatisfy { v.textStorage!.attribute(.backgroundColor, at: $0, effectiveRange: nil) == nil })
+            [0, 1, 3, 4].allSatisfy {
+                v.textStorage!.attribute(.backgroundColor, at: $0, effectiveRange: nil) == nil
+                    && v.textStorage!.attribute(.underlineStyle, at: $0, effectiveRange: nil) == nil
+                    && v.textStorage!.attribute(.underlineColor, at: $0, effectiveRange: nil) == nil
+            })
+        #expect(v.typingAttributes[.underlineStyle] == nil && v.typingAttributes[.underlineColor] == nil)
         #expect(m.previewConfiguration.missingScalars(in: v.string).map(String.init) == ["漢"])
         m.recipe.setSampleText(" 漢 "); e.coordinator.refresh()
         #expect(
-            v.textStorage!.attribute(.backgroundColor, at: 0, effectiveRange: nil) == nil
-                && v.textStorage!.attribute(.backgroundColor, at: 2, effectiveRange: nil) == nil)
+            [0, 2].allSatisfy {
+                v.textStorage!.attribute(.backgroundColor, at: $0, effectiveRange: nil) == nil
+                    && v.textStorage!.attribute(.underlineStyle, at: $0, effectiveRange: nil) == nil
+                    && v.textStorage!.attribute(.underlineColor, at: $0, effectiveRange: nil) == nil
+            })
+        #expect(v.textStorage!.attribute(.underlineStyle, at: 1, effectiveRange: nil) as? Int == dashed)
+        #expect(
+            v.textStorage!.attribute(.underlineColor, at: 1, effectiveRange: nil) as? NSColor
+                == MixPalette.missingUnderline)
     }
     @Test func colourByFont() throws {
         let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "a漢한"); m.colourByFont = true
-        let e = PreviewTextEditor.makeEditor(model: m), v = e.textView
+        let e = PreviewTextEditor.makeEditor(model: m), v = e.textView,
+            dashed = NSUnderlineStyle([.single, .patternDash]).rawValue
         #expect(
             v.textStorage!.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
                 == MixPalette.colour(forMaterialAt: 0))
@@ -71,10 +88,28 @@ import Testing
                 == MixPalette.colour(forMaterialAt: 1))
         #expect(v.textStorage!.attribute(.foregroundColor, at: 2, effectiveRange: nil) as? NSColor == .textColor)
         #expect(v.textStorage!.attribute(.backgroundColor, at: 2, effectiveRange: nil) != nil)
+        #expect(v.textStorage!.attribute(.underlineStyle, at: 2, effectiveRange: nil) as? Int == dashed)
+        #expect(
+            v.textStorage!.attribute(.underlineColor, at: 2, effectiveRange: nil) as? NSColor
+                == MixPalette.missingUnderline)
+        #expect(
+            [0, 1].allSatisfy {
+                v.textStorage!.attribute(.underlineStyle, at: $0, effectiveRange: nil) == nil
+                    && v.textStorage!.attribute(.underlineColor, at: $0, effectiveRange: nil) == nil
+            })
         m.colourByFont = false; e.coordinator.refresh()
         #expect(
             (0..<3).allSatisfy {
                 v.textStorage!.attribute(.foregroundColor, at: $0, effectiveRange: nil) as? NSColor == .textColor
+            })
+        #expect(v.textStorage!.attribute(.underlineStyle, at: 2, effectiveRange: nil) as? Int == dashed)
+        #expect(
+            v.textStorage!.attribute(.underlineColor, at: 2, effectiveRange: nil) as? NSColor
+                == MixPalette.missingUnderline)
+        #expect(
+            [0, 1].allSatisfy {
+                v.textStorage!.attribute(.underlineStyle, at: $0, effectiveRange: nil) == nil
+                    && v.textStorage!.attribute(.underlineColor, at: $0, effectiveRange: nil) == nil
             })
         m.colourByFont = true;
         m.builtFont = .init(url: URL(fileURLWithPath: f.a.path), displayName: "built", spec: m.recipe.forgeSpec());
@@ -183,6 +218,8 @@ import Testing
                 v.textStorage!.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor
                     == .tertiaryLabelColor)
             #expect(v.textStorage!.attribute(.backgroundColor, at: index, effectiveRange: nil) == nil)
+            #expect(v.textStorage!.attribute(.underlineStyle, at: index, effectiveRange: nil) == nil)
+            #expect(v.textStorage!.attribute(.underlineColor, at: index, effectiveRange: nil) == nil)
             #expect(CTFontGetSize(previewFont(v, at: index)) == 30)
         }
         m.previewPointSize = 12; e.coordinator.refresh();

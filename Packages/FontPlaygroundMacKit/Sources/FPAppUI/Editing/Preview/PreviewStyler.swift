@@ -108,7 +108,8 @@ import os
         }
         missing = [
             .font: fonts[0], .foregroundColor: NSColor.textColor, .backgroundColor: MixPalette.missingBackground,
-            .paragraphStyle: paragraph,
+            .underlineStyle: NSUnderlineStyle([.single, .patternDash]).rawValue,
+            .underlineColor: MixPalette.missingUnderline, .paragraphStyle: paragraph,
         ]
         textView?.typingAttributes = attributes[0]
     }
