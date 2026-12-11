@@ -50,6 +50,7 @@ import SwiftUI
     @State private var draft: Int
     @State private var fieldIdentity = 0
     @FocusState private var isFocused: Bool
+    @Environment(\.isEnabled) private var isEnabled
 
     public init(
         title: String,
@@ -92,13 +93,22 @@ import SwiftUI
             .accessibilityValue(formattedValue)
         }
         .onChange(of: value) { _, newValue in draft = newValue }
+        // A build disables the field and the model refuses edits meanwhile, so `value` never changes and the line
+        // above can't drop a refused draft. Show the kept value when the field is disabled and again when enabled.
+        .onChange(of: isEnabled) { _, _ in showValue() }
     }
 
     private func commit() {
+        guard isEnabled else { return showValue() }
         let clamped = min(1000, max(10, draft))
         draft = clamped
         onCommit(clamped)
         // Recreate only the editor so an invalid numeric draft returns to the committed value.
+        fieldIdentity += 1
+    }
+
+    private func showValue() {
+        draft = value
         fieldIdentity += 1
     }
 }

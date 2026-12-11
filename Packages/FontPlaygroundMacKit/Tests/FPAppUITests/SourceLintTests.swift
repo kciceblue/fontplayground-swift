@@ -62,15 +62,14 @@ import Testing
                     ), allowedFiles: [], positive: "CTFontCreateWithName(name, 14, nil)",
                     negative: "CTFontCreateWithFontDescriptor(descriptor, 14, nil)"),
                 LintRule(
-                    id: "L11", pattern: try Regex(#"\bProgressView\s*\("#),
+                    id: "L11", pattern: try Regex(#"\bProgressView\s*[({]"#),
                     allowedFiles: ["Shared/AccessibilityPrimitives.swift"], positive: "ProgressView(value: progress)",
                     negative:
                         "AccessibleProgressBar(value: progress, accessibilityLabel: label, accessibilityValue: value)"),
+                // L12's pattern only finds `Text(`; `matches` reads the balanced call and its modifier chain.
                 LintRule(
-                    id: "L12",
-                    pattern: try Regex(
-                        #"\bText\s*\((?:(?![;{}]|\bText\s*\(|\.\s*accessibilityAddTraits\s*\(\s*\.isHeader\s*\))(?:[^\n]|\n[ \t]*(?=\.)))*?\.\s*font\s*\(\s*\.(?:title3|headline)\b(?!(?:[^\n;{}]*\n[ \t]*(?=\.)){0,2}[^\n;{}]*\.\s*accessibilityAddTraits\s*\(\s*\.isHeader\s*\))"#
-                    ), allowedFiles: [], positive: "Text(RecipeText.title).font(.headline)",
+                    id: "L12", pattern: try Regex(#"\bText\s*\("#), allowedFiles: [],
+                    positive: "Text(RecipeText.title).font(.headline)",
                     negative: "Text(RecipeText.title).font(.headline).accessibilityAddTraits(.isHeader)"),
             ]
         }
@@ -116,6 +115,8 @@ import Testing
     @Test func rawProgressViewsAndUnmarkedHeadingsAreFlagged() throws {
         let progress = try #require(Self.rules.first { $0.id == "L11" })
         #expect(Self.matches(progress, text: "ProgressView(value: 0.5, total: 1.0)"))
+        #expect(Self.matches(progress, text: "ProgressView { Text(title) }"))
+        #expect(!Self.matches(progress, text: "ProgressViewStyle"))
         #expect(
             !Self.matches(
                 progress,
@@ -132,6 +133,21 @@ import Testing
         #expect(
             !Self.matches(heading, text: "Text(title)\n    .font(.headline)\n    .accessibilityAddTraits(.isHeader)"))
         #expect(!Self.matches(heading, text: "SectionHeading(title, font: .title3.weight(.semibold))"))
+        #expect(Self.matches(heading, text: "Text(\n    title\n).font(.headline)"))
+        #expect(
+            Self.matches(
+                heading,
+                text: "Text(a).font(.headline).accessibilityLabel(l); Text(b).accessibilityAddTraits(.isHeader)"
+            ))
+        #expect(
+            !Self.matches(
+                heading,
+                text: "Text(title)\n    .font(.headline)\n    .padding()\n    .foregroundStyle(.secondary)\n"
+                    + "    .accessibilityAddTraits(.isHeader)"))
+        #expect(
+            !Self.matches(
+                heading, text: "Text(title).font(.headline).onTapGesture { act() }.accessibilityAddTraits(.isHeader)"))
+        #expect(!Self.matches(heading, text: "Text(title).font(.body)\n.padding()\nText(other).font(.caption)"))
     }
     static func matches(_ rule: LintRule, text: String) -> Bool {
         if rule.id == "L8" {
@@ -163,8 +179,66 @@ import Testing
                 return String(chars[start..<index]).firstMatch(of: label) != nil
             }
         }
+        if rule.id == "L12" { return unmarkedHeading(in: text) }
         let source = rule.id == "L4" ? withoutLabelImages(text) : text
         return source.firstMatch(of: rule.pattern) != nil
+    }
+    /// A `Text(…)` whose modifier chain sets a heading font (`.headline`, `.title3…`) but not the `.isHeader` trait.
+    /// The call and its chain are read as balanced brackets, so line wrapping and chain length don't matter.
+    static func unmarkedHeading(in text: String) -> Bool {
+        let chars = Array(text)
+        let font = try! Regex(#"^\.\s*font\s*\(\s*\.(?:title3|headline)\b"#)
+        let header = try! Regex(#"^\.\s*accessibilityAddTraits\s*\([^)]*\.isHeader\b"#)
+        return text.matches(of: try! Regex(#"\bText\s*\("#)).contains { match in
+            var index = balancedEnd(chars, from: text.distance(from: text.startIndex, to: match.range.upperBound) - 1)
+            var isHeading = false, isMarked = false
+            while true {
+                var start = index
+                while start < chars.count && chars[start].isWhitespace { start += 1 }
+                guard start < chars.count && chars[start] == "." else { break }
+                index = start + 1
+                while index < chars.count && chars[index].isWhitespace { index += 1 }
+                while index < chars.count && (chars[index].isLetter || chars[index].isNumber || chars[index] == "_") {
+                    index += 1
+                }
+                while true {
+                    var next = index
+                    while next < chars.count && (chars[next] == " " || chars[next] == "\t") { next += 1 }
+                    guard next < chars.count && (chars[next] == "(" || chars[next] == "{") else { break }
+                    index = balancedEnd(chars, from: next)
+                }
+                let modifier = String(chars[start..<index])
+                if modifier.firstMatch(of: font) != nil { isHeading = true }
+                if modifier.firstMatch(of: header) != nil { isMarked = true }
+            }
+            return isHeading && !isMarked
+        }
+    }
+    /// The index just past the bracketed group that opens at `start`, skipping string literals.
+    static func balancedEnd(_ chars: [Character], from start: Int) -> Int {
+        var index = start, stack: [Character] = [], quoted = false, escaped = false
+        repeat {
+            let ch = chars[index]
+            if quoted {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    quoted = false
+                }
+            } else if ch == "\"" {
+                quoted = true
+            } else if ch == "(" {
+                stack.append(")")
+            } else if ch == "{" {
+                stack.append("}")
+            } else if ch == stack.last {
+                stack.removeLast()
+            }
+            index += 1
+        } while index < chars.count && !stack.isEmpty
+        return index
     }
     /// Label owns its icon's accessible name, including the trailing icon closure form.
     static func withoutLabelImages(_ text: String) -> String {

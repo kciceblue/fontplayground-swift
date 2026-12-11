@@ -77,7 +77,7 @@ import Testing
                 == "Starting scan")
         #expect(
             PickerText.scanProgressAccessibilityValue(done: 340, total: 1101, locale: Locale(identifier: "en_US"))
-                == "340 of 1,101 fonts")
+                == "340 of 1,101")
         status.isScanning = false; status.unreadable = [.init(path: "/x/bad.ttf", message: "TTLibError: bad")]
         model.catalogChanged(F.catalog, status: status)
         #expect(model.statusText == "6 fonts · 1 file couldn't be read")

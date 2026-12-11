@@ -299,8 +299,8 @@ extension LocalizationCatalogTests {
         #expect(ChineseCatalog.resolve("Scanning fonts", "zh-Hans") == "正在扫描字体")
         #expect(ChineseCatalog.resolve("Starting scan", "en") == "Starting scan")
         #expect(ChineseCatalog.resolve("Starting scan", "zh-Hans") == "正在开始扫描")
-        #expect(ChineseCatalog.resolve("\("340") of \("1,101") fonts", "en") == "340 of 1,101 fonts")
-        #expect(ChineseCatalog.resolve("\("340") of \("1,101") fonts", "zh-Hans") == "已扫描 340 / 1,101 个字体")
+        #expect(ChineseCatalog.resolve("\("340") of \("1,101")", "en") == "340 of 1,101")
+        #expect(ChineseCatalog.resolve("\("340") of \("1,101")", "zh-Hans") == "340 / 1,101")
         #expect(ChineseCatalog.resolve("Default size, percent", "en") == "Default size, percent")
         #expect(ChineseCatalog.resolve("Default size, percent", "zh-Hans") == "默认大小，百分比")
     }
