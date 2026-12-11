@@ -12,6 +12,8 @@ public struct FontPickerView: View {
     }
     public var body: some View {
         @Bindable var picker = model.picker
+        // statusHelp formats one line per unreadable file; build it once per body, not per use.
+        let statusHelp = picker.statusHelp
         VStack(alignment: .leading, spacing: 10) {
             Button {
                 model.cancelPicker()
@@ -36,13 +38,13 @@ public struct FontPickerView: View {
             }
             FontListView(model: picker, cache: cache).frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack {
-                Text(picker.statusText).font(.caption).foregroundStyle(.secondary).help(picker.statusHelp)
-                if Self.showsDiagnosticTrigger(statusHelp: picker.statusHelp) {
+                Text(picker.statusText).font(.caption).foregroundStyle(.secondary).help(statusHelp)
+                if Self.showsDiagnosticTrigger(statusHelp: statusHelp) {
                     DiagnosticDetailButton(
                         title: BuildText.details,
                         popoverTitle: PickerText.diagnosticsTitle,
-                        detailText: picker.statusHelp,
-                        accessibilityLabel: PickerText.diagnosticsAccessibilityLabel,
+                        detailText: statusHelp,
+                        accessibilityHint: PickerText.diagnosticsAccessibilityHint,
                         system: model.services.system
                     )
                 }

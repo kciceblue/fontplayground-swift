@@ -83,7 +83,7 @@ import SwiftUI
                             title: BuildText.fullPath,
                             popoverTitle: BuildText.savedPathTitle,
                             detailText: savedPath,
-                            accessibilityLabel: BuildText.fullPathAccessibilityLabel,
+                            accessibilityHint: BuildText.fullPathAccessibilityHint,
                             system: model.services.system
                         )
                     }

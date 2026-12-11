@@ -4,7 +4,7 @@ import SwiftUI
     let title: String
     let popoverTitle: String
     let detailText: String
-    let accessibilityLabel: String
+    let accessibilityHint: String
     let system: any SystemActions
     @State private var isPresented = false
 
@@ -14,13 +14,13 @@ import SwiftUI
         title: String,
         popoverTitle: String,
         detailText: String,
-        accessibilityLabel: String,
+        accessibilityHint: String,
         system: any SystemActions
     ) {
         self.title = title
         self.popoverTitle = popoverTitle
         self.detailText = detailText
-        self.accessibilityLabel = accessibilityLabel
+        self.accessibilityHint = accessibilityHint
         self.system = system
     }
 
@@ -29,7 +29,8 @@ import SwiftUI
             .buttonStyle(.link)
             .font(.caption)
             .fixedSize()
-            .accessibilityLabel(accessibilityLabel)
+            // A hint, not a label: Voice Control users say the visible title (WCAG 2.5.3 Label in Name).
+            .accessibilityHint(accessibilityHint)
             .popover(isPresented: $isPresented) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(popoverTitle)

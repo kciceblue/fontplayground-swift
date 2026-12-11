@@ -24,7 +24,7 @@ import Testing
         #expect(PickerText.headerAccessibilityLabel("All Chinese fonts · 37") == "All Chinese fonts, 37")
         #expect(
             PickerText.diagnosticsTitle == "Font Diagnostics"
-                && PickerText.diagnosticsAccessibilityLabel == "Show font diagnostics")
+                && PickerText.diagnosticsAccessibilityHint == "Show font diagnostics")
         #expect(PreviewText.editorAccessibilityLabel == "Preview text")
         #expect(
             PreviewText.sizeAccessibilityLabel == "Preview size"
@@ -34,7 +34,7 @@ import Testing
         #expect(BuildText.nameAccessibilityLabel == "Font name" && BuildText.styleAccessibilityLabel == "Style name")
         #expect(
             BuildText.fullPath == "Full Path" && BuildText.savedPathTitle == "Saved Path"
-                && BuildText.fullPathAccessibilityLabel == "Show full saved path")
+                && BuildText.fullPathAccessibilityHint == "Show full saved path")
         #expect(
             BuildText.progressAccessibilityLabel == "Building your font"
                 && BuildText.progressAccessibilityValue(0.45) == "45 percent")

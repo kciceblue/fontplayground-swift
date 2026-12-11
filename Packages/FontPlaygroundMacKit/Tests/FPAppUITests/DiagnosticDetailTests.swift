@@ -65,7 +65,7 @@ import Testing
                 title: BuildText.details,
                 popoverTitle: PickerText.diagnosticsTitle,
                 detailText: "/x/bad.ttf: TTLibError: bad",
-                accessibilityLabel: PickerText.diagnosticsAccessibilityLabel,
+                accessibilityHint: PickerText.diagnosticsAccessibilityHint,
                 system: rig.services.system
             )
         )
