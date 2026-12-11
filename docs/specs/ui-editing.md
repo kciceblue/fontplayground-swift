@@ -407,7 +407,7 @@ A morx-only face with no shaping problem gets a secondary note instead: "Apple-o
   3. `LabeledContent("Style")` holding a `Picker(.menu)` over `styles` (item title = style, help = `"\(family) \(style)"`), with help "Another style of the same family".
   4. Only when `showsAdjustments`: "Size" is a `TextField(value:format: .number)` (width 52), then "%", then `Stepper(value:in: 10...1000, step: 5)`. The field commits on Return or when focus leaves; out-of-range values are clamped and non-numbers revert. Help: "Draw this font's characters larger or smaller (100 % keeps them as they are)". "Weight" is a `Picker(.menu)` over `weightMenuItems`, with help "Make this font bolder or lighter (“As is” keeps it unchanged)".
   5. `Text(draws)` (`.callout`, secondary, wraps).
-  6. The licence line in `.orange`; the shaping lines (each a `Label` with `exclamationmark.triangle`, plus its link button); the Apple-only note (secondary).
+  6. The licence line in `MixPalette.warningText` (ui-shell.md §S9; the "Missing font" line uses it too); the shaping lines (each a `Label` with `exclamationmark.triangle`, plus its link button); the Apple-only note (secondary).
 - Prompt: a `GroupBox` tinted with the accent (`.backgroundStyle(.tint.opacity(0.12))`) that holds the prompt text and a `.borderedProminent` button.
 - Add: `Menu { ForEach(Languages.all without "any") { Button(lang.label) }; Divider(); Button("Any language…") } label: { Label("Add a font for another language…", systemImage: "plus") }`, `.menuStyle(.button)`, bordered. Hidden while the recipe is empty.
 - Locked: `.disabled(state.isLocked)` on every control except the Advanced link. Texts stay (`recipe.py:340-343,542-548`).
@@ -524,7 +524,7 @@ Table configuration:
 - `doubleAction` calls `coordinator.handleDoubleClick(row: tableView.clickedRow)`, which selects and uses that row when it is selectable and does nothing otherwise. Clicking a row selects it; the preview tries it after the debounce.
 
 **Row cell (`FontRowCellView: NSTableCellView`)** draws in `draw(_:)` with CoreText. There are no `NSTextField`s, so each row is one layer.
-- Name line (top 26 pt): the family (14 pt, own face per S6 rule 4), then after an 8 pt gap the native name (11 pt, own face per rule 4, secondary colour), both elided at the tail with `CTLineCreateTruncatedLine` and "…". The tag "in your font" (11 pt system, `systemGreen`) is right-aligned and reserves its width first.
+- Name line (top 26 pt): the family (14 pt, own face per S6 rule 4), then after an 8 pt gap the native name (11 pt, own face per rule 4, secondary colour), both elided at the tail with `CTLineCreateTruncatedLine` and "…". The tag "in your font" (11 pt system, `MixPalette.successText`, ui-shell.md §S9) is right-aligned and reserves its width first.
 - Sample line (the rest): `language.pickerSample` at 18 pt in the face's `CTFont` (honest, S6 rule 3), elided at the tail.
 - Colours use `kCTForegroundColorFromContextAttributeName` with the context fill set in `draw(_:)`: `labelColor` / `secondaryLabelColor`, or `alternateSelectedControlTextColor` when `backgroundStyle == .emphasized`. A greyed row uses `tertiaryLabelColor` and replaces the tag with its reason, "Can't shape \(short): its shaping is Apple-only" (11 pt, secondary).
 - While a font is not ready (see below), that line is drawn in the system font at the same size in `secondaryLabelColor`, and redrawn when the font arrives.
@@ -878,7 +878,7 @@ Ranges are counted in **UTF-16 units**, so a scalar above U+FFFF counts 2 (`prev
 
 | Mode / source | `.font` | `.foregroundColor` | `.backgroundColor` | extra |
 |---|---|---|---|---|
-| `.empty` | `NSFont.systemFont(ofSize: size)` | `.tertiaryLabelColor` | — | — |
+| `.empty` | `NSFont.systemFont(ofSize: size)` | `MixPalette.placeholderText` (ui-shell.md §S9) | — | — |
 | mix/trial, source i | font i (below) | `colourByFont ? MixPalette.colour(forMaterialAt: i) : .textColor` | — | synthetic bold of i |
 | mix/trial, missing | font 0 | `.textColor` | `MixPalette.missingBackground` | — |
 | built, 0 | the built font at size | `.textColor` | — | — |
@@ -959,7 +959,7 @@ The coordinator keeps the styler's configuration current: it computes `PreviewCo
    - A sample menu listing `Samples.presets` labels, whose visible title is the matching preset's label when `recipe.sampleText` exactly matches its text, otherwise "Custom Text". Derive the title from the recipe so typing, Undo/Redo and document loads keep it current. Its accessibility label is "Sample Text" and its value is the visible title. Help: "Replace the text with a sample (⌘Z brings yours back)".
 2. The trial banner, when `model.trial != nil`: a rounded, accent-tinted strip with `model.trial.banner` (`preview_pane.py:192-200`).
 3. In `.built` mode, a trailing row above the editor with the badge (*WP-701 finding A:* overlaid on the editor, wrapped text at half-screen width ran under it), then the text editor, which takes the remaining height. On top of the editor:
-   - a non-interactive placeholder `Text("Type something to see it in your font")` (tertiary) while the text is empty.
+   - a non-interactive placeholder `Text("Type something to see it in your font")` (`MixPalette.placeholderText`, ui-shell.md §S9) while the text is empty.
    The badge is `Label("Built font", systemImage: "checkmark.seal")` in a capsule, with help "Showing \(displayName), the font that was just built. Change your font to go back to the preview of the mix." and accessibility label "Showing the built font".
 4. The missing note, when `missingScalars` is non-empty (`preview_pane.py:256-263`): a rounded strip (`MissingNoteStrip`) tinted `.yellow.opacity(0.15)` with `PreviewText.missingText(scalars)` (wraps) and a bordered button at its full title width (*WP-701 finding G:* squeezed, it read "Add a font for Chines…" at half-screen width; `PolishOffscreenTests.missingNoteButtonKeepsItsTitle`). The button title is "Add a font for \(first.shortLabel)…" when `Languages.languagesForMissing(scalars)` is non-empty, else "Find a font…". It calls `model.openPicker(PickRequest(languageID: first?.id ?? "any"))`. The pane shows exactly what this pure function returns, so tests don't need SwiftUI:
 
@@ -1044,7 +1044,7 @@ The `FontRendering` in the test support creates fonts from those URLs with the L
   - `zoomPreviewIn()` from 30 gives 36, `zoomPreviewOut()` from 30 gives 24, `resetPreviewZoom()` gives 30, in from 96 stays 96, and out from 10 stays 10.
   (`PreviewTextViewTests.uiM6PinchScrollAndKeysZoom`)
 - **AC-504-24** **Line height from the base.** In the mix (A, B) with base 0, every `NSTextLineFragment` of a paragraph containing 漢 has a height within 0.5 pt of A's `ascent + descent + leading` at the size. Rebased on B, it equals B's. (`PreviewRenderingTests.lineHeightComesFromTheBaseFont`)
-- **AC-504-25** The empty recipe draws "abc 漢\n𠀀" in the system font with `.tertiaryLabelColor`, nothing missing, no background, and size 30 → 12 when changed (`test_preview.py:251-264`). (`PreviewRenderingTests.emptyRecipeDrawsAFaintPlaceholderFont`)
+- **AC-504-25** The empty recipe draws "abc 漢\n𠀀" in the system font with `MixPalette.placeholderText` (ui-shell.md §S9; it replaced `.tertiaryLabelColor`, which measures below 4.5:1), nothing missing, no background, and size 30 → 12 when changed (`test_preview.py:251-264`). (`PreviewRenderingTests.emptyRecipeDrawsAFaintPlaceholderFont`)
 - **AC-504-26** **Performance, restyle.** Restyling one edited paragraph of 2,000 UTF-16 units that alternate A, B and missing has a median ≤ 25 ms × factor. Setting "ab漢" × 1,000 and turning colour by font on takes ≤ 250 ms × factor in total and yields 2,000 runs (`test_preview.py:267-276`). The measured `-O` restyle was 1.7 ms (M5 Pro). (`PreviewPerformanceTests.restyleWithinBudget`)
 - **AC-504-27** **Performance, typing.** In an off-screen editor of 700 × 500 pt, time 300 keystrokes (`insertText` at varied positions + `textViewportLayoutController.layoutViewport()`):
   - with 2,000 units in 50 lines: p95 ≤ 16 ms × factor (measured 0.69 ms `-O`);
