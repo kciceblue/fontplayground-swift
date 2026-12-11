@@ -228,6 +228,9 @@ import Observation
     }
     private func operation(_ body: @escaping @MainActor (UUID) async -> Void) {
         let id = UUID(); runID = id; pendingOperation = true
+        // Each user action gets its own feedback, even when it repeats the last one (a second save to the same
+        // file, a retry failing the same way); deduplication only quiets repeats within one run.
+        app?.announcements.clear(.buildStatus); app?.announcements.clear(.buildProgress)
         task = Task { @MainActor in
             await body(id)
             if self.current(id) { self.pendingOperation = false; self.task = nil }
@@ -247,7 +250,6 @@ import Observation
     private func forge(intent: BuildIntent?, id: UUID) async -> Bool {
         guard let app, current(id) else { return false }
         let recipe = app.recipe, services = app.services
-        app.announcements.clear(.buildProgress); app.announcements.clear(.buildStatus)
         enter(.building(intent: intent, stage: BuildText.starting, fraction: 0, stopping: false))
         app.announcements.announce(
             BuildText.buildingStatus(StageText.lowerFirst(BuildText.starting)), priority: .low, channel: .buildProgress)
@@ -371,7 +373,8 @@ import Observation
     public func showInFinder() {
         guard let file = shownFile, FileManager.default.fileExists(atPath: file.path) else {
             notice = BuildText.fileGone
-            app?.announcements.announce(BuildText.fileGone, priority: .medium, channel: .buildStatus)
+            app?.announcements.announce(
+                BuildText.fileGone, priority: .medium, channel: .buildStatus, deduplicate: false)
             return
         }
         notice = nil; app?.services.system.reveal([file])

@@ -19,7 +19,8 @@ public struct ActivityToken: Hashable, Sendable { public let id: UUID; public in
     func beginActivity(reason: String) -> ActivityToken
     func endActivity(_ token: ActivityToken)
     func showAboutPanel(credits: String)
-    func copyToPasteboard(_ text: String)
+    /// Returns whether the pasteboard accepted the text.
+    @discardableResult func copyToPasteboard(_ text: String) -> Bool
     func announce(_ message: String, priority: AnnouncementPriority)
     /// The language FPAppUI's strings use in this process (localisation.md D5).
     var runningLanguage: String { get }
@@ -85,8 +86,8 @@ public struct ActivityToken: Hashable, Sendable { public let id: UUID; public in
                 ])
         ])
     }
-    func copyToPasteboard(_ text: String) {
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+    func copyToPasteboard(_ text: String) -> Bool {
+        NSPasteboard.general.clearContents(); return NSPasteboard.general.setString(text, forType: .string)
     }
     func announce(_ message: String, priority: AnnouncementPriority) {
         guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let app = NSApp else { return }

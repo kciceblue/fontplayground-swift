@@ -250,8 +250,10 @@ extension AppModel {
     public func prepareForTermination() {
         terminated = true
         observationTask?.cancel(); launchTask?.cancel(); helloTask?.cancel(); systemTask?.cancel()
-        picker.cancel(); announcements.cancelAll()
+        picker.cancel()
         flushAutosave(); flushPreferences(); build.discardResultFiles()
+        // After result cleanup: clearing `builtFont` must not leave speech scheduled past teardown.
+        announcements.cancelAll()
         Task { await stopCatalog() }
         if relaunchRequested { relaunchRequested = false; services.system.relaunchAfterExit() }
     }

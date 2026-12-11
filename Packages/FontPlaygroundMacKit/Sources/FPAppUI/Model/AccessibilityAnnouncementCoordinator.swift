@@ -20,7 +20,7 @@ public enum AnnouncementChannel: Hashable, Sendable {
     private let clock: any Clock<Duration>
     public let debounceDelay: Duration
     private var lastAnnounced: [AnnouncementChannel: String] = [:]
-    private var pendingTasks: [AnnouncementChannel: Task<Void, Never>] = [:]
+    private(set) var pendingTasks: [AnnouncementChannel: Task<Void, Never>] = [:]
 
     public init(
         system: any SystemActions,
@@ -54,10 +54,14 @@ public enum AnnouncementChannel: Hashable, Sendable {
         announceDebounced(priority: priority, channel: channel, delay: delay) { message }
     }
 
+    /// Resolves `message` when the delay ends, so the text describes the state at delivery, not at scheduling.
+    /// Returning nil drops the announcement. `deduplicate: false` suits channels where every settled user action
+    /// deserves feedback, even when it repeats the last text.
     public func announceDebounced(
         priority: AnnouncementPriority,
         channel: AnnouncementChannel,
         delay: Duration? = nil,
+        deduplicate: Bool = true,
         message: @escaping @MainActor () -> String?
     ) {
         pendingTasks.removeValue(forKey: channel)?.cancel()
@@ -70,7 +74,7 @@ public enum AnnouncementChannel: Hashable, Sendable {
                 self.lastAnnounced.removeValue(forKey: channel)
                 return
             }
-            self.announce(text, priority: priority, channel: channel)
+            self.announce(text, priority: priority, channel: channel, deduplicate: deduplicate)
         }
     }
 

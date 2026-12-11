@@ -19,7 +19,8 @@ public struct ReportSheet: View {
         }.padding().frame(minWidth: 520, idealWidth: 650, minHeight: 360, idealHeight: 520)
     }
     func copyReport() {
-        system.copyToPasteboard(text)
+        // Confirm only what happened: a refused pasteboard write must not be announced as copied.
+        guard system.copyToPasteboard(text) else { return }
         system.announce(ShellText.reportCopied, priority: .medium)
     }
 }

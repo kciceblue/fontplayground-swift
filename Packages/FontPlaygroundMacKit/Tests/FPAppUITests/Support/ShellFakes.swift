@@ -216,7 +216,10 @@ struct RecordedAnnouncement: Equatable, Sendable {
     }
     func endActivity(_ token: ActivityToken) { endedActivities.append(token) }
     func showAboutPanel(credits: String) { self.credits.append(credits) }
-    func copyToPasteboard(_ text: String) { copied.append(text) }
+    var pasteboardAccepts = true
+    func copyToPasteboard(_ text: String) -> Bool {
+        copied.append(text); return pasteboardAccepts
+    }
     func announce(_ message: String, priority: AnnouncementPriority) {
         announcements.append(.init(message: message, priority: priority))
     }

@@ -46,9 +46,13 @@ public struct CatalogStatus: Equatable, Sendable {
     public var isBuilding = false {
         didSet {
             if isBuilding {
-                picker.cancel(); pickRequest = nil; trial = nil
-                announcements.cancel(.pickerFilter); announcements.cancel(.trialBanner)
-                announcements.cancel(.pickerScan)
+                // Every build progress tick sets this again; close the picker and its speech only on entry.
+                if !oldValue {
+                    picker.cancel()
+                    announcements.cancel(.pickerFilter); announcements.cancel(.trialBanner)
+                    announcements.cancel(.pickerScan)
+                }
+                pickRequest = nil; trial = nil
             } else {
                 runDeferredReconcile()
             }
@@ -60,22 +64,20 @@ public struct CatalogStatus: Equatable, Sendable {
     @ObservationIgnored var platformFontLookup: (@Sendable ([String: String]) async -> [String: String])? = nil
     public var trial: PreviewTrial? {
         didSet {
+            guard trial != oldValue else { return }
             if let banner = trial?.banner {
                 announcements.announce(banner, priority: .low, channel: .trialBanner)
             } else {
                 announcements.clear(.trialBanner)
             }
+            updateBuiltPreviewAnnouncement()
             scheduleMissingGlyphAnnouncement()
         }
     }
     public var builtFont: BuiltFontPreview? {
         didSet {
-            if let builtFont, !builtFont.isStale(for: recipe), trial == nil {
-                announcements.announce(
-                    PreviewText.builtBadgeAccessibilityLabel, priority: .medium, channel: .previewBuilt)
-            } else if builtFont == nil {
-                announcements.clear(.previewBuilt)
-            }
+            guard builtFont != oldValue else { return }
+            updateBuiltPreviewAnnouncement()
             scheduleMissingGlyphAnnouncement()
         }
     }
@@ -181,11 +183,7 @@ public struct CatalogStatus: Equatable, Sendable {
         analysisRunCount += 1
         if stage == .full { fullPlanCount += 1 }
         analysis = recipe.analyze(reusing: analysis, from: old)
-        if let builtFont, !builtFont.isStale(for: recipe), trial == nil {
-            announcements.announce(PreviewText.builtBadgeAccessibilityLabel, priority: .medium, channel: .previewBuilt)
-        } else {
-            announcements.clear(.previewBuilt)
-        }
+        updateBuiltPreviewAnnouncement()
         announceRecipeWarnings()
         scheduleMissingGlyphAnnouncement()
         if launchPhase == .ready { scheduleAutosave() }
@@ -203,7 +201,19 @@ public struct CatalogStatus: Equatable, Sendable {
             announcements.clear(.buildWarning)
         }
     }
+    /// Speaks the built-font badge when the preview enters built mode; leaving it re-arms the announcement.
+    /// Mirrors `PreviewConfiguration.make`, but compares the analysis's cached spec so typing never recomputes it.
+    private func updateBuiltPreviewAnnouncement() {
+        guard let builtFont, trial == nil, builtFont.spec == analysis.forgeSpec,
+            previewController.builtCoverage(for: builtFont.url, renderer: renderer) != nil
+        else {
+            announcements.clear(.previewBuilt)
+            return
+        }
+        announcements.announce(PreviewText.builtBadgeAccessibilityLabel, priority: .medium, channel: .previewBuilt)
+    }
     func scheduleMissingGlyphAnnouncement() {
+        guard !terminated else { return }
         guard !recipe.materials.isEmpty || trial != nil else {
             announcements.clear(.missingGlyphs)
             return

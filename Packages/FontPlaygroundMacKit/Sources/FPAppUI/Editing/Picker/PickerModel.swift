@@ -45,7 +45,7 @@ import os
     @ObservationIgnored var visibleRowCount: () -> Int = { 10 }
     @ObservationIgnored var insertSearchText: (String) -> Void = { _ in }
     @ObservationIgnored var scanStarted: () -> Void = {}
-    @ObservationIgnored var onFilterStatusChanged: (String) -> Void = { _ in }
+    @ObservationIgnored var onFilterStatusChanged: () -> Void = {}
     @ObservationIgnored var onScanStatusChanged: (String, AnnouncementPriority) -> Void = { _, _ in }
     @ObservationIgnored var onClosed: () -> Void = {}
 
@@ -70,6 +70,16 @@ import os
             query: query.trimmingCharacters(in: .whitespacesAndNewlines), language: language,
             count: catalog.filter { !PickerRows.isHidden($0) && !$0.suspiciousCoverage }.count,
             unreadable: status.unreadable.count, locale: locale)
+    }
+    /// What VoiceOver hears once a filter change settles: the no-match wording, or how many families the list
+    /// now shows (not the catalog size that `statusText` reports). Nil while closed or scanning.
+    var filterAnnouncement: String? {
+        guard isOpen, !status.isScanning else { return nil }
+        let listed = rows.filter { $0.familyRow != nil && $0.id.section != .suggested }.count
+        return PickerText.status(
+            scanning: false, done: 0, total: 0, empty: rows.isEmpty,
+            query: query.trimmingCharacters(in: .whitespacesAndNewlines), language: language, count: listed,
+            unreadable: 0, locale: locale)
     }
     var statusHelp: String {
         PickerText.statusHelp(
@@ -117,7 +127,7 @@ import os
     }
     private func notifyFilterStatus() {
         guard isOpen, !status.isScanning else { return }
-        onFilterStatusChanged(statusText)
+        onFilterStatusChanged()
     }
     private func rebuild() {
         guard isOpen else { return }

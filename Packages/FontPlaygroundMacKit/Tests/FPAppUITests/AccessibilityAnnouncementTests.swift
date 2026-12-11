@@ -303,7 +303,10 @@ import Testing
         #expect(rig.system.announcements == [.init(message: expected, priority: .medium)])
 
         // AdvancedInspectorView default weight swap via AdvancedIntents.applyDefaults.
-        model.edit { $0 = Recipe(); $0.add(regular) }
+        model.edit {
+            $0 = Recipe()
+            $0.add(regular)
+        }
         rig.system.announcements.removeAll()
         let boldIndex = try #require(
             AdvancedIntents.state(model).weightChoices.firstIndex { $0.weight == 700 })
@@ -312,5 +315,154 @@ import Testing
         let expectedDefault = ShellText.weightSwapAnnouncement(
             defaultSwaps.map(ModelText.weightSwap).joined(separator: " "))
         #expect(rig.system.announcements == [.init(message: expectedDefault, priority: .medium)])
+    }
+
+    @Test func builtPreviewAnnouncementFollowsTheShownMode() throws {
+        let rig = try ShellRig()
+        let model = AppModel(services: rig.services)
+        defer { model.prepareForTermination() }
+        model.edit { $0.add(ShellFaces.make(path: rig.temp.url.appendingPathComponent("A.ttf").path, text: "abc")) }
+        let badge = RecordedAnnouncement(message: PreviewText.builtBadgeAccessibilityLabel, priority: .medium)
+        rig.system.announcements.removeAll()
+
+        // Entering built mode announces once; typing that keeps it does not repeat it.
+        model.builtFont = BuiltFontPreview(
+            url: rig.temp.url.appendingPathComponent("Built.ttf"), displayName: "Test", spec: model.recipe.forgeSpec())
+        model.recipe.setSampleText("abc ab")
+        #expect(rig.system.announcements == [badge])
+
+        // A trial hides the built font; cancelling it shows the built font again, so it is announced again.
+        model.trial = PreviewTrial(mix: model.recipe.mix(), banner: "Trying")
+        model.trial = nil
+        #expect(rig.system.announcements.filter { $0 == badge }.count == 2)
+    }
+
+    @Test func builtPreviewIsNotAnnouncedWhenTheBuiltFontCannotBeShown() throws {
+        let rig = try ShellRig()
+        var services = rig.services
+        services.renderer = FontRenderer()
+        let model = AppModel(services: services)
+        defer { model.prepareForTermination() }
+        model.edit { $0.add(ShellFaces.make(path: rig.temp.url.appendingPathComponent("A.ttf").path, text: "abc")) }
+
+        // The preview falls back to the mix when the built file can't be loaded, so no badge is announced.
+        model.builtFont = BuiltFontPreview(
+            url: rig.temp.url.appendingPathComponent("missing.ttf"), displayName: "Test",
+            spec: model.recipe.forgeSpec())
+        #expect(!model.previewConfiguration.isBuilt)
+        #expect(!rig.system.announcements.contains { $0.message == PreviewText.builtBadgeAccessibilityLabel })
+    }
+
+    @Test func repeatedBuildOperationsEachAnnounceTheirOutcome() async throws {
+        let rig = try BuildTestRig()
+        defer { rig.cleanup() }
+        let copyURL = rig.temp.url.appendingPathComponent("Out.ttf")
+        try await rig.save(copyURL)
+        let saving = RecordedAnnouncement(message: BuildText.savingStatus, priority: .low)
+        let saved = RecordedAnnouncement(
+            message: BuildText.savedStatus(ShellText.shortPath(copyURL.path, home: NSHomeDirectory())),
+            priority: .medium)
+        #expect(rig.system.announcements.contains(saved))
+
+        // A second save of the fresh result to the same file skips the forge but still reports progress and outcome.
+        rig.system.announcements.removeAll()
+        rig.panels.saveAnswers = [copyURL]
+        rig.build.saveCopy()
+        await shellEventually { rig.system.announcements.contains(saved) }
+        #expect(rig.system.announcements.contains(saving))
+    }
+
+    @Test func pickerFilterAnnouncesMatchesAndYieldsToScans() async throws {
+        let rig = try ShellRig()
+        let clock = ManualClock()
+        let model = AppModel(services: rig.services, clock: clock)
+        defer { model.prepareForTermination() }
+        let faces = PickerTestFaces.catalog
+        model.catalogFaces = faces
+        model.openPicker(.init(languageID: "any"))
+        rig.system.announcements.removeAll()
+        func matches(_ count: Int, _ query: String) -> String {
+            PickerText.status(
+                scanning: false, done: 0, total: 0, empty: false, query: query, language: model.picker.language,
+                count: count, unreadable: 0, locale: model.picker.locale)
+        }
+        // Other debounces (candidate, missing characters) share the clock, so step it until the result is heard.
+        func settle(_ query: String, until heard: @escaping () -> Bool) async throws {
+            model.picker.query = query
+            try await pickerEventually {
+                if heard() { return true }
+                clock.advance(by: .milliseconds(100))
+                return false
+            }
+        }
+
+        // The announcement counts the families the search leaves, not the whole catalog.
+        let one = matches(1, "Zeta")
+        try await settle("Zeta") { rig.system.announcements.contains(.init(message: one, priority: .low)) }
+        #expect(one != model.picker.statusText)
+
+        // Another settled search with the same result count is still confirmed.
+        try await settle("Zet") { rig.system.announcements.filter { $0.message == one }.count == 2 }
+
+        // A scan that starts before the filter settles drops the stale result.
+        let noMatch = PickerText.status(
+            scanning: false, done: 0, total: 0, empty: true, query: "no-such-font", language: model.picker.language,
+            count: 0, unreadable: 0, locale: model.picker.locale)
+        model.picker.query = "no-such-font"
+        #expect(model.announcements.pendingTasks[.pickerFilter] != nil)
+        var scanning = CatalogStatus()
+        scanning.isScanning = true
+        model.picker.catalogChanged(faces, status: scanning)
+        #expect(model.announcements.pendingTasks[.pickerFilter] == nil)
+        for _ in 0..<10 {
+            clock.advance(by: .milliseconds(200))
+            await Task.yield()
+        }
+        #expect(rig.system.announcements.contains(.init(message: PickerText.scanStart, priority: .low)))
+        #expect(!rig.system.announcements.contains { $0.message == noMatch })
+    }
+
+    @Test func noticesSpeakWhenTheirBannerAppears() throws {
+        let rig = try ShellRig()
+        let model = AppModel(services: rig.services)
+        defer { model.prepareForTermination() }
+        let unavailable = AppNotice(kind: .fontsUnavailable, text: ShellText.unavailableOne(name: "Fixture A"))
+        model.postNotice(unavailable)
+        #expect(rig.system.announcements.count == 1)
+
+        // Reconcile removes the banner when the font returns; losing it again shows and speaks it again.
+        model.notices.removeAll { $0.kind == .fontsUnavailable }
+        model.postNotice(unavailable)
+        #expect(rig.system.announcements.count == 2)
+
+        // Dismissing an unrelated banner does not make a still-visible one speak again.
+        let dropped = AppNotice(kind: .fileDropped, text: ShellText.fileDropped)
+        model.postNotice(dropped)
+        model.dismissNotice(dropped.id)
+        model.postNotice(unavailable)
+        #expect(rig.system.announcements.count == 3)
+    }
+
+    @Test func reportCopyIsNotConfirmedWhenThePasteboardRefuses() {
+        let system = ShellFakeSystemActions()
+        system.pasteboardAccepts = false
+        ReportSheet(text: "Font: Test Mix", system: system).copyReport()
+        #expect(system.copied == ["Font: Test Mix"])
+        #expect(system.announcements.isEmpty)
+    }
+
+    @Test func terminationLeavesNoPendingAnnouncement() async throws {
+        let rig = try ShellRig()
+        let clock = ManualClock()
+        let model = AppModel(services: rig.services, clock: clock)
+        model.edit { $0.add(ShellFaces.make(path: rig.temp.url.appendingPathComponent("A.ttf").path, text: "abc")) }
+        model.builtFont = BuiltFontPreview(
+            url: rig.temp.url.appendingPathComponent("Built.ttf"), displayName: "Test", spec: model.recipe.forgeSpec())
+        try await pickerEventually { clock.waiting == [.milliseconds(400)] }
+
+        // Result cleanup clears `builtFont`; that must not schedule speech after teardown.
+        model.prepareForTermination()
+        #expect(model.builtFont == nil)
+        #expect(model.announcements.pendingTasks.isEmpty)
     }
 }
