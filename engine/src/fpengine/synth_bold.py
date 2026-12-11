@@ -118,9 +118,21 @@ def _compiled_glyph_bytes(glyph: Glyph) -> int:
 
 
 def _simple_glyph_to_path(glyph: Glyph, offset: float) -> pathops.Path | None:
-    """Build a pathops.Path directly from a simple glyf Glyph, or None if cubic flags appear."""
+    """Build a pathops.Path directly from a simple glyf Glyph, or None to defer to Glyph.draw().
+
+    None for cubic flags and for malformed contour ends, so fontTools raises on those as it always did
+    instead of the fast path dropping or rewinding contours silently (AGENTS.md rule 7).
+    """
     flags = glyph.flags
     if flags and max(flags) >= flagCubic:
+        return None
+    end_pts = glyph.endPtsOfContours
+    prev = -1
+    for end_pt in end_pts:
+        if end_pt <= prev:
+            return None
+        prev = end_pt
+    if prev >= len(flags):
         return None
     path = pathops.Path()
     coords = glyph.coordinates._a
@@ -129,11 +141,8 @@ def _simple_glyph_to_path(glyph: Glyph, offset: float) -> pathops.Path | None:
     quad_to = path.quadTo
     close = path.close
     start = 0
-    for end_pt in glyph.endPtsOfContours:
+    for end_pt in end_pts:
         end = end_pt + 1
-        if end <= start:
-            start = end
-            continue
         first_on = -1
         for i in range(start, end):
             if flags[i] & flagOnCurve:
@@ -199,10 +208,9 @@ def _simple_glyph_to_path(glyph: Glyph, offset: float) -> pathops.Path | None:
 
 
 class _FusedTTGlyphPen:
-    """Single-pass pen that applies shift_x, rounds to int, and tracks contour closure like TTGlyphPen."""
+    """TTGlyphPen(None) plus otRound in one pass; contour closure mirrors TTGlyphPen.closePath exactly."""
 
     __slots__ = (
-        "_shift_x_half",
         "coords",
         "flags",
         "end_pts",
@@ -213,44 +221,48 @@ class _FusedTTGlyphPen:
         "saw_cubic",
     )
 
-    def __init__(self, shift_x: float) -> None:
-        self._shift_x_half = shift_x + 0.5
+    def __init__(self) -> None:
         self.coords: list[int] = []
         self.flags = bytearray()
         self.end_pts: list[int] = []
         self._n_pts = 0
+        # Like TTGlyphPen, a contour starts after the previous endPt, not at moveTo: pathops draws an
+        # all-off-curve contour as a bare qCurveTo(..., None) with no moveTo.
         self._start_pt = 0
-        self._start_raw: tuple[float, float] = (0.0, 0.0)
-        self._last_raw: tuple[float, float] = (0.0, 0.0)
+        self._start_raw: tuple[float, float] | None = None
+        self._last_raw: tuple[float, float] | None = None
         self.saw_cubic = False
 
     def moveTo(self, pt: tuple[float, float]) -> None:
         x, y = pt
         self._start_raw = self._last_raw = pt
-        self._start_pt = self._n_pts
-        self.coords.append(floor(x + self._shift_x_half))
+        # floor(v + 0.5) is otRound, which TTGlyphPen.glyph() applies.
+        self.coords.append(floor(x + 0.5))
         self.coords.append(floor(y + 0.5))
         self.flags.append(flagOnCurve)
         self._n_pts += 1
 
     def lineTo(self, pt: tuple[float, float]) -> None:
         x, y = pt
+        if self._n_pts == self._start_pt:
+            self._start_raw = pt
         self._last_raw = pt
-        self.coords.append(floor(x + self._shift_x_half))
+        self.coords.append(floor(x + 0.5))
         self.coords.append(floor(y + 0.5))
         self.flags.append(flagOnCurve)
         self._n_pts += 1
 
     def qCurveTo(self, *points: tuple[float, float] | None) -> None:
-        shift_x_half = self._shift_x_half
         coords = self.coords
         flags = self.flags
         floor_fn = floor
         last_idx = len(points) - 1
+        if self._n_pts == self._start_pt:
+            self._start_raw = points[0]
         for i in range(last_idx):
             pt = points[i]
             x, y = pt  # type: ignore[misc]
-            coords.append(floor_fn(x + shift_x_half))
+            coords.append(floor_fn(x + 0.5))
             coords.append(floor_fn(y + 0.5))
             flags.append(0)
         self._n_pts += last_idx
@@ -258,12 +270,12 @@ class _FusedTTGlyphPen:
         if last_pt is not None:
             x, y = last_pt
             self._last_raw = last_pt
-            coords.append(floor_fn(x + shift_x_half))
+            coords.append(floor_fn(x + 0.5))
             coords.append(floor_fn(y + 0.5))
             flags.append(flagOnCurve)
             self._n_pts += 1
         elif last_idx > 0:
-            self._last_raw = points[last_idx - 1]  # type: ignore[assignment]
+            self._last_raw = points[last_idx - 1]
 
     def curveTo(self, *points: tuple[float, float] | None) -> None:
         self.saw_cubic = True
@@ -273,6 +285,7 @@ class _FusedTTGlyphPen:
         if end_pt < self._start_pt:
             return
         if end_pt == self._start_pt:
+            # One-point contour (anchor): TTGlyphPen drops it.
             del self.coords[-2:]
             self.flags.pop()
             self._n_pts -= 1
@@ -283,24 +296,28 @@ class _FusedTTGlyphPen:
             self._n_pts -= 1
             end_pt -= 1
         self.end_pts.append(end_pt)
+        self._start_pt = self._n_pts
 
     def endPath(self) -> None:
         self.closePath()
 
 
 def _path_to_glyph_and_bytes(result: pathops.Path, shift_x: float, glyf) -> tuple[Glyph, int]:
-    """Fuse conic guard, horizontal shift, TTGlyph conversion, bounds, and byte counting."""
-    pen = _FusedTTGlyphPen(shift_x)
+    """Fuse conic guard, TTGlyph conversion, bounds, and byte counting; output is identical to the reference."""
+    # Keep the reference's order: (conics to quads), translate in Skia's float32, then otRound. Adding the
+    # shift in Python doubles rounds some points differently (e.g. 1000 upem, +145: x=0 -> 14 instead of 15).
+    shifted = result.transform(translateX=shift_x)  # keep the left side bearing
+    pen = _FusedTTGlyphPen()
     try:
-        result.draw(pen)
+        shifted.draw(pen)
     except pathops.UnsupportedVerbError:
         # Guarded conic conversion: only pay Skia's conic-to-quad pass if a CONIC verb actually appears.
         result.convertConicsToQuads()
-        pen = _FusedTTGlyphPen(shift_x)
-        result.draw(pen)
+        shifted = result.transform(translateX=shift_x)
+        pen = _FusedTTGlyphPen()
+        shifted.draw(pen)
 
     if pen.saw_cubic:
-        shifted = result.transform(translateX=shift_x)
         fallback_pen = TTGlyphPen(None)
         shifted.draw(fallback_pen)
         glyph = fallback_pen.glyph()

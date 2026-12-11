@@ -1,5 +1,7 @@
 import pathops
+import pytest
 from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.recordingPen import RecordingPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 from fontTools.ttLib.tables import ttProgram
@@ -222,8 +224,13 @@ def _reference_embolden(font: TTFont, delta_weight: int) -> synth_bold.BoldResul
         if list(path.contours):
             paths[name] = (path, before)
     for name, (path, before) in paths.items():
-        result = synth_bold.union_with_stroke(path, w)
-        summary.emboldened += 1
+        try:
+            result = synth_bold.union_with_stroke(path, w)
+        except pathops.PathOpsError:
+            summary.skipped.append(name)
+            result = pathops.Path(path)
+        else:
+            summary.emboldened += 1
         result.convertConicsToQuads()
         result = result.transform(translateX=w / 2)
         pen = TTGlyphPen(None)
@@ -238,7 +245,7 @@ def _reference_embolden(font: TTFont, delta_weight: int) -> synth_bold.BoldResul
     return summary
 
 
-def test_embolden_exact_parity_simple_composite_offset_lsb_and_all_off_curve(font_dir, tmp_path):
+def test_embolden_exact_parity_simple_composite_offset_lsb_and_all_off_curve(font_dir, tmp_path, monkeypatch):
     # Composite + simple glyphs from K.ttf
     with TTFont(str(font_dir / "K.ttf")) as f_ref, TTFont(str(font_dir / "K.ttf")) as f_opt:
         assert embolden(f_opt, 300) == _reference_embolden(f_ref, 300)
@@ -342,3 +349,108 @@ def test_embolden_exact_parity_simple_composite_offset_lsb_and_all_off_curve(fon
                 )
             assert f_opt["hmtx"][name] == f_ref["hmtx"][name]
         assert f_opt["hhea"].advanceWidthMax == f_ref["hhea"].advanceWidthMax
+
+    # +145 on 1000 upem shifts by a fraction that Skia's float32 translate rounds differently from a double sum.
+    # Skipped glyphs (PathOpsError) are written back unbolded, so their all-off-curve contours reach the pen
+    # as a bare qCurveTo(..., None) with no moveTo.
+    def failing_op(*args, **kwargs):
+        raise pathops.PathOpsError("forced")
+
+    for delta, fail in ((145, False), (145, True), (300, True)):
+        with monkeypatch.context() as m:
+            if fail:
+                m.setattr(pathops, "op", failing_op)
+            with TTFont(edge_ttf) as f_ref, TTFont(edge_ttf) as f_opt:
+                summary = embolden(f_opt, delta)
+                assert summary == _reference_embolden(f_ref, delta)
+                assert len(summary.skipped) == (4 if fail else 0)
+                for name in order:
+                    g_ref, g_opt = f_ref["glyf"][name], f_opt["glyf"][name]
+                    assert g_opt.numberOfContours == g_ref.numberOfContours
+                    if g_ref.numberOfContours > 0:
+                        _assert_same_glyph(g_opt, 0, g_ref, 0)
+                    assert f_opt["hmtx"][name] == f_ref["hmtx"][name]
+
+
+def _reference_glyph(path: pathops.Path, shift_x: float, glyf) -> tuple[Glyph, int]:
+    """The reference conversion: conics to quads, Skia translate, TTGlyphPen, recalcBounds, compiled length."""
+    ref = pathops.Path(path)
+    ref.convertConicsToQuads()
+    ref = ref.transform(translateX=shift_x)
+    pen = TTGlyphPen(None)
+    ref.draw(pen)
+    glyph = pen.glyph()
+    glyph.recalcBounds(glyf)
+    return glyph, len(glyph.compile(glyf, recalcBBoxes=False))
+
+
+def _assert_same_glyph(actual: Glyph, actual_bytes: int, expected: Glyph, expected_bytes: int) -> None:
+    assert list(actual.coordinates) == list(expected.coordinates)
+    assert list(actual.flags) == list(expected.flags)
+    assert list(actual.endPtsOfContours) == list(expected.endPtsOfContours)
+    assert (actual.xMin, actual.yMin, actual.xMax, actual.yMax) == (
+        expected.xMin,
+        expected.yMin,
+        expected.xMax,
+        expected.yMax,
+    )
+    assert actual_bytes == expected_bytes
+
+
+def test_path_to_glyph_all_off_curve_contours_match_ttglyphpen(font_dir):
+    """A contour starts after the previous endPt, as in TTGlyphPen, not at a moveTo pathops may never send."""
+    path = pathops.Path()
+    pen = path.getPen()
+    # First contour, last control at (0, 0): must not match a default start point and lose that control.
+    pen.qCurveTo((100, 0), (100, 100), (0, 100), (0, 0), None)
+    pen.closePath()
+    pen.moveTo((300, 300))
+    pen.lineTo((400, 300))
+    pen.lineTo((400, 400))
+    pen.closePath()
+    # After an on-curve contour, last control equal to that contour's start point.
+    pen.qCurveTo((500, 300), (500, 500), (300, 500), (300, 300), None)
+    pen.closePath()
+    drawn = RecordingPen()
+    path.draw(drawn)
+    assert [op for op, _ in drawn.value].count("moveTo") == 1  # premise: two contours arrive without moveTo
+    with TTFont(str(font_dir / "A.ttf")) as font:
+        glyf = font["glyf"]
+        for shift in (0.0, 30.0):
+            expected, expected_bytes = _reference_glyph(path, shift, glyf)
+            assert list(expected.endPtsOfContours) == [3, 6, 10]
+            actual, actual_bytes = _path_to_glyph_and_bytes(pathops.Path(path), shift, glyf)
+            _assert_same_glyph(actual, actual_bytes, expected, expected_bytes)
+
+
+def test_path_to_glyph_shifts_in_skia_float32_before_rounding(font_dir):
+    """+145 on 1000 upem: w / 2 is 14.499999999999998; Skia's float32 translate makes it 14.5, so x=0 -> 15."""
+    shift = stroke_width(145, 1000) / 2
+    assert shift != 14.5
+    path = pathops.Path()
+    path.moveTo(0, 0)
+    path.lineTo(100, 0)
+    path.lineTo(100, 100)
+    path.close()
+    with TTFont(str(font_dir / "A.ttf")) as font:
+        glyf = font["glyf"]
+        expected, expected_bytes = _reference_glyph(path, shift, glyf)
+        assert expected.xMin == 15
+        actual, actual_bytes = _path_to_glyph_and_bytes(pathops.Path(path), shift, glyf)
+        _assert_same_glyph(actual, actual_bytes, expected, expected_bytes)
+
+
+@pytest.mark.parametrize("end_pts", [[1, 1, 3], [2, 1, 3]], ids=["repeated", "decreasing"])
+def test_malformed_contour_ends_fail_instead_of_dropping_contours(font_dir, end_pts):
+    """No silent drops: a non-increasing endPt raises as fontTools' Glyph.draw always did."""
+    with TTFont(str(font_dir / "A.ttf")) as f_ref, TTFont(str(font_dir / "A.ttf")) as f_opt:
+        for font in (f_ref, f_opt):
+            glyph = font["glyf"]["uni0061"]
+            assert glyph.numberOfContours == 1 and len(glyph.flags) == 4
+            glyph.endPtsOfContours = end_pts
+            glyph.numberOfContours = len(end_pts)
+        assert _simple_glyph_to_path(f_opt["glyf"]["uni0061"], 0) is None
+        with pytest.raises(IndexError):
+            _reference_embolden(f_ref, 300)
+        with pytest.raises(IndexError):
+            embolden(f_opt, 300)
