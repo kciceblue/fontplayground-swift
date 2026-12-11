@@ -12,6 +12,7 @@ from fpengine.scripts import (
     group_of,
     groups_covered,
 )
+from tests.fixtures import run_without_script_lookup
 
 
 @pytest.mark.parametrize(
@@ -91,39 +92,22 @@ def test_range_table_matches_original_rules_across_all_unicode():
     assert mismatches == []
 
 
-def test_script_grouping_avoids_per_codepoint_unicodedata_script(monkeypatch):
-    def unexpected_lookup(*args):
-        pytest.fail("Script grouping must use precomputed ranges instead of calling unicodedata.script")
+def test_script_grouping_avoids_per_codepoint_unicodedata_script():
+    run_without_script_lookup(
+        """
+        from fpengine.scripts import GROUP_IDS, group_counts, group_of, groups_covered
+        from fpengine.shaping import shapes_groups
 
-    monkeypatch.setattr(unicodedata, "script", unexpected_lookup)
-    boundaries = [
-        0x0000,
-        0x024F,
-        0x0250,
-        0x2FFF,
-        0x3000,
-        0x303F,
-        0x3040,
-        0x31FF,
-        0x3200,
-        0x33FF,
-        0x3400,
-        0xFE2F,
-        0xFE30,
-        0xFE4F,
-        0xFE50,
-        0xFEFF,
-        0xFF00,
-        0xFFEF,
-        0xFFF0,
-        0x1EFFF,
-        0x1F000,
-        0x1FAFF,
-        0x1FB00,
-        0x10FFFF,
-    ]
-    for cp in boundaries:
-        assert group_of(cp) in GROUP_IDS
-    counts = group_counts(boundaries)
-    assert sum(n for _, n in counts) == len(boundaries)
-    assert groups_covered(boundaries) == [g for g, _ in counts]
+        boundaries = [
+            0x0000, 0x024F, 0x0250, 0x2FFF, 0x3000, 0x303F, 0x3040, 0x31FF, 0x3200, 0x33FF, 0x3400, 0xFE2F,
+            0xFE30, 0xFE4F, 0xFE50, 0xFEFF, 0xFF00, 0xFFEF, 0xFFF0, 0x1EFFF, 0x1F000, 0x1FAFF, 0x1FB00, 0x10FFFF,
+        ]
+        assert all(group_of(cp) in GROUP_IDS for cp in boundaries)
+        counts = group_counts(boundaries)
+        assert sum(n for _, n in counts) == len(boundaries)
+        assert groups_covered(boundaries) == [g for g, _ in counts]
+        assert sum(n for _, n in group_counts(range(0x110000))) == 0x110000
+        arabic, hebrew = set(range(0x0627, 0x064B)), set(range(0x05D0, 0x05EB))
+        assert shapes_groups(arabic | hebrew | {97}, hebrew) == ("arabic",)
+        """
+    )
