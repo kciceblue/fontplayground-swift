@@ -35,7 +35,8 @@ enum RecipeText {
         localized: "Another style of the same family", bundle: .module, comment: "recipe.style.help")
     static let size = String(localized: "Size", bundle: .module, comment: "recipe.size")
     static let sizeHelp = String(
-        localized: "Draw this font's characters larger or smaller, from 10% to 1000% (100% keeps them as they are)",
+        localized:
+            "Draw this font's characters larger or smaller, from \(SizePercentText.minimum)% to \(SizePercentText.maximum)% (100% keeps them as they are)",
         bundle: .module, comment: "recipe.size.help")
     static let weight = String(localized: "Weight", bundle: .module, comment: "recipe.weight")
     static let weightHelp = String(

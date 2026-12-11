@@ -58,8 +58,9 @@ public enum AdvancedText {
     }
     public static var defaultSizeHelp: String {
         String(
-            localized: "Size of every font that has no Size of its own, from 10% to 1000%", bundle: .module,
-            comment: "advanced.defaultSizeHelp")
+            localized:
+                "Size of every font that has no Size of its own, from \(SizePercentText.minimum)% to \(SizePercentText.maximum)%",
+            bundle: .module, comment: "advanced.defaultSizeHelp")
     }
     public static var undo: String { String(localized: "Undo", bundle: .module, comment: "advanced.undo") }
     public static var lastBuild: String {

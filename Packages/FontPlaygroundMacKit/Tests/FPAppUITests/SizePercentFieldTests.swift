@@ -1,4 +1,5 @@
 import AppKit
+import FPCore
 import SwiftUI
 import Testing
 
@@ -33,6 +34,36 @@ import Testing
         #expect(SizePercentValidation.parse("+") == .failure(.nonNumeric))
         #expect(SizePercentValidation.parse("") == .failure(.empty))
         #expect(SizePercentValidation.parse("   \t\n") == .failure(.empty))
+    }
+
+    @Test func localeFormattedWholeNumbersParseLikeTheOldNumberField() {
+        let english = Locale(identifier: "en_US"), german = Locale(identifier: "de_DE")
+        #expect(SizePercentValidation.parse("1,000", locale: english) == .success(1000))
+        #expect(SizePercentValidation.parse("1.000", locale: german) == .success(1000))
+        #expect(SizePercentValidation.parse("1,001", locale: english) == .failure(.aboveMaximum))
+        #expect(SizePercentValidation.parse("１２０", locale: english) == .success(120))
+        #expect(SizePercentValidation.parse("1,0,0", locale: english) == .failure(.nonNumeric))
+        #expect(SizePercentValidation.parse("12.5", locale: english) == .failure(.nonNumeric))
+        #expect(SizePercentValidation.parse("12,5", locale: german) == .failure(.nonNumeric))
+        #expect(SizePercentValidation.parse("100abc", locale: english) == .failure(.nonNumeric))
+        var state = SizePercentFieldState(committed: 100)
+        state.draft = "1,000"
+        #expect(state.commit(locale: english).committedValue == 1000)
+        #expect(state.draft == "1000" && state.error == nil)
+    }
+
+    @Test func startOverRecreatesTheDefaultSizeFieldButOtherEditsKeepIt() {
+        var withFont = Recipe()
+        withFont.add(ShellFaces.make())
+        var reset = withFont
+        reset.reset()
+        #expect(AdvancedInspectorView.startedOver(from: withFont, to: reset))
+        var bolder = withFont
+        bolder.setDefaults(weight: 700, scale: 1)
+        #expect(!AdvancedInspectorView.startedOver(from: withFont, to: bolder))
+        var newSample = reset
+        newSample.setSampleText("xyz")
+        #expect(!AdvancedInspectorView.startedOver(from: reset, to: newSample))
     }
 
     @Test func invalidCommitPreservesDraftAndDeduplicatesAnnouncements() {
@@ -105,24 +136,28 @@ import Testing
 
     @Test func rendersWithinNarrowInspectorWidth() {
         _ = NSApplication.shared.setActivationPolicy(.prohibited)
+        // The production row: no fixed frame, so the fitting width is what its label and controls need. The
+        // inspector's minimum is 260 pt and the grouped form takes about 40 pt of insets.
         let host = NSHostingView(
-            rootView: SizePercentField(
-                title: AdvancedText.defaultSize,
-                value: 100,
-                step: 1,
-                helpText: AdvancedText.defaultSizeHelp,
-                accessibilityLabel: AdvancedText.defaultSize,
-                alignment: .trailing,
-                announce: { _ in },
-                onCommit: { _ in }
-            )
-            .frame(width: 260)
+            rootView: LabeledContent(AdvancedText.defaultSize) {
+                SizePercentField(
+                    title: AdvancedText.defaultSize,
+                    value: 100,
+                    step: 1,
+                    helpText: AdvancedText.defaultSizeHelp,
+                    accessibilityLabel: AdvancedText.defaultSize,
+                    alignment: .trailing,
+                    announce: { _ in },
+                    onCommit: { _ in }
+                )
+            }
         )
-        host.frame = NSRect(x: 0, y: 0, width: 260, height: 80)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 80), styleMask: [.borderless], backing: .buffered,
+            defer: true)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        #expect(host.fittingSize.width <= 260)
+        #expect(host.fittingSize.width > 0 && host.fittingSize.width <= 220, "\(host.fittingSize)")
         #expect(!window.isVisible)
     }
 }

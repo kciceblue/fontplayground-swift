@@ -289,18 +289,20 @@ extension LocalizationCatalogTests {
         #expect(ChineseCatalog.resolve("\(80) %", "en") == "80 %")
         #expect(
             ChineseCatalog.resolve(
-                "Draw this font's characters larger or smaller, from 10% to 1000% (100% keeps them as they are)",
+                "Draw this font's characters larger or smaller, from \("10")% to \("1000")% (100% keeps them as they are)",
                 "zh-Hans")
                 == "把这个字体的字符放大或缩小，范围为 10% 至 1000%（100% 表示保持原样）")
         #expect(
-            ChineseCatalog.resolve("Size of every font that has no Size of its own, from 10% to 1000%", "zh-Hans")
+            ChineseCatalog.resolve(
+                "Size of every font that has no Size of its own, from \("10")% to \("1000")%", "zh-Hans")
                 == "所有未单独设置“大小”的字体的大小，范围为 10% 至 1000%")
-        #expect(ChineseCatalog.resolve("10% to 1000%", "zh-Hans") == "10% 至 1000%")
-        #expect(ChineseCatalog.resolve("Allowed range: 10% to 1000%.", "zh-Hans") == "允许范围：10% 至 1000%。")
+        #expect(ChineseCatalog.resolve("\("10")% to \("1000")%", "zh-Hans") == "10% 至 1000%")
+        #expect(ChineseCatalog.resolve("\("10")% to \("1000")%", "en") == "10% to 1000%")
+        #expect(ChineseCatalog.resolve("Allowed range: \("10")% to \("1000")%.", "zh-Hans") == "允许范围：10% 至 1000%。")
         #expect(
-            ChineseCatalog.resolve("Type a size from 10% to 1000%.", "zh-Hans") == "请填写 10% 至 1000% 之间的大小。")
+            ChineseCatalog.resolve("Type a size from \("10")% to \("1000")%.", "zh-Hans") == "请填写 10% 至 1000% 之间的大小。")
         #expect(
-            ChineseCatalog.resolve("Use a whole number from 10% to 1000%.", "zh-Hans")
+            ChineseCatalog.resolve("Use a whole number from \("10")% to \("1000")%.", "zh-Hans")
                 == "请使用 10% 至 1000% 之间的整数。")
         #expect(ChineseCatalog.resolve("Size must be at least 10%.", "zh-Hans") == "大小不能小于 10%。")
         #expect(ChineseCatalog.resolve("Size must be at most 1000%.", "zh-Hans") == "大小不能大于 1000%。")

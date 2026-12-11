@@ -6,6 +6,7 @@ public struct AdvancedInspectorView: View {
     @State private var swaps: [WeightSwap] = []
     @State private var previousRecipe: Recipe?
     @State private var recipeWithSwaps: Recipe?
+    @State private var defaultSizeFieldIdentity = 0
     public init(model: AppModel) {
         self.model = model
     }
@@ -71,6 +72,7 @@ public struct AdvancedInspectorView: View {
                         accessibilityLabel: AdvancedText.defaultSize,
                         alignment: .trailing
                     ) { applyDefaults(weightIndex: nil, sizePercent: $0) }
+                    .id(defaultSizeFieldIdentity)
                 }.disabled(!state.controlsEnabled)
                 ForEach(Array(AdvancedModel.weightSwapNotes(swaps).enumerated()), id: \.offset) { _, note in
                     HStack(alignment: .firstTextBaseline) {
@@ -90,9 +92,20 @@ public struct AdvancedInspectorView: View {
                 }.frame(maxHeight: 240)
             }
         }.formStyle(.grouped)
-            .onChange(of: model.recipe) { _, recipe in
+            .onChange(of: model.recipe) { old, recipe in
                 if recipe != recipeWithSwaps { swaps = []; previousRecipe = nil; recipeWithSwaps = nil }
+                if Self.startedOver(from: old, to: recipe) { defaultSizeFieldIdentity += 1 }
             }
+    }
+    /// Start Over usually leaves the default size at 100 %, so the field sees no new value. Recreate it when the
+    /// recipe becomes fresh, so a rejected draft doesn't outlive the fonts it was typed for; other edits keep it.
+    static func startedOver(from old: Recipe, to recipe: Recipe) -> Bool {
+        func isFresh(_ recipe: Recipe) -> Bool {
+            var fresh = recipe
+            fresh.reset()
+            return recipe == fresh
+        }
+        return isFresh(recipe) && !isFresh(old)
     }
     private func applyDefaults(weightIndex: Int?, sizePercent: Int?) {
         let previous = model.recipe

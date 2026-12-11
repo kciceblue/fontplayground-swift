@@ -7,7 +7,7 @@ enum SizePercentValidation: Sendable {
     static let maximum = 1000
     static let range: ClosedRange<Int> = minimum...maximum
 
-    enum Failure: Equatable, Sendable {
+    enum Failure: Error, Equatable, Sendable {
         case empty
         case nonNumeric
         case belowMinimum
@@ -23,32 +23,57 @@ enum SizePercentValidation: Sendable {
         }
     }
 
-    static func parse(_ text: String) -> Result<Int, Failure> {
+    static func parse(_ text: String, locale: Locale = .autoupdatingCurrent) -> Result<Int, Failure> {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .failure(.empty) }
-        if let value = Int(trimmed) {
-            if value < minimum { return .failure(.belowMinimum) }
-            if value > maximum { return .failure(.aboveMaximum) }
-            return .success(value)
-        }
+        if let value = Int(trimmed) { return check(Decimal(value)) }
+        if let value = localizedWholeNumber(trimmed, locale: locale) { return check(value) }
+        // ASCII digits too long for Int (and for the formatter) are still a number, just far out of range.
         let digits = trimmed.first == "-" || trimmed.first == "+" ? trimmed.dropFirst() : trimmed[...]
         if !digits.isEmpty && digits.allSatisfy(\.isASCII) && digits.allSatisfy(\.isNumber) {
             return trimmed.first == "-" ? .failure(.belowMinimum) : .failure(.aboveMaximum)
         }
         return .failure(.nonNumeric)
     }
+
+    private static func check(_ value: Decimal) -> Result<Int, Failure> {
+        if value < Decimal(minimum) { return .failure(.belowMinimum) }
+        if value > Decimal(maximum) { return .failure(.aboveMaximum) }
+        return .success(NSDecimalNumber(decimal: value).intValue)
+    }
+
+    /// The field used to be `TextField(value:format: .number)`, which took locale-grouped whole numbers
+    /// ("1,000" in English, "1.000" in German) and other digit systems. A strict formatter keeps those
+    /// without the format style's lenient prefix parsing ("12.5" → 12, "100abc" → 100).
+    private static func localizedWholeNumber(_ text: String, locale: Locale) -> Decimal? {
+        let formatter = NumberFormatter()
+        formatter.locale = locale
+        formatter.numberStyle = .decimal
+        formatter.isLenient = false
+        formatter.allowsFloats = false
+        formatter.generatesDecimalNumbers = true
+        return formatter.number(from: text)?.decimalValue
+    }
 }
 
 enum SizePercentText {
     static let percentSuffix = String(localized: "%", bundle: .module, comment: "sizePercent.suffix")
+    // Interpolated, so the catalog key spells "%%": a plain "10% to" reads as a "% to" format specifier (F7).
+    // Strings, not Ints, so 1000 isn't grouped as "1,000": the field shows and takes the plain number.
+    static let minimum = String(SizePercentValidation.minimum)
+    static let maximum = String(SizePercentValidation.maximum)
     static let rangeInstruction = String(
-        localized: "10% to 1000%", bundle: .module, comment: "sizePercent.range")
+        localized: "\(SizePercentText.minimum)% to \(SizePercentText.maximum)%", bundle: .module,
+        comment: "sizePercent.range")
     static let rangeAccessibilityHint = String(
-        localized: "Allowed range: 10% to 1000%.", bundle: .module, comment: "sizePercent.range.hint")
+        localized: "Allowed range: \(SizePercentText.minimum)% to \(SizePercentText.maximum)%.",
+        bundle: .module, comment: "sizePercent.range.hint")
     static let emptyError = String(
-        localized: "Type a size from 10% to 1000%.", bundle: .module, comment: "sizePercent.error.empty")
+        localized: "Type a size from \(SizePercentText.minimum)% to \(SizePercentText.maximum)%.",
+        bundle: .module, comment: "sizePercent.error.empty")
     static let nonNumericError = String(
-        localized: "Use a whole number from 10% to 1000%.", bundle: .module, comment: "sizePercent.error.nonNumeric")
+        localized: "Use a whole number from \(SizePercentText.minimum)% to \(SizePercentText.maximum)%.",
+        bundle: .module, comment: "sizePercent.error.nonNumeric")
     static let belowMinimumError = String(
         localized: "Size must be at least 10%.", bundle: .module, comment: "sizePercent.error.belowMinimum")
     static let aboveMaximumError = String(
@@ -66,8 +91,8 @@ struct SizePercentFieldState: Equatable, Sendable {
         self.error = nil
     }
 
-    mutating func commit() -> (committedValue: Int?, announcement: String?) {
-        switch SizePercentValidation.parse(draft) {
+    mutating func commit(locale: Locale = .autoupdatingCurrent) -> (committedValue: Int?, announcement: String?) {
+        switch SizePercentValidation.parse(draft, locale: locale) {
         case .success(let value):
             committed = value
             draft = String(value)
@@ -103,6 +128,7 @@ struct SizePercentFieldState: Equatable, Sendable {
     let announce: @MainActor (String) -> Void
     @State private var fieldState: SizePercentFieldState
     @FocusState private var isFocused: Bool
+    @Environment(\.locale) private var locale
 
     init(
         title: String,
@@ -177,7 +203,7 @@ struct SizePercentFieldState: Equatable, Sendable {
     }
 
     private func commit() {
-        let result = fieldState.commit()
+        let result = fieldState.commit(locale: locale)
         if let newValue = result.committedValue {
             onCommit(newValue)
         }
