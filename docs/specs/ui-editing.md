@@ -229,6 +229,7 @@ public struct BuiltFontPreview: Equatable {
     }
     public static func colour(forMaterialAt index: Int) -> NSColor { colours[((index % 4) + 4) % 4] }
     public static let missingBackground = dynamic(name: "FPMissingBackground", value: missingHex)
+    public static let missingUnderline = dynamic(name: "FPMissingUnderline", value: missingUnderlineHex)
     public static let cardStroke = dynamic(name: "FPCardStroke", value: cardStrokeHex)
     nonisolated public static func hex(forMaterialAt index: Int, dark: Bool, increasedContrast: Bool) -> UInt32 {
         let table: [[UInt32]] = [
@@ -241,6 +242,9 @@ public struct BuiltFontPreview: Equatable {
     }
     nonisolated public static func missingHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
         [0xffb3b3, 0x7a2e2e, 0xff8a8a, 0xa32b2b][column(dark: dark, contrast: increasedContrast)]
+    }
+    nonisolated public static func missingUnderlineHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
+        [0xb91c1c, 0xff7a7a, 0x7a0a0a, 0xffc2c2][column(dark: dark, contrast: increasedContrast)]
     }
     nonisolated public static func cardStrokeHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
         [0xc6c6c8, 0x3a3a3c, 0x6e6e73, 0x98989d][column(dark: dark, contrast: increasedContrast)]
@@ -880,9 +884,11 @@ Ranges are counted in **UTF-16 units**, so a scalar above U+FFFF counts 2 (`prev
 |---|---|---|---|---|
 | `.empty` | `NSFont.systemFont(ofSize: size)` | `.tertiaryLabelColor` | — | — |
 | mix/trial, source i | font i (below) | `colourByFont ? MixPalette.colour(forMaterialAt: i) : .textColor` | — | synthetic bold of i |
-| mix/trial, missing | font 0 | `.textColor` | `MixPalette.missingBackground` | — |
+| mix/trial, missing | font 0 | `.textColor` | `MixPalette.missingBackground` | dashed underline (below) |
 | built, 0 | the built font at size | `.textColor` | — | — |
-| built, missing | the built font | `.textColor` | `MixPalette.missingBackground` | — |
+| built, missing | the built font | `.textColor` | `MixPalette.missingBackground` | dashed underline (below) |
+
+**Missing underline** (ui-shell.md §S9). Missing runs also get `.underlineStyle = NSUnderlineStyle([.single, .patternDash]).rawValue` and `.underlineColor = MixPalette.missingUnderline`, so a missing character is marked by a shape as well as by the fill (WCAG 2.2 SC 1.4.1, SC 1.4.11). No other run and never the typing attributes carry underline keys.
 
 Every run also gets `.paragraphStyle`: `baseWritingDirection = .natural`, `alignment = .natural`. In every mode except `.empty`, it also gets `minimumLineHeight = maximumLineHeight = ascent + descent + leading` of the **base** material's font (`mix.baseIndex`; the built font in `.built`). This matches the result, which takes its vertical metrics from the base font.
 
@@ -1009,11 +1015,11 @@ The `FontRendering` in the test support creates fonts from those URLs with the L
 - **AC-504-3** The rule `{latin: 1}` makes "ab" come from B (`test_preview.py:71-75`). (`PreviewRunsTests.aRuleDecidesWhoDrawsASharedCharacter`)
 - **AC-504-4** Size and scale: with B at 0.8, run fonts are 30 and 24 pt. After size 20, they are 20 and 16, and the typing font is 20 (`test_preview.py:78-86`). (`PreviewRenderingTests.sizeAndScaleReachTheRuns`)
 - **AC-504-5** The mixes are built directly with FPCore's `Mix`/`MixFont` initialisers (the main font of a `Recipe` has no weight of its own). For V with weight 700, the run font's `CTFontCopyVariation` has `wght` 700 (key: the axis identifier `0x77676874`). For static A (weight class 400) with weight 700, the runs carry `.strokeWidth` −6.0 and `.kern` 0.06 × 30 = 1.8. With weight 430 (Δ < 50) there is no stroke. With 1000, Δ is capped at 500 (stroke −10). (`PreviewRenderingTests.variableWeightAndSyntheticBoldApproximation`)
-- **AC-504-6** With the mix (A) and the text "a 漢‍b": 漢 has the missing background and is drawn in font A (a LastResort box in the CTLine). The space and the ZWJ have no background and source 0. The missing scalars are ["漢"]. In " 漢 " only 漢 is marked (`test_preview.py:97-107`). (`PreviewRenderingTests.missingIsMarkedButSpacesAndJoinersNeverAre`)
+- **AC-504-6** With the mix (A) and the text "a 漢‍b": 漢 has the missing background and the dashed missing underline and is drawn in font A (a LastResort box in the CTLine). The space and the ZWJ have no background, no underline and source 0; the typing attributes have no underline. The missing scalars are ["漢"]. In " 漢 " only 漢 is marked (`test_preview.py:97-107`). (`PreviewRenderingTests.missingIsMarkedButSpacesAndJoinersNeverAre`)
 - **AC-504-7** In " 漢 a" with (A, B at 0.5), the sources are [1, 1, 1, 0]: the leading space looks ahead, and the space after 漢 is 15 pt (`test_preview.py:110-114`). (`PreviewRunsTests.spaceTakesTheRunBefore`)
 - **AC-504-8** In "𠀀ab漢" with (A, B), the runs are [(0,2,missing), (2,2,A), (4,1,B)] in UTF-16 units, and the missing scalars are ["𠀀"] (`test_preview.py:117-125`). (`PreviewRunsTests.astralScalarsDoNotShiftLaterRuns`)
 - **AC-504-9** "a\n漢\nb" with the mix (A) is 3 paragraphs, and only 漢 is marked. After `resetRestyleLog()`, replacing "b" with "c" (`insertText("c", replacementRange: NSRange(location: 4, length: 1))`) makes `restyledRanges == [NSRange(location: 4, length: 1)]` (`test_preview.py:128-134`). (`PreviewTextViewTests.eachParagraphIsRestyledOnItsOwn`)
-- **AC-504-10** Colour by font in "a漢한" with (A, B): the foregrounds are `MixPalette.colour(0)` and `MixPalette.colour(1)`. 한 is missing, has the text colour and the missing background. Turning colour by font off gives `.textColor` everywhere. Built mode never colours (`test_preview.py:138-147`). (`PreviewRenderingTests.colourByFont`)
+- **AC-504-10** Colour by font in "a漢한" with (A, B): the foregrounds are `MixPalette.colour(0)` and `MixPalette.colour(1)`. 한 is missing, has the text colour, the missing background and the dashed missing underline; covered runs have no underline in either setting. Turning colour by font off gives `.textColor` everywhere. Built mode never colours (`test_preview.py:138-147`). (`PreviewRenderingTests.colourByFont`)
 - **AC-504-11** A trial overrides the mix: with (A) and "a漢" the trial (A, B) gives 漢 → B and nothing missing. A recipe change during the trial doesn't show. Clearing the trial shows the new recipe (`test_preview.py:162-176`). (`PreviewConfigurationTests.trialOverridesTheMixUntilCleared`)
 - **AC-504-12** Recipe (A, B) with `builtFont = BuiltFontPreview(url: <A's file>, displayName: "Fixture A Regular", spec: recipe.forgeSpec())`, A's file standing in for a build: all runs use the built font (their `kCTFontURLAttribute` is the built URL), 漢 is missing, the badge is visible, and a trial still wins. Changing the recipe (`setAdjustment` on B) makes `isStale` true, and the pane returns to the mix with the badge hidden. Editing the sample text only does **not** make it stale (`test_preview.py:179-193`, `ui/model.py:771-774`). (`PreviewConfigurationTests.builtFontUntilTheRecipeChanges`)
 - **AC-504-13** **CATALOG-4 guard.** A copy of fixture A is registered with `kCTFontManagerScopeProcess` from a second file. Built mode on the first file still draws runs whose `kCTFontURLAttribute` is the first file. Unregister in a `defer`. (`PreviewRenderingTests.builtFontDrawsTheFileNotASameNamedRegisteredFont`)
@@ -1044,7 +1050,7 @@ The `FontRendering` in the test support creates fonts from those URLs with the L
   - `zoomPreviewIn()` from 30 gives 36, `zoomPreviewOut()` from 30 gives 24, `resetPreviewZoom()` gives 30, in from 96 stays 96, and out from 10 stays 10.
   (`PreviewTextViewTests.uiM6PinchScrollAndKeysZoom`)
 - **AC-504-24** **Line height from the base.** In the mix (A, B) with base 0, every `NSTextLineFragment` of a paragraph containing 漢 has a height within 0.5 pt of A's `ascent + descent + leading` at the size. Rebased on B, it equals B's. (`PreviewRenderingTests.lineHeightComesFromTheBaseFont`)
-- **AC-504-25** The empty recipe draws "abc 漢\n𠀀" in the system font with `.tertiaryLabelColor`, nothing missing, no background, and size 30 → 12 when changed (`test_preview.py:251-264`). (`PreviewRenderingTests.emptyRecipeDrawsAFaintPlaceholderFont`)
+- **AC-504-25** The empty recipe draws "abc 漢\n𠀀" in the system font with `.tertiaryLabelColor`, nothing missing, no background or underline, and size 30 → 12 when changed (`test_preview.py:251-264`). (`PreviewRenderingTests.emptyRecipeDrawsAFaintPlaceholderFont`)
 - **AC-504-26** **Performance, restyle.** Restyling one edited paragraph of 2,000 UTF-16 units that alternate A, B and missing has a median ≤ 25 ms × factor. Setting "ab漢" × 1,000 and turning colour by font on takes ≤ 250 ms × factor in total and yields 2,000 runs (`test_preview.py:267-276`). The measured `-O` restyle was 1.7 ms (M5 Pro). (`PreviewPerformanceTests.restyleWithinBudget`)
 - **AC-504-27** **Performance, typing.** In an off-screen editor of 700 × 500 pt, time 300 keystrokes (`insertText` at varied positions + `textViewportLayoutController.layoutViewport()`):
   - with 2,000 units in 50 lines: p95 ≤ 16 ms × factor (measured 0.69 ms `-O`);
