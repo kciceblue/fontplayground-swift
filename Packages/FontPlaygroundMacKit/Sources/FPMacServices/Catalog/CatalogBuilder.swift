@@ -27,7 +27,9 @@ enum CatalogBuilder {
             }
         }
         let byIdentity = Dictionary(files.map { ($0.stamp.identity, $0) }, uniquingKeysWith: { first, _ in first })
-        let byPath = Dictionary(files.map { ($0.path, $0.stamp.identity) }, uniquingKeysWith: { first, _ in first })
+        // Resolve each registry path once (a collection lists one entry per face), and by stat rather than from a
+        // file's path string: after a cancelled refresh `files` may hold a retained file whose path now names a
+        // replacement, and the registry describes the replacement (§5 matches by identity).
         enum CachedIdentity { case found(DiscoveredFileStamp.Identity), missing }
         var resolvedIdentities: [String: CachedIdentity] = [:]
         struct RegistryKey: Hashable {
@@ -45,9 +47,7 @@ enum CatalogBuilder {
             if !info.enabled { disabledNames.insert(info.postscriptName) }
             if let path = info.path {
                 let identity: DiscoveredFileStamp.Identity?
-                if let discovered = byPath[path] {
-                    identity = discovered
-                } else if let cached = resolvedIdentities[path] {
+                if let cached = resolvedIdentities[path] {
                     switch cached {
                     case .found(let value): identity = value
                     case .missing: identity = nil

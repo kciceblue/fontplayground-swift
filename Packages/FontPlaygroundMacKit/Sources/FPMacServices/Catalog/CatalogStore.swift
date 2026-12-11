@@ -69,11 +69,14 @@ public actor CatalogStore: FontCataloging {
         snapshotBuildCount += 1
         return working.snapshot(complete: complete, activity: activity)
     }
-    private func publish(_ value: CatalogSnapshot, facesChanged: Bool? = nil) {
+    private func publish(_ value: CatalogSnapshot) {
         var value = value
         value.generation = snapshot.generation + 1
-        let changed = facesChanged ?? (value.faces != snapshot.faces)
-        value.facesRevision = changed ? snapshot.facesRevision + 1 : snapshot.facesRevision
+        // Decide the revision against the published faces, never against the copy a refresh took when it started:
+        // a noteInstalled or a progress tick may have published other faces since, and one revision must always mean
+        // one face list (AppModel skips a revision it has applied). A copy of the published faces shares its storage,
+        // so this check costs nothing for them.
+        value.facesRevision = value.faces == snapshot.faces ? snapshot.facesRevision : snapshot.facesRevision + 1
         snapshot = value
         for continuation in subscribers.values { continuation.yield(value) }
     }
@@ -192,7 +195,7 @@ public actor CatalogStore: FontCataloging {
             }
             var initial = previous
             initial.isComplete = false; initial.activity = .refreshing(.init(filesDone: 0, filesTotal: misses.count))
-            publish(initial, facesChanged: false)
+            publish(initial)
             var batches: [[DiscoveredFile]] = [], batch: [DiscoveredFile] = [], bytes: Int64 = 0
             for file in misses {
                 if !batch.isEmpty
@@ -224,10 +227,11 @@ public actor CatalogStore: FontCataloging {
                         if elapsed < configuration.publishInterval {
                             try await Task.sleep(for: configuration.publishInterval - elapsed)
                         }
-                        var progress = previous
-                        progress.isComplete = false
-                        progress.activity = .refreshing(.init(filesDone: done, filesTotal: misses.count))
-                        publish(progress, facesChanged: false)
+                        // Rows follow a running scan (ui/picker.py:33), so a tick carries the batches done so far.
+                        publish(
+                            buildSnapshot(
+                                complete: false, activity: .refreshing(.init(filesDone: done, filesTotal: misses.count))
+                            ))
                         lastPublish = .now
                     }
                     if next < batches.count { enqueue() }
@@ -258,7 +262,7 @@ public actor CatalogStore: FontCataloging {
             throw CancellationError()
         } catch {
             working = oldWorking; cache = oldCache
-            var restored = previous; restored.activity = .idle; publish(restored, facesChanged: false)
+            var restored = previous; restored.activity = .idle; publish(restored)
             throw error
         }
     }

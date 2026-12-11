@@ -97,10 +97,17 @@ import Testing
             #expect(model.folderIssues.keys.contains("/missing-\(step)"))
             #expect(model.faceCatalogBuildCount == 1)
         }
+        // An applied revision is never reassigned: the store gives one revision one face list, so this skips even
+        // the array comparison in catalogFaces.didSet (which alone would keep faceCatalogBuildCount at 1 above).
+        model.receiveSnapshot(
+            ShellSnapshot.make(
+                faces: [secondFace], isComplete: false, scanning: true, generation: 5, facesRevision: 1, done: 100,
+                total: 100))
+        #expect(model.catalogFaces == [firstFace])
 
         model.receiveSnapshot(
             ShellSnapshot.make(
-                faces: [firstFace, secondFace], isComplete: true, scanning: false, generation: 5, facesRevision: 2))
+                faces: [firstFace, secondFace], isComplete: true, scanning: false, generation: 6, facesRevision: 2))
         #expect(model.catalogFaces == [firstFace, secondFace])
         #expect(!model.catalogStatus.isScanning)
         #expect(model.faceCatalogBuildCount == 2)

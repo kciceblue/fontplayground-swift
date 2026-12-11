@@ -115,7 +115,7 @@ struct CatalogBuilderTests {
                 if case .duplicate(let kept, _, _) = $0 { return kept.path == urls[2].path }; return false
             })
     }
-    @Test func multiFaceCollectionAndRepeatedRegistryPathsAvoidRedundantStats() throws {
+    @Test func multiFaceCollectionAndRepeatedRegistryPathsStatEachPathOnce() throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let collectionURL = try f.stub("Collection.ttc")
         let targetURL = try f.stub("Target.ttc")
@@ -168,7 +168,7 @@ struct CatalogBuilderTests {
                 return DiscoveredFileStamp(path)?.identity
             })
 
-        #expect(statCalls[collectionURL.path] == nil)
+        #expect(statCalls[collectionURL.path] == 1)
         #expect(statCalls[targetURL.path] == nil)
         #expect(statCalls[aliasURL.path] == 1)
         #expect(statCalls[missingPath] == 1)
@@ -179,5 +179,24 @@ struct CatalogBuilderTests {
         #expect(snapshot.annotations[collectionFaces[1].key]?.disabledInFontBook == true)
         #expect(snapshot.annotations[targetFaces[0].key]?.disabledInFontBook == false)
         #expect(snapshot.annotations[targetFaces[1].key]?.disabledInFontBook == true)
+    }
+    @Test func registryPathMatchesTheFileNowAtThatPathNotARetainedOne() throws {
+        // A cancelled refresh can keep a file whose path now names a replacement; the registry entry for that path
+        // describes the replacement, so it must not mark the retained face disabled (§5 matches by identity).
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let url = try f.stub("Replaced.ttf")
+        let retained = try #require(DiscoveredFileStamp(url.path))
+        let replacement = try f.stub("Replacement.tmp")
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.moveItem(at: replacement, to: url)
+        #expect(DiscoveredFileStamp(url.path)?.identity != retained.identity)
+        let file = DiscoveredFile(path: url.path, origin: .user, stamp: retained, registeredPostscriptNames: [])
+        let face = FakeEngine.face(url.path, name: "Replaced-Regular")
+        let snapshot = CatalogBuilder.build(
+            files: [file], faces: [url.path: [face]], errors: [:], skipped: [], folderIssues: [], menuVisible: [],
+            registeredFaces: [.init(postscriptName: "Replaced-Regular", path: url.path, priority: 500, enabled: false)],
+            generation: 1, isComplete: false, activity: .idle)
+        #expect(snapshot.annotations[face.key]?.disabledInFontBook == false)
+        #expect(snapshot.counts.disabledUnlocated == 1)
     }
 }
