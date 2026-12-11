@@ -101,7 +101,13 @@ struct CaretAttributionReadout: View {
     let showsDraws: Bool
     var body: some View {
         if let attribution = model.previewCaretAttribution {
-            CaretAttributionStrip(attribution: attribution, colourByFont: model.colourByFont, draws: draws(attribution))
+            // Dropped rather than squeezed when the pane is short: the strip must not raise the window's minimum
+            // content size (MainWindowGeometry.minContentSize, PolishOffscreenTests).
+            ViewThatFits(in: .vertical) {
+                CaretAttributionStrip(
+                    attribution: attribution, colourByFont: model.colourByFont, draws: draws(attribution))
+                Color.clear.frame(height: 0).accessibilityHidden(true)
+            }
         }
     }
     private func draws(_ attribution: PreviewCaretAttribution) -> String? {
