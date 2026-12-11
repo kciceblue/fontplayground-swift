@@ -10,6 +10,9 @@ enum DecodedEvent: Sendable, Equatable {
     case error(HelperFailure)
 }
 
+/// Decodes one NDJSON line per call in a single parse. The command reaches `WireEvent` through the shared
+/// `JSONDecoder`'s `userInfo`, so an instance (and every copy of it) must stay on one thread: each stdout
+/// reader owns its own.
 struct EventDecoder {
     private static let commandKey = CodingUserInfoKey(rawValue: "FPEngineClient.EventDecoder.command")!
 
@@ -93,3 +96,8 @@ struct EventDecoder {
         }
     }
 }
+
+// `JSONDecoder` is `@unchecked Sendable`, which would make this struct implicitly Sendable. Sharing one across
+// threads would race on the per-call `userInfo` command, so keep it confined to the thread that made it.
+@available(*, unavailable)
+extension EventDecoder: Sendable {}
