@@ -12,12 +12,27 @@ final class PreviewTextView: NSTextView {
     private var scrollCarry = 0.0
     private var lastAnnouncedAttribution: PreviewCaretAttribution?
     private var announcementTask: Task<Void, Never>?
+    /// Set by an edit and cleared on the next main-actor turn, so the selection changes the edit causes don't speak.
+    private(set) var isEditingText = false
     // UI-6: Tab follows the window key-view loop; marked-text commands still belong to the input method.
     override func insertTab(_ sender: Any?) {
         if hasMarkedText() { super.insertTab(sender) } else { window?.selectNextKeyView(self) }
     }
     override func insertBacktab(_ sender: Any?) {
         if hasMarkedText() { super.insertBacktab(sender) } else { window?.selectPreviousKeyView(self) }
+    }
+    // Typing, IME composition, deletion and pasting all pass through here before the storage changes.
+    override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+        let allowed = super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
+        if allowed { noteTextEdit() }
+        return allowed
+    }
+    /// Marks the rest of this main-actor turn as an edit. Navigation always arrives as a later event.
+    func noteTextEdit() {
+        cancelAttributionAnnouncement()
+        guard !isEditingText else { return }
+        isEditingText = true
+        Task { @MainActor [weak self] in self?.isEditingText = false }
     }
     override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
     override var acceptableDragTypes: [NSPasteboard.PasteboardType] { [.string] }
@@ -71,15 +86,18 @@ final class PreviewTextView: NSTextView {
         }
         return mutable
     }
-    func scheduleAttributionAnnouncement(for attribution: PreviewCaretAttribution?) {
-        // Cancel first: after A → B → A within the delay, the pending B must not be spoken over A.
+    func cancelAttributionAnnouncement() {
         announcementTask?.cancel()
         announcementTask = nil
+    }
+    func scheduleAttributionAnnouncement(for attribution: PreviewCaretAttribution?) {
+        // Cancel first: after A → B → A within the delay, the pending B must not be spoken over A.
+        cancelAttributionAnnouncement()
         guard let attribution else {
             lastAnnouncedAttribution = nil
             return
         }
-        guard attribution != lastAnnouncedAttribution else { return }
+        guard !attribution.announcesSameRun(as: lastAnnouncedAttribution) else { return }
         let delay = announcementDelay
         let message = PreviewText.runAccessibilityLabel(
             attribution, showsPattern: attributionConfiguration?.colourByFont ?? false)

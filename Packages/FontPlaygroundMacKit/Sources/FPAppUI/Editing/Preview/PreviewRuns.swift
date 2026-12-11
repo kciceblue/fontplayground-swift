@@ -36,6 +36,14 @@ public enum PreviewRuns {
 public enum PreviewCaretAttribution: Equatable, Sendable {
     case attributed(token: MixAttributionToken, family: String, style: String)
     case missing(character: String)
+
+    /// Same font for VoiceOver: every uncovered character is one "missing" run, whichever character it is.
+    func announcesSameRun(as other: PreviewCaretAttribution?) -> Bool {
+        switch (self, other) {
+        case (.missing, .missing?): true
+        default: self == other
+        }
+    }
 }
 
 public enum PreviewAttribution {

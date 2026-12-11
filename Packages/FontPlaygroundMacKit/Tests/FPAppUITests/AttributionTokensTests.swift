@@ -184,6 +184,74 @@ import Testing
                 == "Font #2, Fixture B Bold")
     }
 
+    @Test func voiceOverSpeaksOnNavigationButNotWhileTypingComposingOrUndoing() async throws {
+        let f = try PreviewFixtureFonts()
+        let m = f.model([f.a, f.b], text: "漢a")
+        m.colourByFont = true
+        let e = PreviewTextEditor.makeEditor(model: m)
+        let v = e.textView
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered,
+            defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = e.scrollView
+        #expect(window.makeFirstResponder(v))
+        var announced: [String] = []
+        v.announcementDelay = .milliseconds(5)
+        v.announcementHandler = { announced.append($0) }
+        let fontA = "Font #1, Fixture A Regular, solid underline"
+        let fontB = "Font #2, Fixture B Bold, double underline"
+        let end = NSRange(location: NSNotFound, length: 0)
+        // Each step is its own event, as at the keyboard: an edit only silences the turn it happens in.
+        func expectSilent(_ comment: Comment, after step: () -> Void) async throws {
+            let before = announced
+            step()
+            try await Task.sleep(for: .milliseconds(40))
+            #expect(announced == before, comment)
+        }
+        func expectSpoken(_ message: String, after step: () -> Void) async throws {
+            let count = announced.count
+            step()
+            try await Self.waitUntil { announced.count > count }
+            #expect(Array(announced.dropFirst(count)) == [message])
+        }
+
+        // Caret at the end, after Latin text: font #1 is the last font announced.
+        try await expectSpoken(fontA) { v.setSelectedRange(NSRange(location: 2, length: 0)) }
+        // Pinyin-style composition: neither the marked text nor the committed character (font #2) speaks.
+        for pinyin in ["n", "ni"] {
+            try await expectSilent("marked \(pinyin)") {
+                v.setMarkedText(
+                    pinyin, selectedRange: NSRange(location: pinyin.count, length: 0), replacementRange: end)
+            }
+            #expect(v.hasMarkedText())
+        }
+        try await expectSilent("commit") { v.insertText("漢", replacementRange: end) }
+        #expect(!v.hasMarkedText())
+        // Typing, deleting, undoing and redoing characters no font covers stays silent too.
+        for character in ["x", "y"] {
+            try await expectSilent("type \(character)") { v.insertText(character, replacementRange: end) }
+        }
+        try await expectSilent("delete") { v.deleteBackward(nil) }
+        try await expectSilent("retype") { v.insertText("y", replacementRange: end) }
+        try await expectSilent("undo") { v.undoManager?.undo() }
+        try await expectSilent("redo") { v.undoManager?.redo() }
+        #expect(v.string == "漢a漢xy")
+        #expect(announced == [fontA])
+
+        // Navigation speaks again. Neighbouring uncovered characters are one missing run, announced once.
+        try await expectSpoken("Missing character “y”, not covered by any font") { v.moveLeft(nil) }
+        try await expectSilent("x is in the same missing run") { v.moveLeft(nil) }
+        try await expectSpoken(fontB) { v.moveLeft(nil) }
+        try await expectSpoken(fontA) { v.moveLeft(nil) }
+        // A whole-text replacement (a sample preset) and a model update are edits, not navigation.
+        try await expectSilent("replace all") { _ = m.previewController.replaceAllUndoably(with: "a漢") }
+        m.edit { $0.setSampleText("ax") }
+        try await expectSilent("model text") { e.coordinator.refresh() }
+        #expect(v.string == "ax")
+    }
+
     @Test func caretAttributionMatchesTheStyledRunAtEveryOffset() throws {
         let faces = [
             ShellFaces.make("Font One", style: "Regular", path: "/1.ttf", text: "ax "),
