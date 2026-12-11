@@ -156,7 +156,7 @@ def subset_options() -> Options:
     o.hinting = False
     o.notdef_outline = True
     o.glyph_names = True
-    o.desubroutinize = True
+    o.desubroutinize = False
     o.name_IDs = ["*"]
     o.name_legacy = True
     o.name_languages = ["*"]
@@ -323,12 +323,24 @@ def _has_feature_variations(font: TTFont) -> bool:
     return False
 
 
+def _skip_cff_prune(_font, _options) -> bool:
+    return True
+
+
 def subset_font(font: TTFont, codepoints, *, layout_features: Sequence[str] | None = None) -> None:
     options = subset_options()
     options.layout_features = kept_features(font) if layout_features is None else list(layout_features)
     s = Subsetter(options)
     s.populate(unicodes=sorted(codepoints))
-    s.subset(font)
+    cff = font["CFF "] if "CFF " in font else None
+    if cff is not None:
+        # cff_to_glyf() redraws CFF outlines via Cu2QuPen and deletes 'CFF ', so skip CFF post-subset passes.
+        cff.prune_post_subset = _skip_cff_prune
+    try:
+        s.subset(font)
+    finally:
+        if cff is not None and "prune_post_subset" in cff.__dict__:
+            del cff.prune_post_subset
 
 
 def _subset_and_instance_variable(font: TTFont, codepoints, weight: int | None) -> TTFont:
