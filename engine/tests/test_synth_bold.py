@@ -1,12 +1,21 @@
+import pathops
+from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 from fontTools.ttLib.tables import ttProgram
 from fontTools.ttLib.tables._g_l_y_f import Glyph
 
+from fpengine import synth_bold
 from fpengine.face import read_faces
 from fpengine.prepare import prepare
 from fpengine.spec import MaterialSpec
-from fpengine.synth_bold import _compiled_glyph_bytes, embolden, stroke_width
+from fpengine.synth_bold import (
+    _compiled_glyph_bytes,
+    _path_to_glyph_and_bytes,
+    _simple_glyph_to_path,
+    embolden,
+    stroke_width,
+)
 from tests.fixtures import cps
 
 
@@ -106,3 +115,230 @@ def test_compiled_glyph_bytes_matches_glyph_compile_exactly(font_dir):
             after_by_name = {name: len(glyf[name].compile(glyf, recalcBBoxes=False)) for name in before_by_name}
             expected_added = sum(after_by_name[n] - before_by_name[n] for n in before_by_name)
             assert result.added_bytes == expected_added
+
+
+def test_embolden_skips_convert_conics_to_quads_on_quad_only_union(font_dir, monkeypatch):
+    """Pass 2 must not call convertConicsToQuads() when union_with_stroke already yields quads."""
+    real_union = synth_bold.union_with_stroke
+    conic_calls = 0
+
+    class _GuardedPath:
+        def __init__(self, inner: pathops.Path) -> None:
+            self._inner = inner
+
+        def draw(self, pen) -> None:
+            self._inner.draw(pen)
+
+        def convertConicsToQuads(self) -> None:
+            nonlocal conic_calls
+            conic_calls += 1
+            self._inner.convertConicsToQuads()
+
+        def transform(self, *args, **kwargs):
+            return self._inner.transform(*args, **kwargs)
+
+    def guarded_union(path: pathops.Path, width: float):
+        return _GuardedPath(real_union(path, width))
+
+    monkeypatch.setattr(synth_bold, "union_with_stroke", guarded_union)
+    with TTFont(str(font_dir / "A.ttf")) as font:
+        result = embolden(font, 300)
+        assert result.emboldened > 0
+        assert conic_calls == 0
+
+
+def test_path_to_glyph_retries_once_on_conic_and_handles_empty_and_cubic(font_dir):
+    with TTFont(str(font_dir / "A.ttf")) as font:
+        glyf = font["glyf"]
+
+        # Conic path triggers convertConicsToQuads() and matches TTGlyphPen output exactly.
+        conic_path = pathops.Path()
+        conic_path.moveTo(0, 0)
+        conic_path.conicTo(50, 0, 50, 50, 0.70710678)
+        conic_path.lineTo(0, 50)
+        conic_path.close()
+        ref_conic = pathops.Path(conic_path)
+        ref_conic.convertConicsToQuads()
+        ref_conic = ref_conic.transform(translateX=30.0)
+        pen = TTGlyphPen(None)
+        ref_conic.draw(pen)
+        expected = pen.glyph()
+        expected.recalcBounds(glyf)
+        actual, actual_bytes = _path_to_glyph_and_bytes(conic_path, 30.0, glyf)
+        assert list(actual.coordinates) == list(expected.coordinates)
+        assert list(actual.flags) == list(expected.flags)
+        assert actual.endPtsOfContours == expected.endPtsOfContours
+        assert (actual.xMin, actual.yMin, actual.xMax, actual.yMax) == (
+            expected.xMin,
+            expected.yMin,
+            expected.xMax,
+            expected.yMax,
+        )
+        assert actual_bytes == len(actual.compile(glyf, recalcBBoxes=False))
+
+        # Degenerate 1-point contour collapses to an empty glyph with zero bounds and zero bytes.
+        degenerate = pathops.Path()
+        degenerate.moveTo(12, 34)
+        degenerate.close()
+        empty_glyph, empty_bytes = _path_to_glyph_and_bytes(degenerate, 30.0, glyf)
+        assert empty_glyph.numberOfContours == 0
+        assert (empty_glyph.xMin, empty_glyph.yMin, empty_glyph.xMax, empty_glyph.yMax) == (0, 0, 0, 0)
+        assert empty_bytes == 0
+
+        # Cubic path falls back to TTGlyphPen and preserves exact bounds and bytes.
+        cubic_path = pathops.Path()
+        cubic_path.moveTo(0, 0)
+        cubic_path.cubicTo(10, 40, 40, 40, 50, 0)
+        cubic_path.close()
+        ref_cubic = pathops.Path(cubic_path).transform(translateX=30.0)
+        cubic_pen = TTGlyphPen(None)
+        ref_cubic.draw(cubic_pen)
+        expected_cubic = cubic_pen.glyph()
+        expected_cubic.recalcBounds(glyf)
+        cubic_glyph, cubic_bytes = _path_to_glyph_and_bytes(cubic_path, 30.0, glyf)
+        assert cubic_glyph.numberOfContours == 1
+        assert list(cubic_glyph.coordinates) == list(expected_cubic.coordinates)
+        assert list(cubic_glyph.flags) == list(expected_cubic.flags)
+        assert (cubic_glyph.xMin, cubic_glyph.yMin, cubic_glyph.xMax, cubic_glyph.yMax) == (
+            expected_cubic.xMin,
+            expected_cubic.yMin,
+            expected_cubic.xMax,
+            expected_cubic.yMax,
+        )
+        assert cubic_bytes == len(cubic_glyph.compile(None, recalcBBoxes=False))
+
+
+def _reference_embolden(font: TTFont, delta_weight: int) -> synth_bold.BoldResult:
+    delta = min(delta_weight, synth_bold.MAX_DELTA)
+    summary = synth_bold.BoldResult(delta)
+    glyf, hmtx = font["glyf"], font["hmtx"]
+    glyph_set = font.getGlyphSet()
+    w = stroke_width(delta, font["head"].unitsPerEm)
+    paths: dict[str, tuple[pathops.Path, int]] = {}
+    for name in font.getGlyphOrder():
+        before = _compiled_glyph_bytes(glyf.glyphs[name])
+        path = pathops.Path()
+        glyph_set[name].draw(path.getPen(glyphSet=glyph_set))
+        if list(path.contours):
+            paths[name] = (path, before)
+    for name, (path, before) in paths.items():
+        result = synth_bold.union_with_stroke(path, w)
+        summary.emboldened += 1
+        result.convertConicsToQuads()
+        result = result.transform(translateX=w / 2)
+        pen = TTGlyphPen(None)
+        result.draw(pen)
+        glyph = pen.glyph()
+        glyph.recalcBounds(glyf)
+        glyf.glyphs[name] = glyph
+        advance, _ = hmtx[name]
+        hmtx[name] = (advance + round(w), glyph.xMin)
+        summary.added_bytes += _compiled_glyph_bytes(glyph) - before
+    font["hhea"].advanceWidthMax = max(a for a, _ in hmtx.metrics.values())
+    return summary
+
+
+def test_embolden_exact_parity_simple_composite_offset_lsb_and_all_off_curve(font_dir, tmp_path):
+    # Composite + simple glyphs from K.ttf
+    with TTFont(str(font_dir / "K.ttf")) as f_ref, TTFont(str(font_dir / "K.ttf")) as f_opt:
+        assert embolden(f_opt, 300) == _reference_embolden(f_ref, 300)
+        for name in f_ref.getGlyphOrder():
+            g_ref, g_opt = f_ref["glyf"][name], f_opt["glyf"][name]
+            assert g_opt.numberOfContours == g_ref.numberOfContours
+            if g_ref.numberOfContours > 0:
+                assert list(g_opt.coordinates) == list(g_ref.coordinates)
+                assert list(g_opt.flags) == list(g_ref.flags)
+                assert g_opt.endPtsOfContours == g_ref.endPtsOfContours
+                assert (g_opt.xMin, g_opt.yMin, g_opt.xMax, g_opt.yMax) == (
+                    g_ref.xMin,
+                    g_ref.yMin,
+                    g_ref.xMax,
+                    g_ref.yMax,
+                )
+            assert f_opt["hmtx"][name] == f_ref["hmtx"][name]
+
+    # Synthetic font with: empty glyph, offset-LSB glyph (hmtx lsb != xMin),
+    # all-off-curve contour, implied on-curve midpoints, and contour starting on off-curve.
+    fb = FontBuilder(1000, isTTF=True)
+    order = [".notdef", "space", "offset_lsb", "all_off", "implied_mid"]
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap({0x20: "space", 0x61: "offset_lsb", 0x62: "all_off", 0x63: "implied_mid"})
+
+    def rect_glyph(x0: int, y0: int, x1: int, y1: int) -> Glyph:
+        p = TTGlyphPen(None)
+        p.moveTo((x0, y0))
+        p.lineTo((x1, y0))
+        p.lineTo((x1, y1))
+        p.lineTo((x0, y1))
+        p.closePath()
+        return p.glyph()
+
+    all_off_pen = TTGlyphPen(None)
+    all_off_pen.qCurveTo((100, 100), (300, 100), (300, 300), (100, 300), None)
+    all_off_pen.closePath()
+
+    mid_pen = TTGlyphPen(None)
+    mid_pen.moveTo((100, 100))
+    mid_pen.qCurveTo((200, 50), (300, 150), (350, 300), (200, 400))
+    mid_pen.lineTo((100, 300))
+    mid_pen.closePath()
+    mid_glyph = mid_pen.glyph()
+    # Rotate contour so it starts on an off-curve point.
+    mid_glyph.coordinates = type(mid_glyph.coordinates)(list(mid_glyph.coordinates)[1:] + [mid_glyph.coordinates[0]])
+    mid_glyph.flags = type(mid_glyph.flags)(mid_glyph.flags.typecode, list(mid_glyph.flags)[1:] + [mid_glyph.flags[0]])
+
+    glyphs = {
+        ".notdef": rect_glyph(50, 0, 150, 700),
+        "space": Glyph(),
+        "offset_lsb": rect_glyph(50, 0, 200, 500),
+        "all_off": all_off_pen.glyph(),
+        "implied_mid": mid_glyph,
+    }
+    fb.setupGlyf(glyphs)
+    # Give offset_lsb an explicit LSB of 120 while its outline xMin is 50 (offset = +70).
+    fb.setupHorizontalMetrics(
+        {
+            ".notdef": (250, 50),
+            "space": (250, 0),
+            "offset_lsb": (350, 120),
+            "all_off": (450, 100),
+            "implied_mid": (450, 100),
+        }
+    )
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "Edge", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+    edge_ttf = tmp_path / "edge.ttf"
+    fb.save(edge_ttf)
+
+    # Verify Pass 1 direct extraction matches Glyph.draw on every non-empty glyph.
+    with TTFont(edge_ttf) as font:
+        gs = font.getGlyphSet()
+        glyf, hmtx = font["glyf"], font["hmtx"]
+        for name in ("offset_lsb", "all_off", "implied_mid"):
+            g = glyf[name]
+            offset = hmtx[name][1] - g.xMin
+            p_fast = _simple_glyph_to_path(g, offset)
+            p_ref = pathops.Path()
+            gs[name].draw(p_ref.getPen(glyphSet=gs))
+            assert p_fast is not None
+            assert list(p_fast) == list(p_ref)
+
+    with TTFont(edge_ttf) as f_ref, TTFont(edge_ttf) as f_opt:
+        assert embolden(f_opt, 300) == _reference_embolden(f_ref, 300)
+        for name in order:
+            g_ref, g_opt = f_ref["glyf"][name], f_opt["glyf"][name]
+            assert g_opt.numberOfContours == g_ref.numberOfContours
+            if g_ref.numberOfContours > 0:
+                assert list(g_opt.coordinates) == list(g_ref.coordinates)
+                assert list(g_opt.flags) == list(g_ref.flags)
+                assert g_opt.endPtsOfContours == g_ref.endPtsOfContours
+                assert (g_opt.xMin, g_opt.yMin, g_opt.xMax, g_opt.yMax) == (
+                    g_ref.xMin,
+                    g_ref.yMin,
+                    g_ref.xMax,
+                    g_ref.yMax,
+                )
+            assert f_opt["hmtx"][name] == f_ref["hmtx"][name]
+        assert f_opt["hhea"].advanceWidthMax == f_ref["hhea"].advanceWidthMax
