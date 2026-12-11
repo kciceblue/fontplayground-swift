@@ -400,35 +400,26 @@ def test_cff_to_glyf_updates_non_empty_lsb_and_preserves_empty_glyph_lsb(tmp_pat
         assert font["hmtx"]["space"] == (250, 42)
 
 
-def test_cff_to_glyf_initializes_maxp_before_and_after_save(font_dir, tmp_path):
+def test_cff_to_glyf_sets_true_maxp_limits_for_saves_without_recalc(font_dir, tmp_path):
+    """maxp and head's bbox must describe the converted outlines even if a caller saves with recalcBBoxes=False."""
+    no_recalc_path = tmp_path / "no_recalc.ttf"
+    recalc_path = tmp_path / "recalc.ttf"
     with TTFont(font_dir / "B.otf") as font:
         expected_glyphs = len(font.getGlyphOrder())
         cff_to_glyf(font)
         maxp = font["maxp"]
         assert maxp.tableVersion == 0x00010000
         assert maxp.numGlyphs == expected_glyphs
-        assert maxp.maxPoints == 0
-        assert maxp.maxContours == 0
-        assert maxp.maxCompositePoints == 0
-        assert maxp.maxCompositeContours == 0
-        assert maxp.maxComponentDepth == 0
-
-        # Saving with recalcBBoxes=False must still serialize valid maxp fields.
-        no_recalc_path = tmp_path / "no_recalc.ttf"
+        assert maxp.maxPoints > 0 and maxp.maxContours > 0
         font.recalcBBoxes = False
         font.save(no_recalc_path)
-        with TTFont(no_recalc_path) as saved_no_recalc:
-            assert saved_no_recalc["maxp"].numGlyphs == expected_glyphs
-            assert saved_no_recalc["maxp"].maxPoints == 0
-
-        # Saving with recalcBBoxes=True recalculates exact maxp values.
-        recalc_path = tmp_path / "recalc.ttf"
         font.recalcBBoxes = True
         font.save(recalc_path)
-        with TTFont(recalc_path) as saved_recalc:
-            assert saved_recalc["maxp"].numGlyphs == expected_glyphs
-            assert saved_recalc["maxp"].maxPoints > 0
-            assert saved_recalc["maxp"].maxContours > 0
+    with TTFont(no_recalc_path) as saved_no_recalc, TTFont(recalc_path) as saved_recalc:
+        assert saved_no_recalc["maxp"].numGlyphs == expected_glyphs
+        assert saved_no_recalc.getTableData("maxp") == saved_recalc.getTableData("maxp")
+        bbox = ("xMin", "yMin", "xMax", "yMax", "flags")
+        assert [getattr(saved_no_recalc["head"], k) for k in bbox] == [getattr(saved_recalc["head"], k) for k in bbox]
 
 
 @pytest.mark.parametrize(
@@ -453,6 +444,7 @@ def test_cff_to_glyf_post_format_overflow_threshold(extra_count, include_standar
             self.sfntVersion = "OTTO"
             head = newTable("head")
             head.unitsPerEm = 1000
+            head.flags = 0
             self["head"] = head
             self["CFF "] = object()
             self["hmtx"] = dict.fromkeys(order, (500, 0))
@@ -473,3 +465,10 @@ def test_cff_to_glyf_post_format_overflow_threshold(extra_count, include_standar
     cff_to_glyf(font)
     assert font["post"].formatType == expected_format
     assert font["maxp"].numGlyphs == len(order)
+    # The threshold must match where fontTools' own format 2.0 compile overflows.
+    font["post"].formatType = 2.0
+    if expected_format == 3:
+        with pytest.raises(OverflowError):
+            font["post"].encode_format_2_0(font)
+    else:
+        font["post"].encode_format_2_0(font)

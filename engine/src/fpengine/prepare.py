@@ -423,6 +423,8 @@ def cff_to_glyf(font: TTFont) -> None:
     del font["CFF "]
     if "VORG" in font:
         del font["VORG"]
+    # font.save compiles glyf, maxp and post again, so compute only what compiling them used to leave behind:
+    # glyph bounds (empty glyphs keep their lsb), maxp limits and head's bbox, and the post format.
     bounds_done: set[str] = set()
     hmtx = font["hmtx"]
     for name, g in glyf.glyphs.items():
@@ -431,18 +433,19 @@ def cff_to_glyf(font: TTFont) -> None:
             hmtx[name] = (hmtx[name][0], g.xMin)
     maxp = font["maxp"] = newTable("maxp")
     maxp.tableVersion = 0x00010000
-    maxp.numGlyphs = len(order)
-    maxp.maxPoints = maxp.maxContours = maxp.maxCompositePoints = maxp.maxCompositeContours = 0
     maxp.maxZones = 1
     maxp.maxTwilightPoints = maxp.maxStorage = maxp.maxFunctionDefs = maxp.maxInstructionDefs = 0
     maxp.maxStackElements = maxp.maxSizeOfInstructions = 0
     maxp.maxComponentElements = max((len(getattr(g, "components", [])) for g in glyf.glyphs.values()), default=0)
-    maxp.maxComponentDepth = 0
+    # Sets numGlyphs and the true point/contour/component limits (and head's bbox) from the bounds above,
+    # so a later save with recalcBBoxes=False still writes correct limits.
+    maxp.recalc(font)
     post = font["post"]
     post.formatType = 2.0
     post.extraNames = []
     post.mapping = {}
     post.glyphOrder = order
+    # post 2.0 indexes extra names from 258 in a uint16, so more than 65,278 non-standard names overflow it.
     if (
         len(order) > _POST_FORMAT2_MAX_EXTRA_NAMES
         and len(set(order) - _STANDARD_GLYPH_ORDER) > _POST_FORMAT2_MAX_EXTRA_NAMES
