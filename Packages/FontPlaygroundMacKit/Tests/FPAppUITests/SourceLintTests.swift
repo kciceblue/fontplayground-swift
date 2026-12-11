@@ -63,10 +63,11 @@ import Testing
                     negative: "CTFontCreateWithFontDescriptor(descriptor, 14, nil)"),
                 LintRule(
                     id: "L11",
-                    pattern: try Regex(#"\.buttonStyle\s*\(\s*(?:\.borderless|BorderlessButtonStyle\s*\(\s*\))\s*\)"#),
-                    allowedFiles: ["Shared/Symbols.swift"],
+                    pattern: try Regex(
+                        #"(?:Image\s*\(\s*systemName:|\.labelStyle\s*\(\s*\.iconOnly\s*\))(?:[^\n]*\n){0,6}?[^\n]*?\.buttonStyle\s*\(\s*(?:\.borderless|BorderlessButtonStyle\s*\(\s*\))\s*\)"#
+                    ), allowedFiles: ["Shared/Symbols.swift"],
                     positive: #"Button(action: {}) { Image(systemName: "plus") }.buttonStyle(.borderless)"#,
-                    negative: #"IconButton(symbol: "plus", label: ShellText.dismiss) {}"#),
+                    negative: #"Button(RecipeText.change) {}.buttonStyle(.borderless)"#),
             ]
         }
     }
@@ -121,7 +122,17 @@ import Testing
                 rule, text: #"Button(action: {}) { Image(systemName: "plus") }.buttonStyle(BorderlessButtonStyle())"#))
         #expect(!Self.matches(rule, text: #"IconButton(symbol: "plus", label: ShellText.dismiss) {}"#))
         #expect(!Self.matches(rule, text: #"IconMenu(symbol: "ellipsis.circle", label: ShellText.dismiss) {}"#))
+        #expect(
+            Self.matches(
+                rule,
+                text: "Menu {\n    actions\n} label: {\n    Image(systemName: \"ellipsis.circle\")\n}\n"
+                    + ".menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden)"))
+        #expect(
+            Self.matches(
+                rule, text: #"Button(title, systemImage: "plus") {}.labelStyle(.iconOnly).buttonStyle(.borderless)"#))
         #expect(!Self.matches(rule, text: #"Button(RecipeText.change) {}.buttonStyle(.link)"#))
+        // Text-only borderless buttons have no icon primitive to move to, so L11 leaves them alone.
+        #expect(!Self.matches(rule, text: #"Button(RecipeText.change) {}.buttonStyle(.borderless)"#))
     }
     static func matches(_ rule: LintRule, text: String) -> Bool {
         if rule.id == "L8" {

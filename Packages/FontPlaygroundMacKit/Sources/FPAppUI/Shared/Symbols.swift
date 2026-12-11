@@ -42,13 +42,15 @@ extension View {
         self.content = content()
     }
     public var body: some View {
+        // `.borderless` would back this with an NSPopUpButton that draws the label as a 15 pt image and ignores its
+        // frame (21x15 pt click area). `.plain` keeps the label in SwiftUI, so its frame and content shape take clicks.
         Menu {
             content
         } label: {
             Image(systemName: symbol).accessibleIconTarget()
         }
         .menuStyle(.button)
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .accessibilityLabel(Text(label))
         .help(Text(label))
