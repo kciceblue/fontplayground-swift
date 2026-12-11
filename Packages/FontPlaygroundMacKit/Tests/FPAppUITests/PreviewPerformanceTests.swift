@@ -113,8 +113,9 @@ import Testing
             }
         }
 
-        #expect(spy.totalFontLoads == 0)
-        #expect(styler.fontRebuildCount == beforeRebuild)
+        // Fonts are re-requested per step (the renderer checks the files); sources, runs and the note are kept.
+        #expect(spy.builtFontCalls == 0)
+        #expect(styler.fontRebuildCount == beforeRebuild + steps.count)
         #expect(styler.sourceLookupCount == beforeLookup)
         #expect(styler.sourceCacheClearCount == beforeClear)
         #expect(styler.runComputeCount == beforeRuns)
@@ -158,7 +159,6 @@ import Testing
 
         spy.resetCounts()
         let beforeRebuild = styler.fontRebuildCount
-        let beforeRescale = styler.fontRescaleCount
         let beforeLookup = styler.sourceLookupCount
         let beforeClear = styler.sourceCacheClearCount
         let beforeRuns = styler.runComputeCount
@@ -172,9 +172,8 @@ import Testing
             }
         }
 
-        #expect(spy.totalFontLoads == 0)
-        #expect(styler.fontRebuildCount == beforeRebuild)
-        #expect(styler.fontRescaleCount == beforeRescale)
+        #expect(spy.builtFontCalls == 0)
+        #expect(styler.fontRebuildCount == beforeRebuild + toggles)
         #expect(styler.sourceLookupCount == beforeLookup)
         #expect(styler.sourceCacheClearCount == beforeClear)
         #expect(styler.runComputeCount == beforeRuns)

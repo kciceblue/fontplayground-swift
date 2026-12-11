@@ -15,8 +15,6 @@ import os
     private let recordsHistory: Bool
     private var isRestyling = false
     private var sources: [UInt32: Int] = [:]
-    private var cachedFonts: [CTFont] = []
-    private var cachedBaseIndex = 0
     private var attributes: [[NSAttributedString.Key: Any]] = []
     private var missing: [NSAttributedString.Key: Any] = [:]
     private var cachedParagraphs: [ParagraphRuns]?
@@ -24,7 +22,6 @@ import os
     private var failedPaths = Set<String>()
     private(set) var restyledRanges: [NSRange] = []
     private(set) var fontRebuildCount = 0
-    private(set) var fontRescaleCount = 0
     private(set) var sourceLookupCount = 0
     private(set) var sourceCacheClearCount = 0
     private(set) var runComputeCount = 0
@@ -58,17 +55,12 @@ import os
             restyleAll()
             return
         }
-        if previous.pointSize != configuration.pointSize {
-            rescaleFonts()
-            rebuildAttributes()
-            reapplyAttributes()
-            return
-        }
-        if previous.colourByFont != configuration.colourByFont {
-            guard configuration.mix != nil else { return }
-            rebuildAttributes()
-            reapplyAttributes()
-        }
+        // Colour by Font only colours a mix; in .empty and .built a colour-only change draws nothing new.
+        if previous.pointSize == configuration.pointSize, configuration.mix == nil { return }
+        // Sources and runs depend on the mode alone, so a size or colour change keeps them. Fonts still come from
+        // the renderer: its file-stamp check picks up a material file replaced or removed since the last change.
+        rebuildFonts()
+        reapplyAttributes()
     }
     nonisolated func textStorage(
         _ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
@@ -82,8 +74,11 @@ import os
             }
             let interval = signposter.beginInterval("PreviewRestyle")
             defer { signposter.endInterval("PreviewRestyle", interval) }
-            let clamped = NSIntersectionRange(editedRange, NSRange(location: 0, length: textStorage.length))
-            let range = (textStorage.string as NSString).paragraphRange(for: clamped)
+            // Clamp location and length separately: NSIntersectionRange turns an empty range at the very end into
+            // {0, 0}, so deleting the last characters would restyle and re-cache the first paragraph instead.
+            let length = textStorage.length, location = min(editedRange.location, length)
+            let edited = NSRange(location: location, length: min(editedRange.length, length - location))
+            let range = (textStorage.string as NSString).paragraphRange(for: edited)
             restyle(range, delta: editedMask.contains(.editedCharacters) ? delta : 0)
         }
     }
@@ -97,54 +92,36 @@ import os
     private func rebuildFonts() {
         fontRebuildCount += 1
         let size = CGFloat(configuration.pointSize)
+        let fonts: [CTFont]
+        let baseIndex: Int
         if let mix = configuration.mix, !mix.fonts.isEmpty {
             var cache: [FaceRenderRequest: CTFont] = [:]
-            cachedFonts = mix.fonts.map { font in
+            fonts = mix.fonts.map { font in
                 let request = FaceRenderRequest(face: font.face, pointSize: size * font.scale, weight: font.weight)
                 if let cached = cache[request] { return cached }
                 let rendered: CTFont
                 do { rendered = try renderer.font(for: request).ctFont } catch {
                     rendered = missingFont(size: size * font.scale, path: font.face.path, error: error)
                 }
-                cache[request] = rendered
-                return rendered
+                cache[request] = rendered; return rendered
             }
-            cachedBaseIndex = min(max(0, mix.baseIndex), cachedFonts.count - 1)
+            baseIndex = min(max(0, mix.baseIndex), fonts.count - 1)
         } else if case .built(let built, _) = configuration.mode {
-            do { cachedFonts = [try renderer.builtFont(at: built.url, pointSize: size).ctFont] } catch {
-                cachedFonts = [missingFont(size: size, path: built.url.path, error: error)]
+            do { fonts = [try renderer.builtFont(at: built.url, pointSize: size).ctFont] } catch {
+                fonts = [missingFont(size: size, path: built.url.path, error: error)]
             }
-            cachedBaseIndex = 0
+            baseIndex = 0
         } else {
-            cachedFonts = [NSFont.systemFont(ofSize: size) as CTFont]
-            cachedBaseIndex = 0
+            fonts = [NSFont.systemFont(ofSize: size) as CTFont]; baseIndex = 0
         }
-        rebuildAttributes()
-    }
-    private func rescaleFonts() {
-        fontRescaleCount += 1
-        let size = CGFloat(configuration.pointSize)
-        if let mix = configuration.mix, !mix.fonts.isEmpty, cachedFonts.count == mix.fonts.count {
-            cachedFonts = zip(mix.fonts, cachedFonts).map { material, font in
-                CTFontCreateCopyWithAttributes(font, FontRenderer.quantized(size * material.scale), nil, nil)
-            }
-        } else if case .built = configuration.mode, let font = cachedFonts.first {
-            cachedFonts = [CTFontCreateCopyWithAttributes(font, FontRenderer.quantized(size), nil, nil)]
-        } else {
-            cachedFonts = [NSFont.systemFont(ofSize: size) as CTFont]
-        }
-    }
-    private func rebuildAttributes() {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.baseWritingDirection = .natural
+        let paragraph = NSMutableParagraphStyle(); paragraph.baseWritingDirection = .natural;
         paragraph.alignment = .natural
         if configuration.mode != .empty {
-            let font = cachedFonts[cachedBaseIndex]
-            let height = CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)
-            paragraph.minimumLineHeight = height
-            paragraph.maximumLineHeight = height
+            let font = fonts[baseIndex],
+                height = CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)
+            paragraph.minimumLineHeight = height; paragraph.maximumLineHeight = height
         }
-        attributes = cachedFonts.enumerated().map { index, font in
+        attributes = fonts.enumerated().map { index, font in
             let colour: NSColor
             if configuration.mode == .empty {
                 colour = .tertiaryLabelColor
@@ -157,20 +134,19 @@ import os
                 .font: font, .foregroundColor: colour, .paragraphStyle: paragraph,
             ]
             if let mix = configuration.mix, mix.fonts.indices.contains(index) {
-                let material = mix.fonts[index]
-                let delta = (material.weight ?? material.face.weightClass) - material.face.weightClass
+                let material = mix.fonts[index],
+                    delta = (material.weight ?? material.face.weightClass) - material.face.weightClass
                 if !material.face.axes.contains(where: { $0.tag == "wght" }), delta >= 50 {
                     let d = Double(min(delta, 500))
-                    result[.strokeWidth] = -(d * 0.02)
-                    result[.strokeColor] = colour
+                    result[.strokeWidth] = -(d * 0.02); result[.strokeColor] = colour
                     result[.kern] = d / 1000 * 0.2 * CTFontGetSize(font)
                 }
             }
             return result
         }
         missing = [
-            .font: cachedFonts[0], .foregroundColor: NSColor.textColor,
-            .backgroundColor: MixPalette.missingBackground, .paragraphStyle: paragraph,
+            .font: fonts[0], .foregroundColor: NSColor.textColor, .backgroundColor: MixPalette.missingBackground,
+            .paragraphStyle: paragraph,
         ]
         textView?.typingAttributes = attributes[0]
     }
@@ -216,7 +192,7 @@ import os
         storage.endEditing()
         view.typingAttributes = attributes[0]
         if let delta {
-            updateCachedParagraphs(forNewRange: range, delta: delta, totalLength: storage.length, with: newParagraphs)
+            updateCachedParagraphs(restyled: range, delta: delta, in: string, with: newParagraphs)
         } else {
             cachedParagraphs = newParagraphs
             cachedLength = storage.length
@@ -248,44 +224,50 @@ import os
         storage.endEditing()
         view.typingAttributes = attributes[0]
     }
+    /// Keeps the cached runs equal to what a full restyle would compute after an edit that changed the length by
+    /// `delta` and restyled the paragraphs in `range` (current coordinates). Text outside `range` is unchanged.
+    /// When the cache can't follow the edit it is dropped, and the next size or colour change restyles everything.
     private func updateCachedParagraphs(
-        forNewRange range: NSRange, delta: Int, totalLength: Int, with replacement: [ParagraphRuns]
+        restyled range: NSRange, delta: Int, in string: NSString, with restyledRuns: [ParagraphRuns]
     ) {
-        let replacementLength = replacement.reduce(0) { $0 + $1.length }
-        guard var paragraphs = cachedParagraphs, cachedLength + delta == totalLength,
-            replacementLength == range.length
-        else {
+        guard var paragraphs = cachedParagraphs, cachedLength + delta == string.length else {
             cachedParagraphs = nil
-            cachedLength = 0
             return
         }
+        // Release the stored reference so the splice below mutates the buffer instead of copying every paragraph.
+        cachedParagraphs = nil
         let oldStart = range.location
         let oldEnd = NSMaxRange(range) - delta
-        guard oldStart >= 0, oldEnd >= oldStart, oldEnd <= cachedLength else {
-            cachedParagraphs = nil
-            cachedLength = 0
-            return
-        }
+        var index = 0
         var offset = 0
-        var firstIndex: Int?
-        var endIndex: Int?
-        for index in paragraphs.indices {
-            if offset == oldStart, firstIndex == nil { firstIndex = index }
-            if offset == oldEnd {
-                endIndex = index
-                break
-            }
+        while index < paragraphs.count, offset < oldStart {
             offset += paragraphs[index].length
+            index += 1
         }
-        if offset == oldStart, firstIndex == nil { firstIndex = paragraphs.count }
-        if offset == oldEnd, endIndex == nil { endIndex = paragraphs.count }
-        guard let first = firstIndex, let end = endIndex, first <= end else {
-            cachedParagraphs = nil
-            cachedLength = 0
-            return
+        // A CR LF pair split or joined at the edit moves a paragraph start; that is rare, so just drop the cache.
+        guard offset == oldStart else { return }
+        let first = index
+        while index < paragraphs.count, offset < oldEnd {
+            offset += paragraphs[index].length
+            index += 1
         }
-        paragraphs.replaceSubrange(first..<end, with: replacement)
+        guard offset >= oldEnd else { return }
+        // A line break typed inside a paragraph ends the restyled range part-way through an old paragraph. The rest
+        // of that paragraph is unchanged text that now forms paragraphs of its own, so cache their runs as well.
+        var replacement = restyledRuns
+        var start = NSMaxRange(range)
+        let end = offset + delta
+        while start < end {
+            let paragraphRange = string.paragraphRange(for: NSRange(location: start, length: 0))
+            let text = string.substring(with: paragraphRange)
+            replacement.append(
+                ParagraphRuns(length: paragraphRange.length, runs: PreviewRuns.runs(text[...], source: source)))
+            runComputeCount += 1
+            start = NSMaxRange(paragraphRange)
+        }
+        guard start == end else { return }
+        paragraphs.replaceSubrange(first..<index, with: replacement)
         cachedParagraphs = paragraphs
-        cachedLength = totalLength
+        cachedLength = string.length
     }
 }

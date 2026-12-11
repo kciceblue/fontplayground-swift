@@ -118,4 +118,18 @@ import Testing
         #expect(model.missingNote() == nil)
         #expect(model.missingNoteEvalCount == 4)
     }
+    @Test func missingNoteCacheTellsCanonicallyEqualSamplesApart() throws {
+        let rig = try ShellRig()
+        let model = AppModel(services: rig.services)
+        model.edit {
+            $0.add(ShellFaces.make(text: "a\u{E9}"))
+            $0.setSampleText("a\u{E9}")
+        }
+        #expect(model.missingNote() == nil)
+        // Recipe.setSampleText ignores a canonically equal text, so pass through another one without asking for the
+        // note. "e\u{301}" == "\u{E9}" as Strings, but the font lacks "e" and the combining accent.
+        model.recipe.setSampleText("x")
+        model.recipe.setSampleText("ae\u{301}")
+        #expect(model.missingNote() != nil && model.missingNoteEvalCount == 2)
+    }
 }
