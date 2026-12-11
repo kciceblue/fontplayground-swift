@@ -67,7 +67,9 @@ import Testing
     }
 
     @Test func buildProgressStagesAndOutcomesAnnounceWithExpectedPriorities() async throws {
-        let rig = try BuildTestRig()
+        // The rig's sample text has characters no fixture covers. A manual clock keeps that debounced
+        // high-priority note out of the exact build-channel lists below however long the build steps take.
+        let rig = try BuildTestRig(clock: ManualClock())
         defer { rig.cleanup() }
         rig.system.announcements.removeAll()
 
@@ -117,7 +119,7 @@ import Testing
     }
 
     @Test func buildCancellationFailureValidationAndMissingEngineAnnounce() async throws {
-        let rig = try BuildTestRig()
+        let rig = try BuildTestRig(clock: ManualClock())
         defer { rig.cleanup() }
         rig.system.announcements.removeAll()
 
@@ -354,7 +356,7 @@ import Testing
     }
 
     @Test func repeatedBuildOperationsEachAnnounceTheirOutcome() async throws {
-        let rig = try BuildTestRig()
+        let rig = try BuildTestRig(clock: ManualClock())
         defer { rig.cleanup() }
         let copyURL = rig.temp.url.appendingPathComponent("Out.ttf")
         try await rig.save(copyURL)
