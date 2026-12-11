@@ -375,23 +375,6 @@
         }
       }
     },
-    "%@, Sample Text": {
-      "comment": "preview.sampleAccessibilityLabel",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@, Sample Text"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%@，示例文本"
-          }
-        }
-      }
-    },
     "Sample Text": {
       "comment": "shell.sampleText",
       "localizations": {

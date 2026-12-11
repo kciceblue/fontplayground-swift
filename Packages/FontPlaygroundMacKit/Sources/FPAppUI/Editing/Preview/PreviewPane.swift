@@ -87,7 +87,8 @@ public struct PreviewPane: View {
                 Button(ModelText.samplePresetLabel(preset.id)) { model.applySample(id: preset.id) }
             }
         }.fixedSize(horizontal: true, vertical: false).help(Text(PreviewText.sampleHelp))
-            .accessibilityLabel(Text(PreviewText.sampleAccessibilityLabel(label)))
+            .accessibilityLabel(Text(PreviewText.sampleText)).accessibilityValue(Text(label))
+            .accessibilityInputLabels(PreviewText.sampleInputLabels(label).map { Text($0) })
     }
 }
 

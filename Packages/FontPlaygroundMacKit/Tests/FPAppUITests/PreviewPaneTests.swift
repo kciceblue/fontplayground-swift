@@ -11,25 +11,23 @@ import Testing
         let rig = try ShellRig(), model = AppModel(services: rig.services)
         let initial = PreviewText.sampleSelectionLabel(model.recipe.sampleText)
         #expect(initial == "Mixed (English, Chinese, Japanese)")
-        #expect(PreviewText.sampleAccessibilityLabel(initial) == "\(initial), Sample Text")
+        #expect(PreviewText.sampleInputLabels(initial) == [initial, PreviewText.sampleText])
         for preset in Samples.presets {
             model.applySample(id: preset.id)
             let presetLabel = PreviewText.sampleSelectionLabel(model.recipe.sampleText)
             #expect(presetLabel == ModelText.samplePresetLabel(preset.id))
-            let presetAccessible = PreviewText.sampleAccessibilityLabel(presetLabel)
-            #expect(presetAccessible.hasPrefix(presetLabel) && presetAccessible.contains(PreviewText.sampleText))
+            #expect(PreviewText.sampleInputLabels(presetLabel) == [presetLabel, PreviewText.sampleText])
             model.recipe.setSampleText(preset.text + " edited")
             let customLabel = PreviewText.sampleSelectionLabel(model.recipe.sampleText)
             #expect(customLabel == "Custom Text")
-            let customAccessible = PreviewText.sampleAccessibilityLabel(customLabel)
-            #expect(customAccessible.hasPrefix(customLabel) && customAccessible.contains(PreviewText.sampleText))
+            #expect(PreviewText.sampleInputLabels(customLabel) == [customLabel, PreviewText.sampleText])
             model.recipe.setSampleText(preset.text)
             #expect(PreviewText.sampleSelectionLabel(model.recipe.sampleText) == ModelText.samplePresetLabel(preset.id))
         }
         model.recipe.setSampleText("")
         let emptyLabel = PreviewText.sampleSelectionLabel(model.recipe.sampleText)
         #expect(emptyLabel == "Custom Text")
-        #expect(PreviewText.sampleAccessibilityLabel(emptyLabel) == "Custom Text, Sample Text")
+        #expect(PreviewText.sampleInputLabels(emptyLabel) == ["Custom Text", "Sample Text"])
     }
     func configuration(empty: Bool = false) -> PreviewConfiguration {
         .init(
@@ -80,8 +78,8 @@ import Testing
             PreviewText.sizeAccessibilityLabel == "Preview size"
                 && PreviewText.sizeAccessibilityValue(30) == "30 points")
         #expect(PreviewText.builtBadgeAccessibilityLabel == "Showing the built font")
-        let sampleLabel = PreviewText.sampleSelectionLabel(m.recipe.sampleText)
-        let sampleAccessible = PreviewText.sampleAccessibilityLabel(sampleLabel)
-        #expect(sampleAccessible.hasPrefix(sampleLabel) && sampleAccessible.contains(PreviewText.sampleText))
+        let sampleTitle = PreviewText.sampleSelectionLabel(m.recipe.sampleText)
+        #expect(PreviewText.sampleText == "Sample Text" && sampleTitle == "Mixed (English, Chinese, Japanese)")
+        #expect(PreviewText.sampleInputLabels(sampleTitle) == [sampleTitle, "Sample Text"])
     }
 }

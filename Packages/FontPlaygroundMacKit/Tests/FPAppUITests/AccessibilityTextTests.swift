@@ -28,9 +28,9 @@ import Testing
                 && PreviewText.sizeAccessibilityValue(30) == "30 points")
         #expect(PreviewText.colourByFont == "Colour by Font" && PreviewText.sampleText == "Sample Text")
         #expect(
-            PreviewText.sampleAccessibilityLabel("Mixed (English, Chinese, Japanese)")
-                == "Mixed (English, Chinese, Japanese), Sample Text")
-        #expect(PreviewText.sampleAccessibilityLabel("Custom Text") == "Custom Text, Sample Text")
+            PreviewText.sampleInputLabels("Mixed (English, Chinese, Japanese)")
+                == ["Mixed (English, Chinese, Japanese)", "Sample Text"])
+        #expect(PreviewText.sampleInputLabels("Custom Text") == ["Custom Text", "Sample Text"])
         #expect(PreviewText.builtBadgeAccessibilityLabel == "Showing the built font")
         #expect(BuildText.nameAccessibilityLabel == "Font name" && BuildText.styleAccessibilityLabel == "Style name")
         #expect(
