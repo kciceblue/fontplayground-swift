@@ -210,6 +210,7 @@ public struct AppPaths: Equatable, Sendable {
 
 ```swift
 public enum SystemEvent: Sendable { case didBecomeActive, displayOptionsChanged }
+public enum AnnouncementPriority: Hashable, Sendable { case low, medium, high }
 /// Opaque handle for a ProcessInfo activity. The live implementation keeps a [UUID: NSObjectProtocol] table.
 public struct ActivityToken: Hashable, Sendable { public let id: UUID; public init(id: UUID = UUID()) { self.id = id } }
 
@@ -231,9 +232,22 @@ public struct ActivityToken: Hashable, Sendable { public let id: UUID; public in
     func beginActivity(reason: String) -> ActivityToken // ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason:)
     func endActivity(_ token: ActivityToken)
     func showAboutPanel(credits: String)                // NSApp.orderFrontStandardAboutPanel(options: [.credits: …])
-    func copyToPasteboard(_ text: String)
+    @discardableResult func copyToPasteboard(_ text: String) -> Bool  // false when NSPasteboard refuses the write
+    /// NSAccessibility.post(element: NSApp, notification: .announcementRequested) with the mapped
+    /// NSAccessibilityPriorityLevel. Speaks without moving keyboard or VoiceOver focus.
+    func announce(_ message: String, priority: AnnouncementPriority)
 }
+```
 
+**Status announcements (WCAG 2.2 SC 4.1.3).** Status text that changes without moving focus is also spoken through `system.announce`, routed by `AppModel.announcements` (`AccessibilityAnnouncementCoordinator`). Each surface has its own channel, which stays quiet while its text repeats; build operations, notices and picker searches reset that per user action, so every action gets feedback. A notice speaks when its banner appears or its text changes. Priorities:
+
+- low: build progress stages, "Installing…"/"Saving…", the picker's scan start and settled search result, the trial banner;
+- medium: build outcomes (built, installed, saved, removed, cancelled, file gone), informational notices, entering built-font preview mode, weight swaps ("… Undo is available."), the picker's scan end, "Build report copied." (only after the pasteboard accepts the text);
+- high: build failures, recipe problems shown in the action bar, error notices, the missing-characters note.
+
+The picker's search result and the missing-characters note wait for 400 ms of quiet and describe the state when they are spoken; the search result names how many families the list shows, not the catalog size. Closing the picker, starting a build and quitting cancel pending speech. VoiceOver behaviour is checked manually.
+
+```swift
 public struct SavePanelRequest: Equatable, Sendable {
     public var suggestedFileName: String                // Recipe.suggestedFileName
     public var directory: URL
@@ -1493,7 +1507,7 @@ Other parts of the bar:
 - **`showReport()`** (the Notes and Details links). Sets `app.sheet = .report(text)`, where `text` is `lastErrorDetail` when the state is `.failed`, else `ReportText.render(lastReport)`, else nothing happens. `ReportSheet` (WP-501) shows:
   - the title "Build Report" (`shell.report.title`);
   - the text in a monospaced, selectable scroll view, at least 520×360;
-  - the buttons "Copy" (`shell.report.copy`, which calls `system.copyToPasteboard`) and "Done" (`shell.report.done`; default, Esc).
+  - the buttons "Copy" (`shell.report.copy`, which calls `system.copyToPasteboard` and, when that succeeds, announces "Build report copied." (`shell.reportCopied`)) and "Done" (`shell.report.done`; default, Esc).
 
 **D10. Licence notes (ADR-0012).** `LicenceNotes.lines(for materials: [FaceRecord]) -> [String]` returns one line per licence class present that is not open, in this order:
 

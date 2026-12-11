@@ -655,7 +655,7 @@ var platformPreferredNames: [String: String] = [:]                    // languag
   4. `preferred` = the values of `platformPreferredNames` that are the PostScript name of a face in `catalogFaces`. When `request.replaceKey == nil && !recipe.materials.isEmpty`, `suggestions = recipe.suggestions(for: language.id, in: FaceCatalog(catalogFaces), limit: 3, preferences: PlatformPreferences([language.id: preferred.map { .postscriptName($0) }]).appending(.macOS))`; otherwise none.
   5. `preferredFamilies` = for each (language id, name) in `platformPreferredNames` whose name belongs to a catalog face, that face's family.
   6. Set `pickRequest` (with `languageID` replaced by `language.id`, so an unknown id becomes "any"), then `picker.open(Context(request:, main: <the main material's face, nil when the recipe is empty>, recipeKeys: Set(recipe.keys), suggestions:, preferredFamilies:), catalog: catalogFaces, status: catalogStatus)`.
-- `FontPickerView` calls `picker.catalogChanged(model.catalogFaces, status: model.catalogStatus)` from `.onChange` of either value while the picker is open.
+- `FontPickerView` calls `picker.catalogChanged(model.catalogFaces, status: model.catalogStatus)` from `.onChange` of either value while the picker is open. `AppModel.receiveSnapshot` forwards the same values while the picker is open, so the scan announcements (ui-shell.md, Status announcements) work without the view; `catalogChanged` ignores a call that changes neither value.
 - `usePickedFace(_ face:)`:
   - with `replaceKey`: `recipe.replace(key, with: face, keepAdjustments: false)`;
   - with an empty recipe: `recipe.add(face, for: nil)`;
