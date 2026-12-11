@@ -28,6 +28,11 @@ public enum PreviewText {
         }
         return ModelText.samplePresetLabel(preset.id)
     }
+    public static func sampleAccessibilityLabel(_ selectionLabel: String) -> String {
+        String(
+            localized: "\(selectionLabel), Sample Text", bundle: .module,
+            comment: "preview.sampleAccessibilityLabel")
+    }
     public static var sampleHelp: String {
         String(
             localized: "Replace the text with a sample (⌘Z brings yours back)", bundle: .module,
