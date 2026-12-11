@@ -8,10 +8,6 @@ import SwiftUI
     public static let cancelShortcut = KeyboardShortcut.cancelAction
     /// A saved path truncates in the middle (its tooltip has it all); other statuses wrap at half-screen width.
     public static func statusLineLimit(saved: Bool) -> Int { saved ? 1 : 3 }
-    public static func savedDetailPath(state: BuildState, savedURL: URL?) -> String? {
-        guard state == .saved, let path = savedURL?.path, !path.isEmpty else { return nil }
-        return path
-    }
     public init(model: AppModel) { self.model = model }
     public static func familyBinding(_ model: AppModel) -> Binding<String> {
         Binding(get: { model.recipe.names.family }, set: { text in model.edit { $0.setFamily(text, byUser: true) } })
@@ -61,8 +57,7 @@ import SwiftUI
         }.disabled(!state.namesEditable)
     }
     private func status(_ state: ActionBarState) -> some View {
-        let savedPath = Self.savedDetailPath(state: model.build.state, savedURL: model.build.savedURL)
-        return VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 switch state.tone {
                 case .ok: DecorativeSymbol("checkmark.circle.fill").foregroundStyle(.green)
@@ -70,7 +65,7 @@ import SwiftUI
                 case .danger: DecorativeSymbol("xmark.octagon.fill").foregroundStyle(.red)
                 default: EmptyView()
                 }
-                statusText(state, savedPath: savedPath)
+                statusText(state)
             }
             if let progress = state.progress {
                 ProgressView(value: progress).accessibilityLabel(BuildText.progressAccessibilityLabel)
@@ -83,7 +78,7 @@ import SwiftUI
                     ForEach(Array(state.links.enumerated()), id: \.offset) { _, link in
                         Button(linkTitle(link)) { follow(link) }.buttonStyle(.link).font(.caption)
                     }
-                    if let savedPath {
+                    if let savedPath = state.savedPath {
                         DiagnosticDetailButton(
                             title: BuildText.fullPath,
                             popoverTitle: BuildText.savedPathTitle,
@@ -96,13 +91,15 @@ import SwiftUI
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
-    @ViewBuilder private func statusText(_ state: ActionBarState, savedPath: String?) -> some View {
+    // The saved path comes from the same ActionBarState branch as "Saved to", so a stale copy's path never
+    // truncates, labels or explains an unrelated status.
+    @ViewBuilder private func statusText(_ state: ActionBarState) -> some View {
         let base = Text(state.status)
-            .lineLimit(Self.statusLineLimit(saved: model.build.state == .saved))
-            .truncationMode(model.build.state == .saved ? .middle : .tail)
+            .lineLimit(Self.statusLineLimit(saved: state.savedPath != nil))
+            .truncationMode(state.savedPath != nil ? .middle : .tail)
             .fixedSize(horizontal: false, vertical: true)
-            .help(savedPath ?? state.status)
-        if let savedPath {
+            .help(state.savedPath ?? state.status)
+        if let savedPath = state.savedPath {
             base.accessibilityValue(savedPath)
         } else {
             base

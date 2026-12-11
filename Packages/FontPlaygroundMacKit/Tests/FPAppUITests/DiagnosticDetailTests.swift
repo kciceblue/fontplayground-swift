@@ -30,13 +30,32 @@ import Testing
         #expect(!FontPickerView.showsDiagnosticTrigger(statusHelp: model.statusHelp))
     }
 
-    @Test func actionBarSavedDetailPathRequiresSavedStateAndURL() {
-        let url = URL(fileURLWithPath: "/Users/example/Documents/Very Long Folder/MyFont.ttf")
-        #expect(ActionBarView.savedDetailPath(state: .idle, savedURL: url) == nil)
-        #expect(ActionBarView.savedDetailPath(state: .installed, savedURL: url) == nil)
-        #expect(ActionBarView.savedDetailPath(state: .cancelled, savedURL: url) == nil)
-        #expect(ActionBarView.savedDetailPath(state: .saved, savedURL: nil) == nil)
-        #expect(ActionBarView.savedDetailPath(state: .saved, savedURL: url) == url.path)
+    /// The Full Path link, help and VoiceOver value exist only while the status itself reads "Saved to …".
+    @Test func actionBarSavedPathFollowsTheSavedStatus() {
+        let path = "/Users/example/Documents/Very Long Folder/MyFont.ttf"
+        func bar(
+            _ state: BuildState, fresh: Bool = true, savedPath: String? = path, problem: String? = nil,
+            engineMissing: Bool = false, notice: String? = nil
+        ) -> ActionBarState {
+            let build = BuildControllerSnapshot(
+                state: state, isFresh: fresh, isUpdate: false, installedFullName: nil, savedPath: savedPath,
+                hasShownFile: true, notice: notice, notesCount: 0)
+            return .make(
+                problem: problem, engineMissing: engineMissing, glyphWarning: nil, build: build, licenceLines: [],
+                fontBookAvailable: true, home: "/Users/example")
+        }
+        let saved = bar(.saved)
+        #expect(saved.status == BuildText.savedStatus("~/Documents/Very Long Folder/MyFont.ttf"))
+        #expect(saved.savedPath == path)
+        for state in [BuildState.idle, .installed, .cancelled, .failed(message: "x")] {
+            #expect(bar(state).savedPath == nil)
+        }
+        #expect(bar(.saved, savedPath: nil).savedPath == nil && bar(.saved, savedPath: "").savedPath == nil)
+        // A copy saved before an edit: the state stays .saved but the status no longer describes it.
+        #expect(bar(.saved, fresh: false).status == BuildText.idle && bar(.saved, fresh: false).savedPath == nil)
+        #expect(bar(.saved, problem: "Add at least one font.").savedPath == nil)
+        #expect(bar(.saved, engineMissing: true).savedPath == nil)
+        #expect(bar(.saved, notice: BuildText.fileGone).savedPath == nil)
     }
 
     @Test func diagnosticViewsAndReportSheetRenderOffscreen() throws {

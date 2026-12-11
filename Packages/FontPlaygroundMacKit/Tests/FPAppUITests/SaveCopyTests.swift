@@ -20,6 +20,7 @@ extension BuildFlowIntegration {
             #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["Mine.ttf"])
             #expect(
                 r.bar.status == "Saved to " + url.path && r.bar.links == [.showInFinder, .openInFontBook, .notes(1)])
+            #expect(r.bar.savedPath == url.path)
             try await r.save(folder.appendingPathComponent("Next"))
             #expect(r.panels.saveRequests.last?.directory.path == folder.path)
             #expect(r.build.savedURL == folder.appendingPathComponent("Next.ttf"))
@@ -32,6 +33,8 @@ extension BuildFlowIntegration {
             try await r.save(r.temp.url.appendingPathComponent("Mine.ttf"))
             r.model.edit { $0.setStyle("Bold", byUser: true) }
             #expect(r.bar.status == BuildText.idle && r.bar.links.isEmpty)
+            // The stale copy's path must not reach the idle status's help, VoiceOver value or Full Path link.
+            #expect(r.build.state == .saved && r.bar.savedPath == nil)
         }
         @Test func saveErrorsFailPlainly() async throws {
             let r = try BuildTestRig(); defer { r.cleanup() }; try await r.forge()
