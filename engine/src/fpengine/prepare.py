@@ -156,7 +156,7 @@ def subset_options() -> Options:
     o.hinting = False
     o.notdef_outline = True
     o.glyph_names = True
-    o.desubroutinize = False
+    o.desubroutinize = True
     o.name_IDs = ["*"]
     o.name_legacy = True
     o.name_languages = ["*"]
@@ -323,7 +323,14 @@ def _has_feature_variations(font: TTFont) -> bool:
     return False
 
 
-def _skip_cff_prune(_font, _options) -> bool:
+def _desubroutinize_cff_only(font: TTFont, _options) -> bool:
+    """Stand-in for the 'CFF ' table's prune_post_subset while preparing.
+
+    cff_to_glyf() redraws the outlines and deletes 'CFF ', so hint removal, unused-subroutine and FDArray pruning are
+    wasted work. Desubroutinizing stays: it cuts each glyph at its first endchar, including one inside a subroutine,
+    and T2CharString.draw() would otherwise keep drawing the caller's operators after it.
+    """
+    font["CFF "].cff.desubroutinize()
     return True
 
 
@@ -334,8 +341,7 @@ def subset_font(font: TTFont, codepoints, *, layout_features: Sequence[str] | No
     s.populate(unicodes=sorted(codepoints))
     cff = font["CFF "] if "CFF " in font else None
     if cff is not None:
-        # cff_to_glyf() redraws CFF outlines via Cu2QuPen and deletes 'CFF ', so skip CFF post-subset passes.
-        cff.prune_post_subset = _skip_cff_prune
+        cff.prune_post_subset = _desubroutinize_cff_only
     try:
         s.subset(font)
     finally:

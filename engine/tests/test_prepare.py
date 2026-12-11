@@ -367,6 +367,28 @@ def _build_subroutinized_cff(path, codepoints) -> None:
         font.save(path)
 
 
+def _build_endchar_cff(path) -> None:
+    """Glyphs whose operators continue after endchar, which a Type 2 interpreter must ignore."""
+    build_font(path, "EndcharCFF", "Regular", cps("abc"), cff=True)
+    with TTFont(path) as font:
+        top = font["CFF "].cff.topDictIndex[0]
+        priv = top.Private
+        subrs = SubrsIndex()
+        # The subroutine ends the glyph, so the caller's square after the call must not be drawn.
+        subrs.append(
+            T2CharString(program=[50, 0, "rmoveto", 100, "hlineto", 700, "vlineto", -100, "hlineto", "endchar"])
+        )
+        priv.Subrs = subrs
+        square = [300, 0, "rmoveto", 50, "hlineto", 50, "vlineto", -50, "hlineto"]
+        for gname in font.getGlyphOrder():
+            if gname == "uni0061":
+                program = [200, -107, "callsubr", *square, "endchar"]
+            else:
+                program = [200, 50, 0, "rmoveto", 100, "hlineto", 700, "vlineto", -100, "hlineto", "endchar", *square]
+            top.CharStrings[gname] = T2CharString(program=program, private=priv, globalSubrs=top.GlobalSubrs)
+        font.save(path)
+
+
 def _build_cid_fdselect_cff(path) -> None:
     build_font(path, "CidCFF", "Regular", cps("abc"), cff=True)
     with TTFont(path) as font:
@@ -374,7 +396,7 @@ def _build_cid_fdselect_cff(path) -> None:
         top = cff.topDictIndex[0]
         order = font.getGlyphOrder()
         top.ROS = ("Adobe", "Identity", 0)
-        top.CIDCount = len(order)
+        top.CIDCount = 64  # the charset stores uni0061..uni0063 as CIDs 61..63
         fd_array = FDArrayIndex()
         for idx, (width_x, height) in enumerate(((200, 600), (220, 650), (240, 700))):
             fd = FontDict(strings=cff.strings)
@@ -413,17 +435,27 @@ def test_cff_prepare_skips_discarded_cff_passes(tmp_path, monkeypatch):
     _build_subroutinized_cff(path, cps("abc"))
     (face,) = read_faces(path)
 
-    for name in ("desubroutinize", "remove_hints", "remove_unused_subroutines"):
+    for name in ("remove_hints", "remove_unused_subroutines"):
 
         def _fail(*_args, _name=name, **_kwargs):
             raise AssertionError(f"fontTools.cffLib.transforms.{_name} should not be called during prepare()")
 
         monkeypatch.setattr(cff_transforms, name, _fail)
+    # Desubroutinizing stays: it is what stops each glyph at its first endchar (see the subr_endchar parity case).
+    desubroutinized = []
+    real_desubroutinize = cff_transforms.desubroutinize
+
+    def _desubroutinize(cff):
+        desubroutinized.append(cff)
+        real_desubroutinize(cff)
+
+    monkeypatch.setattr(cff_transforms, "desubroutinize", _desubroutinize)
 
     pf = prepare(MaterialSpec(face), cps("ac"), target_upem=1000, weight=None, scale=1.0, workdir=tmp_path, index=0)
     with TTFont(pf.path) as out:
         assert "glyf" in out and "CFF " not in out
         assert set(out.getBestCmap()) == cps("ac")
+    assert len(desubroutinized) == 1
 
     # Verify temporary prune_post_subset override is cleaned up on normal return and on error.
     with TTFont(path) as font:
@@ -441,15 +473,17 @@ def test_cff_prepare_skips_discarded_cff_passes(tmp_path, monkeypatch):
         assert "prune_post_subset" not in font["CFF "].__dict__
 
 
-@pytest.mark.parametrize("kind", ["standard", "subroutinized", "cid_fdselect"])
+@pytest.mark.parametrize("kind", ["standard", "subroutinized", "cid_fdselect", "subr_endchar"])
 def test_cff_prepare_matches_baseline_subset_output(tmp_path, kind):
     src = tmp_path / f"{kind}.otf"
     if kind == "standard":
         build_font(src, "StdCFF", "Regular", cps("abc"), cff=True)
     elif kind == "subroutinized":
         _build_subroutinized_cff(src, cps("abc"))
-    else:
+    elif kind == "cid_fdselect":
         _build_cid_fdselect_cff(src)
+    else:
+        _build_endchar_cff(src)
 
     (face,) = read_faces(src)
     assigned = cps("ac")
@@ -479,6 +513,9 @@ def test_cff_prepare_matches_baseline_subset_output(tmp_path, kind):
         assert actual.getTableData("glyf") == expected.getTableData("glyf")
         assert actual.getTableData("maxp") == expected.getTableData("maxp")
         assert actual.getTableData("post") == expected.getTableData("post")
+        if kind == "subr_endchar":
+            # Type 2 ignores everything after endchar, so each glyph keeps only its first rectangle.
+            assert {actual["glyf"][g].numberOfContours for g in actual.getGlyphOrder()} == {1}
 
 
 def test_cff_prepare_still_prunes_gpos_device_tables(tmp_path):
