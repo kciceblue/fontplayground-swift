@@ -10,6 +10,7 @@ public protocol FontCataloging: Sendable {
     func extraFolders() async -> [URL]
     func setExtraFolders(_ folders: [URL]) async
     func noteInstalled(_ fileURL: URL) async throws -> CatalogSnapshot
+    func noteInstalled(_ fileURL: URL, replacing previous: URL?) async throws -> CatalogSnapshot
     func noteRemoved(_ fileURL: URL) async -> CatalogSnapshot
     func startObservingSystemChanges() async
     func stopObservingSystemChanges() async

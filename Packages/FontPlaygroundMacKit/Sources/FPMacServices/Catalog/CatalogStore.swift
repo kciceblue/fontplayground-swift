@@ -2,6 +2,15 @@ import FPCore
 import FPEngineClient
 import Foundation
 
+extension FontCataloging {
+    public func noteInstalled(_ fileURL: URL, replacing previous: URL?) async throws -> CatalogSnapshot {
+        if let previous, !previous.path.utf8.elementsEqual(fileURL.path.utf8) {
+            _ = await noteRemoved(previous)
+        }
+        return try await noteInstalled(fileURL)
+    }
+}
+
 public actor CatalogStore: FontCataloging {
     private struct Working: Sendable {
         var files: [DiscoveredFile] = []
@@ -492,6 +501,11 @@ public actor CatalogStore: FontCataloging {
             working.registeredFiles = partial.registeredFiles
             working.registryIdentities = partial.registryIdentities
             working.pathRanks = partial.pathRanks
+            // Keep earlier faces visible, but their alternative spellings
+            // must still belong to the current discovery scope.
+            for index in working.files.indices {
+                working.files[index].spellings.removeAll { partial.pathRanks[Data($0.utf8)] == nil }
+            }
             working.registryIssues = partial.registryIssues
             working.transientIssues = partial.transientIssues
             // A file can change while a batch is blocked. Compare retained records to the current
@@ -512,8 +526,11 @@ public actor CatalogStore: FontCataloging {
                     working.reportChange(file.path, outcome: outcome)
                 }
             }
-            let finishedPaths = Set(finished.map(\.path))
-            let recoveredIDs = Set(finished.map(\.stamp.identity))
+            // A confirmed format skip supersedes the old face at this path
+            // just as a completed scan does. Never retain both incarnations.
+            let resolved = finished + working.unsupported.values
+            let finishedPaths = Set(resolved.map(\.path))
+            let recoveredIDs = Set(resolved.map(\.stamp.identity))
             working.discard(
                 Set(
                     working.files.filter {
@@ -774,8 +791,13 @@ public actor CatalogStore: FontCataloging {
         if activeNoteID == id { active?.cancel() }
     }
     public func noteInstalled(_ fileURL: URL) async throws -> CatalogSnapshot {
+        try await noteInstalled(fileURL, replacing: nil)
+    }
+    public func noteInstalled(_ fileURL: URL, replacing previous: URL?) async throws -> CatalogSnapshot {
         let result: Result<CatalogSnapshot, any Error>? = await serializedNote { store in
-            do { return .success(try await store.applyInstall(fileURL)) } catch { return .failure(error) }
+            do { return .success(try await store.applyInstall(fileURL, replacing: previous)) } catch {
+                return .failure(error)
+            }
         }
         guard let result else { throw CancellationError() }
         return try result.get()
@@ -791,7 +813,7 @@ public actor CatalogStore: FontCataloging {
                 files: [file], errors: [file.path: .init(code: "helper_failed", message: String(describing: error))])
         }
     }
-    private func applyInstall(_ fileURL: URL) async throws -> CatalogSnapshot {
+    private func applyInstall(_ fileURL: URL, replacing previous: URL?) async throws -> CatalogSnapshot {
         let path = fileURL.standardized.path(percentEncoded: false)
         let probes = PathStatCache(statPath: statPath)
         if cache == nil {
@@ -844,8 +866,19 @@ public actor CatalogStore: FontCataloging {
         }
         await revalidateWinners(using: probes, scan: scanForNote)
         try Task.checkCancellation()
-        working.refreshIdentities(using: probes.stat)
+        // Only the installer knows which missing path was deliberately trashed.
+        // Never suppress an access failure or an unrelated missing file.
+        let retired = (previous?.standardized.path(percentEncoded: false)).flatMap { old -> String? in
+            guard !old.utf8.elementsEqual(path.utf8), case .failed(_, ENOENT) = probes.stat(old) else { return nil }
+            return old
+        }
+        working.refreshIdentities(using: probes.stat, removing: retired)
         working.reconcileRegistrations(using: probes)
+        if let retired {
+            working.transientIssues.removeValue(forKey: Data(retired.utf8))
+            working.registryIssues.removeValue(forKey: Data(retired.utf8))
+            working.clearUnsupported(retired)
+        }
         publish(buildSnapshot(complete: true, activity: .idle))
         if cache?.isDirty == true { saveCache() }
         return snapshot

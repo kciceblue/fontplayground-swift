@@ -143,7 +143,9 @@ import Observation
             guard current(id) else { return }
             let previous = installed
             installed = .init(font: font, resultID: result.id)
-            await noteInstalled(font, id: id)
+            var retired: URL?
+            if case .replaceOurs(let old) = confirmed { retired = old.fileURL }
+            await noteInstalled(font, id: id, replacing: retired)
             guard current(id) else { return }
             if let previous, previous.font.fullName.caseInsensitiveCompare(font.fullName) != .orderedSame {
                 pendingRemoval = previous.font; _ = await removePrevious(id: id)
@@ -161,9 +163,9 @@ import Observation
             if current(id) { fail(BuildText.replaceError(new.fullName, old.fullName, message)) }
         } catch { if current(id) { fail(BuildText.installError(error.localizedDescription)) } }
     }
-    private func noteInstalled(_ font: InstalledFont, id: UUID) async {
+    private func noteInstalled(_ font: InstalledFont, id: UUID, replacing previous: URL? = nil) async {
         guard let app else { return }
-        do { _ = try await app.services.catalog.noteInstalled(font.fileURL) } catch {
+        do { _ = try await app.services.catalog.noteInstalled(font.fileURL, replacing: previous) } catch {
             // Installation succeeded; expose the incremental scan failure without pretending the copy failed.
             if current(id) {
                 app.postNotice(

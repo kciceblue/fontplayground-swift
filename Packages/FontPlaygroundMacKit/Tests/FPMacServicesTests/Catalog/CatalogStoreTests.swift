@@ -665,6 +665,61 @@ struct CatalogStoreTests {
         #expect(await store.refreshCount == 2)
     }
 
+    @Test func confirmedReplacementOnlyRetiresTheIntendedMissingPath() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("Old.ttf"), other = try f.stub("Other.ttf")
+        f.registry.files = [a, other].map { .init(path: $0.path, postscriptNames: []) }
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        let new = try f.stub("New.ttf")
+        for url in [a, other] { try FileManager.default.removeItem(at: url) }
+        let updated = try await store.noteInstalled(new, replacing: a)
+        #expect(updated.faces.map(\.path) == [new.path])
+        #expect(updated.issues == [FontDiscovery.discoveryFailure(other.path, status: -1, errno: ENOENT)])
+        let repeated = try await store.noteInstalled(new)
+        #expect(repeated.issues == updated.issues)
+    }
+
+    @Test func cancellationRetiresSecondaryLinksFromDeselectedFolders() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), folder = f.root.appendingPathComponent("Extra")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let link = folder.appendingPathComponent("Other.ttf")
+        try FileManager.default.linkItem(at: a, to: link)
+        let store = await f.store()
+        await store.setExtraFolders([f.fonts, folder])
+        _ = try await store.refresh(.full)
+        await store.setExtraFolders([f.fonts])
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 2 }
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        try FileManager.default.removeItem(at: a)
+        let removed = await store.noteRemoved(a)
+        #expect(removed.faces.isEmpty && removed.counts.unreadableFiles == 0)
+        #expect(await f.engine.calls.count == 2)
+    }
+
+    @Test func cancelledFormatSkipSupersedesOldFaceAndSurvivesAnUnrelatedInstall() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let old = try f.stub("A.ttf")
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        try Data("unsupported".utf8).write(to: old, options: .atomic)
+        let other = try f.stub("Other.ttf")
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 2 }
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        let partial = await store.currentSnapshot()
+        #expect(partial.faces.isEmpty && partial.counts.skippedFiles == 1)
+        let installed = try await store.noteInstalled(other)
+        #expect(installed.faces.map(\.path) == [other.path])
+        #expect(installed.issues == [.skipped(path: old.path, reason: .unsupportedFormat)])
+    }
+
     @Test func native7CancellingANoteOnlyStopsItsOwnHelper() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
