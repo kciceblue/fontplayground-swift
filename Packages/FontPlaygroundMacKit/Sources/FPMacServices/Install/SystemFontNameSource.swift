@@ -157,7 +157,7 @@ public struct SystemFontNameSource: FontNameSource {
         }
         for index in parsed.entries.indices {
             parsed.entries[index].path = candidate.path
-            parsed.entries[index].tablePostscriptName = nil
+            parsed.entries[index].sourceNameTable = nil
         }
         return (parsed.entries, parsed.complete, probe)
     }
@@ -212,11 +212,19 @@ public struct SystemFontNameSource: FontNameSource {
             offsets = [0]
         }
         // CoreText can put variation attributes on the base descriptor too.
-        // Attribute a descriptor to the original face using its own name table.
-        var available = Dictionary(
-            grouping: entries.filter { $0.postscriptName == $0.tablePostscriptName }, by: \.postscriptName
-        )
-        .mapValues(\.count)
+        // Different TTC members may share a PostScript name but have different
+        // localized names. Count each descriptor only against its own table.
+        struct Member: Hashable {
+            let name: String
+            let table: Data
+        }
+        let maximum = 3 * Int(UInt16.max)
+        var available: [Member: Int] = [:]
+        for descriptor in entries {
+            guard let bytes = descriptor.sourceNameTable else { continue }
+            let member = Member(name: descriptor.postscriptName, table: bytes.prefix(maximum))
+            available[member, default: 0] += 1
+        }
         for offset in offsets {
             let sfnt = try collection ? readBytes(offset, 12) : header
             let tables = number(sfnt, at: 4, width: 2)
@@ -234,11 +242,11 @@ public struct SystemFontNameSource: FontNameSource {
             let start = number(directory, at: entry + 8), size = number(directory, at: entry + 12)
             guard start + size <= stamp.size else { return false }
             // Storage base, string offset and length are all UInt16.
-            let data = try readBytes(start, min(size, 3 * Int(UInt16.max)))
-            guard let name = try NameTable(data: data, nameIDs: [6]).preferred(nameID: 6),
-                let remaining = available[name], remaining > 0
-            else { return false }
-            available[name] = remaining - 1
+            let data = try readBytes(start, min(size, maximum))
+            guard let name = try NameTable(data: data, nameIDs: [6]).preferred(nameID: 6) else { return false }
+            let member = Member(name: name, table: data)
+            guard let remaining = available[member], remaining > 0 else { return false }
+            available[member] = remaining - 1
         }
         return true
     }
@@ -469,7 +477,7 @@ public struct SystemFontNameSource: FontNameSource {
     }
     static func extractEntries(at url: URL, domain: FontDomain) -> ParsedNames {
         var complete = true
-        var tables: [Data: (families: Set<String>, fullNames: Set<String>, postscript: String?)] = [:]
+        var tables: [Data: (families: Set<String>, fullNames: Set<String>)] = [:]
         var result: [FontNameEntry] = []
         for descriptor in CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] ?? [] {
             func string(_ key: CFString) -> String {
@@ -477,14 +485,13 @@ public struct SystemFontNameSource: FontNameSource {
             }
             let font = CTFontCreateWithFontDescriptor(descriptor, 0, nil)
             let data = CTFontCopyTable(font, CTFontTableTag(kCTFontTableName), []) as Data?
-            var keys: (families: Set<String>, fullNames: Set<String>, postscript: String?) = ([], [], nil)
+            var keys: (families: Set<String>, fullNames: Set<String>) = ([], [])
             if let data {
                 if let cached = tables[data] {
                     keys = cached
                 } else {
                     if let parsed = try? NameTable.conflictNameKeys(in: data, fold: Self.fold) {
-                        let base = try? NameTable(data: data, nameIDs: [6]).preferred(nameID: 6)
-                        keys = (parsed.families, parsed.fullNames, base)
+                        keys = parsed
                     } else {
                         complete = false
                     }
@@ -501,7 +508,7 @@ public struct SystemFontNameSource: FontNameSource {
                 path: url.path, domain: domain, postscriptName: string(kCTFontNameAttribute),
                 familyKeys: keys.families, fullNameKeys: keys.fullNames,
                 displayFamily: family, displayStyle: string(kCTFontStyleNameAttribute), displayFullName: full)
-            entry.tablePostscriptName = keys.postscript
+            entry.sourceNameTable = data
             result.append(entry)
         }
         return (result, complete && !result.isEmpty)

@@ -503,10 +503,41 @@ extension InstallationIntegration {
                     instance.postscriptName = other.postscriptName
                     // The name is shared, but the instance still has the first
                     // face's underlying name table.
-                    #expect(instance.tablePostscriptName != other.postscriptName)
+                    #expect(instance.sourceNameTable != other.sourceNameTable)
                     first.append(instance)
                 }
                 return (first, true)
+            }
+            let partial = source.buildSnapshot(reusing: [:])
+            #expect(!partial.stable && partial.fileCache.isEmpty)
+            #expect(throws: InstallError.self) { try source.nameEntries() }
+        }
+
+        @Test func duplicateDescriptorsCannotReplaceADifferentLocalizedTable() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let tag = TestEnv.tag(), shared = "Shared" + tag
+            _ = try FixtureFonts.build(
+                [
+                    FontSpec(
+                        file: "Shared.ttc", family: shared,
+                        faces: [
+                            .init(
+                                file: "First.ttf", family: shared, postscriptName: shared,
+                                localizedFamily: ["0x0804": "甲\(tag)"]),
+                            .init(
+                                file: "Second.ttf", family: shared, postscriptName: shared,
+                                localizedFamily: ["0x0804": "乙\(tag)"]),
+                        ])
+                ], in: f.fonts)
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                let read = SystemFontNameSource.extractEntries(at: url, domain: domain)
+                guard let first = read.entries.first else {
+                    Issue.record("Expected a descriptor from the first collection member")
+                    return ([], false)
+                }
+                #expect(first.postscriptName == shared)
+                return ([first, first], true)
             }
             let partial = source.buildSnapshot(reusing: [:])
             #expect(!partial.stable && partial.fileCache.isEmpty)

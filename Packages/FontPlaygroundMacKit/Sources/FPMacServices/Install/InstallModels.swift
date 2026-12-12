@@ -106,7 +106,7 @@ public enum FontDomain: String, Codable, Sendable {
 public struct FontNameEntry: Hashable, Sendable {
     // Instances still participate in conflict checks, but they cannot prove
     // that another base face with the same PostScript name was read.
-    var tablePostscriptName: String?
+    var sourceNameTable: Data?
     public var path: String?
     public var domain: FontDomain
     public var postscriptName: String
