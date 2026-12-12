@@ -91,15 +91,20 @@ import Testing
     @Test func native7QuitDuringInitialScanRetriesOnlyThePendingRecipe() async throws {
         let rig = try ShellRig(), paths = rig.services.paths
         rig.probe.set(paths.legacyFolder, .directory)
+        let newer = rig.temp.url.appending(path: "Newer")
+        rig.probe.set(newer, .directory)
+        rig.probe.set(URL(fileURLWithPath: "/Old"), .directory)
         try rig.temp.write(#"{"theme":"dark"}"#, to: paths.legacyFolder.appending(path: LegacyImport.settingsFileName))
         try rig.temp.write(
-            #"{"materials":[{"path":"C:/Windows/Fonts/georgia.ttf","index":0}]}"#,
+            #"{"materials":[{"path":"C:/Windows/Fonts/georgia.ttf","index":0}],"names_edited":{"output":true},"output_path":"/Old/font.ttf"}"#,
             to: paths.legacyFolder.appending(path: LegacyImport.recipeFileName))
         let first = AppModel(services: rig.services)
         await first.start()
         await shellEventually { await rig.catalog.refreshModes.count == 1 }
         #expect(first.settings.value.legacyImportDone && first.settings.legacyRecipePending)
-        first.settings.update { $0.appearance = .light }
+        first.settings.update {
+            $0.appearance = .light; $0.lastSaveDirectory = newer.path
+        }
         await first.stopCatalog()
         first.prepareForTermination()
         #expect(!FileManager.default.fileExists(atPath: paths.lastRecipe.path))
@@ -113,6 +118,7 @@ import Testing
         await catalog.finishRefresh(with: ShellSnapshot.make(faces: [ShellFaces.make("Georgia")]))
         await shellEventually { next.launchPhase == .ready }
         #expect(next.settings.value.appearance == .light)
+        #expect(next.settings.value.lastSaveDirectory == newer.path)
         #expect(next.recipe.materials.map(\.face.family) == ["Georgia"])
         next.flushAutosave()
         #expect(!next.settings.legacyRecipePending && next.settings.value.legacyImportDone)

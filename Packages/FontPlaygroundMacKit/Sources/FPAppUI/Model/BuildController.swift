@@ -227,11 +227,13 @@ import Observation
         }
     }
     private func operation(_ body: @escaping @MainActor (UUID) async -> Void) {
+        guard app?.terminated == false else { return }
         let id = UUID(); runID = id; pendingOperation = true
         // Each user action gets its own feedback, even when it repeats the last one (a second save to the same
         // file, a retry failing the same way); deduplication only quiets repeats within one run.
         app?.announcements.clear(.buildStatus); app?.announcements.clear(.buildProgress)
         task = Task { @MainActor in
+            guard self.current(id), self.app?.terminated == false else { return }
             await body(id)
             if self.current(id) { self.pendingOperation = false; self.task = nil }
         }
@@ -326,6 +328,18 @@ import Observation
     private nonisolated static func cancelOffMainThread(_ task: Task<Void, Never>?) {
         guard let task else { return }
         DispatchQueue.global(qos: .userInitiated).async { task.cancel() }
+    }
+    /// A conflict check or save panel can still be pending while the build
+    /// state is idle. Invalidate its continuation before yielding to AppKit.
+    func stopForTermination() async {
+        if isBusy {
+            await cancelAndWait()
+        } else {
+            runID = UUID()
+            Self.cancelOffMainThread(task)
+            task = nil
+            pendingOperation = false
+        }
     }
     public func cancelAndWait() async {
         guard let task else { return }

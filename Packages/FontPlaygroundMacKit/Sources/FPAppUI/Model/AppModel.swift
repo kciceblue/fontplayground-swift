@@ -130,7 +130,7 @@ private struct MissingNoteCacheKey: Equatable {
     @ObservationIgnored var launchEngineUnavailableReported = false
     @ObservationIgnored var restorationWarnings: [String] = []
     @ObservationIgnored var pendingDocument: RecipeDocument?
-    @ObservationIgnored var pendingLegacy: Data?
+    @ObservationIgnored var pendingLegacy: (data: Data, resuming: Bool)?
     @ObservationIgnored var legacySettingsImported = false
     @ObservationIgnored var handledGeneration = -1
     @ObservationIgnored var appliedFacesRevision = 0

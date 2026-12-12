@@ -138,7 +138,7 @@ extension AppModel {
     }
     private func readLegacyRecipe(at url: URL) {
         do {
-            pendingLegacy = try Data(contentsOf: url)
+            pendingLegacy = (try Data(contentsOf: url), settings.legacyRecipePending)
             settings.legacyRecipePending = true
         } catch {
             settings.legacyRecipePending = false
@@ -152,14 +152,16 @@ extension AppModel {
         var report: LoadReport?
         if let document = pendingDocument {
             let restored = document.makeRecipe(catalog: catalog); recipe = restored.recipe; report = restored.report
-        } else if let data = pendingLegacy {
-            let imported = LegacyImport.recipe(fromForgeLast: data, catalog: catalog, probe: services.fileProbe)
+        } else if let pending = pendingLegacy {
+            let imported = LegacyImport.recipe(fromForgeLast: pending.data, catalog: catalog, probe: services.fileProbe)
             if imported.report.readable {
                 recipe = imported.recipe; report = imported.report.load
                 if let path = imported.report.ignoredOutputPath {
                     recordRestorationWarnings([ShellText.ignoredOutputPath(path)])
                 }
-                if let directory = imported.report.lastSaveDirectory {
+                if let directory = imported.report.lastSaveDirectory,
+                    !pending.resuming || settings.value.lastSaveDirectory == nil
+                {
                     settings.update { $0.lastSaveDirectory = directory }
                 }
                 postNotice(AppNotice(kind: .imported, text: ShellText.imported))
@@ -297,6 +299,7 @@ extension AppModel {
         // Quit has been confirmed. Fence folder-panel completions and rescan
         // commands before the first suspension, including while hello drains.
         terminated = true
+        await build.stopForTermination()
         let catalog = services.catalog
         // The launch probe owns a separate hello process. AppKit must not exit during its grace period.
         let probe = helloTask, launch = launchTask
