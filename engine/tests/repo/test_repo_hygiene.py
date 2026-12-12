@@ -157,7 +157,14 @@ test "$group" != "$FAIL_GROUP"
 """
     )
     swift.chmod(0o700)
-    result = _make(tmp_path, "_ci-mac-tests", "FP_CI_TEST_SCHEDULE=1", f"SWIFT={swift}", f"FAIL_GROUP={fail}")
+    result = _make(
+        tmp_path,
+        "--no-print-directory",
+        "_ci-mac-tests",
+        "FP_CI_TEST_SCHEDULE=1",
+        f"SWIFT={swift}",
+        f"FAIL_GROUP={fail}",
+    )
     assert sorted(result.stdout.splitlines()) == ["deadlines", "normal"], result.stdout + result.stderr
     assert (result.returncode == 0) == (fail == "none")
 
