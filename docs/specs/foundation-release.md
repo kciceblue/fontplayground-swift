@@ -699,7 +699,9 @@ struct FontPlaygroundApp: App {
 4. If `swift` exists: `swift build --package-path Packages/FontPlaygroundKit --build-tests` (warms `.build`). Otherwise print `codex-setup: WARNING: swift not found; use the linux/amd64 image with CODEX_ENV_SWIFT_VERSION=6.2 (docs/dispatch.md)` and continue.
 5. Print `uv --version`, `uv run --project engine --frozen python --version`, the first line of `swift --version` (if present), `make --version | head -1` and `git --version`.
 
-**8. CI: `.github/workflows/ci.yml`** (normative shape; use the current major tag of each action at implementation time, for example `actions/checkout@v5` and `astral-sh/setup-uv@v6` or later):
+**8. CI workflow in `.github/workflows/ci.yml`**
+
+ADR-0014 supersedes the Linux job in the original scaffold below. The regular macOS job opts into the schedule in [testing §5](../testing.md#5-safety-rules-for-tests-enforced-in-review) for `make test`. All generated inputs must be checked before concurrent work starts. The frame-time pass runs alone after all other suites succeed. The job builds one Debug app, checks its SDK and bundle, then runs `make self-test` on that same app with the embedded engine required. Release and local build defaults stay unchanged. Pin actions as described in WP-601.
 
 ```yaml
 name: CI

@@ -134,6 +134,47 @@ def test_tooling_4_ci_runs_the_macos_job() -> None:
     for command in ["make lint", "make test"]:
         step = macos.split(f"run: {command}\n", 1)[1].split("- ", 1)[0]
         assert 'UV_OFFLINE: "1"' in step, command
+    assert 'FP_CI_TEST_SCHEDULE: "1"' in macos.split("run: make test\n")[1].split("- ", 1)[0]
+    assert 'FP_CI_BUILT_APP: "1"' in macos.split("run: make self-test\n")[1].split("- ", 1)[0]
+    checks = ["run: make app\n", "run: scripts/check-sdk.sh", "run: scripts/check-bundle.sh", "run: make self-test\n"]
+    assert sorted(checks, key=macos.index) == checks
+
+
+@pytest.mark.parametrize("fail", ["none", "normal", "deadlines"])
+def test_ci_joins_both_mac_test_processes_and_propagates_failures(tmp_path: Path, fail: str) -> None:
+    (tmp_path / "Packages/FontPlaygroundMacKit/.build").mkdir(parents=True)
+    swift = tmp_path / "swift"
+    swift.write_text(
+        """#!/bin/bash
+set -eu
+case "$*" in
+  *"--scratch-path "*"--filter SelfTestTests"*) group=deadlines ;;
+  *"--skip PerformanceTests|SelfTestTests"*) group=normal ;;
+  *) exit 2 ;;
+esac
+echo "$group"
+test "$group" != "$FAIL_GROUP"
+"""
+    )
+    swift.chmod(0o700)
+    result = _make(
+        tmp_path,
+        "--no-print-directory",
+        "_ci-mac-tests",
+        "FP_CI_TEST_SCHEDULE=1",
+        f"SWIFT={swift}",
+        f"FAIL_GROUP={fail}",
+    )
+    assert sorted(result.stdout.splitlines()) == ["deadlines", "normal"], result.stdout + result.stderr
+    assert (result.returncode == 0) == (fail == "none")
+
+
+def test_ci_self_test_uses_the_checked_bundle_and_requires_its_engine() -> None:
+    ci = _make(ROOT, "-n", "self-test", "FP_CI_BUILT_APP=1")
+    local = _make(ROOT, "-n", "self-test", "FP_CI_BUILT_APP=0")
+    assert ci.returncode == local.returncode == 0
+    assert "xcodebuild" not in ci.stdout and "--self-test --require-embedded-engine" in ci.stdout
+    assert "xcodebuild" in local.stdout and "--self-test" in local.stdout
 
 
 def test_kit_is_foundation_only() -> None:
