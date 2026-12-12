@@ -20,10 +20,11 @@ import os
     private(set) var isOpen = false
     private(set) var context = Context(
         request: .init(languageID: "any"), main: nil, recipeKeys: [], suggestions: [], preferredFamilies: [:])
-    var languageID = "any" { didSet { if languageID != oldValue { rebuild(); notifyFilterStatus() } } }
+    var languageID = "any" { didSet { if languageID != oldValue { prepared = nil; rebuild(); notifyFilterStatus() } } }
     var query = "" { didSet { if query != oldValue { rebuild(); notifyFilterStatus() } } }
     var showsUnshapable = false { didSet { if showsUnshapable != oldValue { rebuild(); notifyFilterStatus() } } }
     private(set) var rows: [PickerRow] = []
+    private(set) var rowsVersion: UInt64 = 0
     private(set) var currentRowID: PickerRow.ID?
     var chosenStyle: FaceRecord? { didSet { if chosenStyle != oldValue { scheduleCandidate() } } }
     private(set) var status = CatalogStatus()
@@ -31,11 +32,13 @@ import os
     private var listedFamilyCount = 0
     private var catalog: [FaceRecord] = []
     private var index = PickerRows.Index([])
+    @ObservationIgnored private var prepared: PickerRows.Prepared?
     private var wish: PickerRow.ID?
     private var opening = false
     @ObservationIgnored private var candidateTask: Task<Void, Never>?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored var indexBuildCount = 0
+    @ObservationIgnored var prepareCount = 0
     @ObservationIgnored var restoreFocus: () -> Void = {}
     @ObservationIgnored private var openInterval: OSSignpostIntervalState?
     private let signposter = OSSignposter(subsystem: "io.github.kciceblue.fontplayground", category: "Picker")
@@ -76,7 +79,7 @@ import os
         PickerText.status(
             scanning: status.isScanning, done: status.done, total: status.total, empty: rows.isEmpty,
             query: query.trimmingCharacters(in: .whitespacesAndNewlines), language: language,
-            count: catalog.filter { !PickerRows.isHidden($0) && !$0.suspiciousCoverage }.count,
+            count: index.visibleFaceCount,
             unreadable: status.unreadable.count, locale: locale)
     }
     /// What VoiceOver hears once a filter change settles: the no-match wording, or how many families the list
@@ -103,8 +106,12 @@ import os
     func open(_ context: Context, catalog: [FaceRecord], status: CatalogStatus) {
         cancel()
         openInterval = signposter.beginInterval("PickerOpen")
-        self.context = context; self.catalog = catalog; self.status = status
-        index = .init(catalog); indexBuildCount += 1
+        let facesChanged = self.catalog != catalog
+        if facesChanged {
+            self.catalog = catalog; index = .init(catalog); indexBuildCount += 1
+        }
+        if facesChanged || self.context != context { prepared = nil }
+        self.context = context; self.status = status
         languageID = context.request.languageID; query = ""; showsUnshapable = false; chosenStyle = nil
         wish = context.request.replaceKey.flatMap { key in catalog.first { $0.key == key } }.map {
             .init(section: .all, text: $0.family, faceKey: nil)
@@ -126,7 +133,7 @@ import os
         let facesChanged = self.catalog != catalog
         guard facesChanged || self.status != status else { return }
         if facesChanged {
-            self.catalog = catalog; index = .init(catalog); indexBuildCount += 1
+            self.catalog = catalog; index = .init(catalog); indexBuildCount += 1; prepared = nil
         }
         let finished = applyStatus(status)
         guard isOpen else { return }
@@ -160,10 +167,22 @@ import os
     }
     private func rebuild() {
         guard isOpen else { return }
-        let result = PickerRows.build(
-            catalog: catalog, language: language, query: query, context: context,
-            showsUnshapable: showsUnshapable, locale: locale, index: index)
-        rows = result.rows; listedFamilyCount = result.listedFamilyCount; unshapableCount = result.unshapableCount
+        let interval = signposter.beginInterval("PickerRows")
+        defer { signposter.endInterval("PickerRows", interval) }
+        let prepared: PickerRows.Prepared
+        if let cached = self.prepared {
+            prepared = cached
+        } else {
+            prepareCount += 1
+            prepared = PickerRows.prepare(index: index, language: language, context: context)
+            self.prepared = prepared
+        }
+        let result = prepared.filter(query: query, showsUnshapable: showsUnshapable, locale: locale)
+        // Compare once per rebuild. A scan finishing with identical rows must not scroll back to selection.
+        if rows != result.rows {
+            rows = result.rows; rowsVersion &+= 1
+        }
+        listedFamilyCount = result.listedFamilyCount; unshapableCount = result.unshapableCount
         let selectable = rows.filter(\.isSelectable)
         var selected = selectable.first { $0.id == wish }
         if selected == nil, let wish {

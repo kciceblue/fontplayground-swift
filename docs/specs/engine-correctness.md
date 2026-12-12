@@ -472,7 +472,7 @@ def disable_hb_repacker(font: TTFont) -> None:
 
 - Call it in `prepare()` right before `font.save()` (pipeline step 11). Instancing may return a new `TTFont`, so an earlier call could be lost.
 - Call it in `merge_fonts()` on the object `Merger().merge(paths)` returns. That is a **new** `TTFont` with default cfg. Then return that object.
-- Unchanged TrueType parts may use `sync_bounds_from_headers` for intermediate files. The merged font must save with `recalcBBoxes=True` after the final subset. Some source glyph headers have stale or inverted bounds, including composite glyphs in Hoefler Text. Recompute the surviving glyph bounds and the dependent `head`, `hhea` and `maxp` values from the outlines.
+- Unchanged TrueType parts may use `sync_bounds_from_headers` for intermediate files. Some source glyph headers have stale or inverted bounds, including composite glyphs in Hoefler Text. After `final_subset()`, the merged font repairs glyph headers and the dependent `head`, `hhea`, and `maxp` values in place via `repair_bounds_and_maxp()` before saving with `recalcBBoxes=False`.
 - `Subsetter.subset()` does not touch `cfg`. Only the `pyftsubset` CLI's `save_font()` does (`fontTools/subset/__init__.py`, `save_font`). `final_subset()` in `finish()` therefore keeps the setting.
 - With `False`, `BaseTTXConverter.compile` uses the pure-Python serializer (`otBase.py`, `use_hb_repack is False`). The verifier measured PingFang's fixed GSUB compiling in 0.1 s with 0 overflow resolutions.
 

@@ -14,9 +14,22 @@ from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.cu2quPen import Cu2QuPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.subset import Options, Subsetter
-from fontTools.ttLib import TTFont, newTable
+from fontTools.ttLib import TTFont, TTLibError, newTable
 from fontTools.ttLib.scaleUpem import ScalerVisitor, scale_upem
 from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+from fontTools.ttLib.tables._g_l_y_f import (
+    SCALE_COMPONENT_OFFSET_DEFAULT,
+    SCALED_COMPONENT_OFFSET,
+    UNSCALED_COMPONENT_OFFSET,
+    Glyph,
+    GlyphComponent,
+    GlyphCoordinates,
+    flagRepeat,
+    flagXsame,
+    flagXShort,
+    flagYsame,
+    flagYShort,
+)
 from fontTools.ttLib.tables._p_o_s_t import standardGlyphOrder
 from fontTools.ttLib.tables.otBase import USE_HARFBUZZ_REPACKER
 from fontTools.varLib.instancer import instantiateVariableFont
@@ -51,6 +64,9 @@ FORMAT4_MAX_BYTES = 65535
 _STANDARD_GLYPH_ORDER = frozenset(standardGlyphOrder)
 _POST_FORMAT2_MAX_EXTRA_NAMES = 65536 - len(standardGlyphOrder)
 _GLYPH_HEADER = struct.Struct(">hhhhh")
+_UINT16_BE = struct.Struct(">H")
+_INT16_BE = struct.Struct(">h")
+_MAX_COMPOSITE_POINTS = 65535
 
 
 @dataclass
@@ -318,6 +334,492 @@ def sync_bounds_from_headers(font: TTFont) -> None:
         head.flags &= ~0x2
 
 
+def _raw_simple_glyph_bounds(data: bytes, n_contours: int) -> tuple[int, int, int, int, int]:
+    """Decode raw simple-glyph deltas to compute exact (xMin, yMin, xMax, yMax, nPoints) without expanding."""
+    end_pts_end = 10 + 2 * n_contours
+    if len(data) < end_pts_end + 2:
+        raise TTLibError("truncated glyph contour data")
+    n_points = _UINT16_BE.unpack_from(data, end_pts_end - 2)[0] + 1
+    instr_len = _UINT16_BE.unpack_from(data, end_pts_end)[0]
+    pos = end_pts_end + 2 + instr_len
+
+    runs: list[tuple[int, int]] = []
+    x_data_len = 0
+    y_data_len = 0
+    j = 0
+    while j < n_points:
+        if pos >= len(data):
+            raise TTLibError("truncated glyph flags")
+        flag = data[pos]
+        pos += 1
+        if flag & flagRepeat:
+            if pos >= len(data):
+                raise TTLibError("truncated glyph flag repeat")
+            repeat = data[pos] + 1
+            pos += 1
+        else:
+            repeat = 1
+        if flag & flagXShort:
+            x_data_len += repeat
+        elif not (flag & flagXsame):
+            x_data_len += 2 * repeat
+        if flag & flagYShort:
+            y_data_len += repeat
+        elif not (flag & flagYsame):
+            y_data_len += 2 * repeat
+        runs.append((flag, repeat))
+        j += repeat
+    if j != n_points:
+        raise TTLibError("bad glyph flags")
+    # A short slice silently produces a smaller sum for repeated deltas.
+    if pos + x_data_len + y_data_len > len(data):
+        raise TTLibError("truncated glyph coordinate data")
+
+    unpack_h = _INT16_BE.unpack_from
+    x_pos = pos
+    y_pos = pos + x_data_len
+
+    x = 0
+    x_min = x_max = 0
+    first_x = True
+    for flag, repeat in runs:
+        if flag & flagXShort:
+            if flag & flagXsame:
+                if first_x:
+                    x = data[x_pos]
+                    x_min = x
+                    if repeat > 1:
+                        x += sum(data[x_pos + 1 : x_pos + repeat])
+                    x_max = x
+                    first_x = False
+                else:
+                    x += data[x_pos] if repeat == 1 else sum(data[x_pos : x_pos + repeat])
+                    if x > x_max:
+                        x_max = x
+            else:
+                if first_x:
+                    x = -data[x_pos]
+                    x_max = x
+                    if repeat > 1:
+                        x -= sum(data[x_pos + 1 : x_pos + repeat])
+                    x_min = x
+                    first_x = False
+                else:
+                    x -= data[x_pos] if repeat == 1 else sum(data[x_pos : x_pos + repeat])
+                    if x < x_min:
+                        x_min = x
+            x_pos += repeat
+        elif flag & flagXsame:
+            if first_x:
+                x_min = x_max = 0
+                first_x = False
+        elif repeat == 1:
+            x += unpack_h(data, x_pos)[0]
+            x_pos += 2
+            if first_x:
+                x_min = x_max = x
+                first_x = False
+            elif x < x_min:
+                x_min = x
+            elif x > x_max:
+                x_max = x
+        else:
+            for dx in struct.unpack_from(f">{repeat}h", data, x_pos):
+                x += dx
+                if first_x:
+                    x_min = x_max = x
+                    first_x = False
+                elif x < x_min:
+                    x_min = x
+                elif x > x_max:
+                    x_max = x
+            x_pos += 2 * repeat
+
+    y = 0
+    y_min = y_max = 0
+    first_y = True
+    for flag, repeat in runs:
+        if flag & flagYShort:
+            if flag & flagYsame:
+                if first_y:
+                    y = data[y_pos]
+                    y_min = y
+                    if repeat > 1:
+                        y += sum(data[y_pos + 1 : y_pos + repeat])
+                    y_max = y
+                    first_y = False
+                else:
+                    y += data[y_pos] if repeat == 1 else sum(data[y_pos : y_pos + repeat])
+                    if y > y_max:
+                        y_max = y
+            else:
+                if first_y:
+                    y = -data[y_pos]
+                    y_max = y
+                    if repeat > 1:
+                        y -= sum(data[y_pos + 1 : y_pos + repeat])
+                    y_min = y
+                    first_y = False
+                else:
+                    y -= data[y_pos] if repeat == 1 else sum(data[y_pos : y_pos + repeat])
+                    if y < y_min:
+                        y_min = y
+            y_pos += repeat
+        elif flag & flagYsame:
+            if first_y:
+                y_min = y_max = 0
+                first_y = False
+        elif repeat == 1:
+            y += unpack_h(data, y_pos)[0]
+            y_pos += 2
+            if first_y:
+                y_min = y_max = y
+                first_y = False
+            elif y < y_min:
+                y_min = y
+            elif y > y_max:
+                y_max = y
+        else:
+            for dy in struct.unpack_from(f">{repeat}h", data, y_pos):
+                y += dy
+                if first_y:
+                    y_min = y_max = y
+                    first_y = False
+                elif y < y_min:
+                    y_min = y
+                elif y > y_max:
+                    y_max = y
+            y_pos += 2 * repeat
+
+    return x_min, y_min, x_max, y_max, n_points
+
+
+def _decompile_raw_components(data: bytes, glyf) -> list[GlyphComponent]:
+    """Parse composite components from raw glyf bytes without expanding any glyph."""
+    components: list[GlyphComponent] = []
+    comp_data = data[10:]
+    more = 1
+    while more:
+        component = GlyphComponent()
+        more, _, comp_data = component.decompile(comp_data, glyf)
+        components.append(component)
+    return components
+
+
+def _temporary_glyph_coordinates(
+    name: str,
+    glyf,
+    components_by_name: dict[str, list[GlyphComponent]],
+    coords_cache: dict[str, tuple[GlyphCoordinates, bool]],
+    visiting: set[str],
+) -> tuple[GlyphCoordinates, bool]:
+    """Decode coordinates for transformed or point-matched composites without expanding raw glyphs."""
+    cached = coords_cache.get(name)
+    if cached is not None:
+        return cached
+    if name in visiting:
+        raise TTLibError(f"glyph '{name}' contains a recursive component reference")
+
+    g = glyf.glyphs[name]
+    data = getattr(g, "data", None)
+    if data is not None:
+        if len(data) < 10:
+            result = (GlyphCoordinates(), False)
+            coords_cache[name] = result
+            return result
+        n_contours = _INT16_BE.unpack_from(data, 0)[0]
+        if n_contours == 0:
+            result = (GlyphCoordinates(), False)
+            coords_cache[name] = result
+            return result
+        if n_contours > 0:
+            temp = Glyph()
+            temp.numberOfContours = n_contours
+            temp.decompileCoordinates(data[10:])
+            result = (temp.coordinates, True)
+            coords_cache[name] = result
+            return result
+        components = components_by_name.get(name)
+        if components is None:
+            components = _decompile_raw_components(data, glyf)
+            components_by_name[name] = components
+    else:
+        if g.numberOfContours == 0:
+            result = (GlyphCoordinates(), False)
+            coords_cache[name] = result
+            return result
+        if g.numberOfContours > 0:
+            result = (g.coordinates, True)
+            coords_cache[name] = result
+            return result
+        components = g.components
+
+    visiting.add(name)
+    try:
+        all_coords = GlyphCoordinates()
+        for compo in components:
+            comp_name = compo.glyphName
+            comp_coords, is_simple = _temporary_glyph_coordinates(
+                comp_name, glyf, components_by_name, coords_cache, visiting
+            )
+            coordinates = GlyphCoordinates(comp_coords)
+            if is_simple:
+                coordinates.toInt(round=otRound)
+            if hasattr(compo, "firstPt"):
+                if hasattr(compo, "transform"):
+                    coordinates.transform(compo.transform)
+                x1, y1 = all_coords[compo.firstPt]
+                x2, y2 = coordinates[compo.secondPt]
+                coordinates.translate((x1 - x2, y1 - y2))
+            else:
+                move = (otRound(compo.x), otRound(compo.y))
+                if not hasattr(compo, "transform"):
+                    coordinates.translate(move)
+                else:
+                    apple_way = compo.flags & SCALED_COMPONENT_OFFSET
+                    ms_way = compo.flags & UNSCALED_COMPONENT_OFFSET
+                    assert not (apple_way and ms_way)
+                    scale_component_offset = (
+                        bool(apple_way) if (apple_way or ms_way) else bool(SCALE_COMPONENT_OFFSET_DEFAULT)
+                    )
+                    if scale_component_offset:
+                        coordinates.translate(move)
+                        coordinates.transform(compo.transform)
+                    else:
+                        coordinates.transform(compo.transform)
+                        coordinates.translate(move)
+            all_coords.extend(coordinates)
+            if len(all_coords) > _MAX_COMPOSITE_POINTS:
+                raise TTLibError(
+                    f"composite glyph with component '{comp_name}' has more than {_MAX_COMPOSITE_POINTS} points"
+                )
+    finally:
+        visiting.remove(name)
+
+    return all_coords, False
+
+
+def repair_bounds_and_maxp(font: TTFont) -> None:
+    """Repair glyf headers, head bounds/flags, hhea extents, and maxp limits in place without expanding raw glyphs."""
+    if "glyf" not in font or "hmtx" not in font:
+        return
+    glyf = font["glyf"]
+    hmtx = font["hmtx"]
+    head = font["head"]
+    hhea = font["hhea"]
+    maxp = font["maxp"]
+    order = font.getGlyphOrder()
+    glyphs = glyf.glyphs
+    metrics = hmtx.metrics
+    unpack_header = _GLYPH_HEADER.unpack_from
+    pack_header = _GLYPH_HEADER.pack
+
+    hhea.advanceWidthMax = max((adv for adv, _ in metrics.values()), default=0)
+
+    # Resolved per-glyph info:
+    #   (kind, bounds, n_points, n_contours, comp_elements, comp_depth)
+    # where kind is 0 (empty), 1 (simple), or -1 (composite).
+    resolved: dict[str, tuple[int, tuple[int, int, int, int] | None, int, int, int, int]] = {}
+    components_by_name: dict[str, list[GlyphComponent]] = {}
+    visiting: set[str] = set()
+
+    def resolve(name: str) -> tuple[int, tuple[int, int, int, int] | None, int, int, int, int]:
+        cached = resolved.get(name)
+        if cached is not None:
+            return cached
+        if name in visiting:
+            raise TTLibError(f"glyph '{name}' contains a recursive component reference")
+
+        g = glyphs[name]
+        data = getattr(g, "data", None)
+        if data is not None:
+            if len(data) < 10:
+                if data:
+                    raise TTLibError(f"truncated glyph header for '{name}'")
+                info = (0, None, 0, 0, 0, 0)
+                resolved[name] = info
+                return info
+            n_contours, hdr_x_min, hdr_y_min, hdr_x_max, hdr_y_max = unpack_header(data)
+            if n_contours == 0:
+                # A recalculating save discards empty records, including any stale header bounds.
+                g.data = b""
+                info = (0, None, 0, 0, 0, 0)
+                resolved[name] = info
+                return info
+            if n_contours > 0:
+                gx_min, gy_min, gx_max, gy_max, n_points = _raw_simple_glyph_bounds(data, n_contours)
+                if (gx_min, gy_min, gx_max, gy_max) != (hdr_x_min, hdr_y_min, hdr_x_max, hdr_y_max):
+                    g.data = pack_header(n_contours, gx_min, gy_min, gx_max, gy_max) + bytes(data[10:])
+                info = (1, (gx_min, gy_min, gx_max, gy_max), n_points, n_contours, 0, 0)
+                resolved[name] = info
+                return info
+            components = _decompile_raw_components(data, glyf)
+            components_by_name[name] = components
+        else:
+            n_contours = g.numberOfContours
+            if n_contours == 0:
+                info = (0, None, 0, 0, 0, 0)
+                resolved[name] = info
+                return info
+            if n_contours > 0:
+                gx_min, gy_min, gx_max, gy_max = g.coordinates.calcIntBounds()
+                g.xMin, g.yMin, g.xMax, g.yMax = gx_min, gy_min, gx_max, gy_max
+                n_points, n_c = g.getMaxpValues()
+                info = (1, (gx_min, gy_min, gx_max, gy_max), n_points, n_c, 0, 0)
+                resolved[name] = info
+                return info
+            components = g.components
+
+        # Composite glyph (n_contours < 0).
+        visiting.add(name)
+        try:
+            comp_points = 0
+            comp_contours = 0
+            comp_depth = 1
+            only_int_translate = True
+            for compo in components:
+                if not compo._hasOnlyIntegerTranslate():
+                    only_int_translate = False
+                c_kind, _, c_pts, c_cnts, _, c_depth = resolve(compo.glyphName)
+                if c_kind == 0:
+                    continue
+                comp_points += c_pts
+                comp_contours += c_cnts
+                if comp_points > _MAX_COMPOSITE_POINTS or comp_contours > 65535:
+                    raise TTLibError(f"composite glyph '{name}' exceeds maxp limits")
+                if c_kind < 0:
+                    depth = 1 + c_depth
+                    if depth > comp_depth:
+                        comp_depth = depth
+
+            if only_int_translate:
+                has_comp_bounds = False
+                gx_min = gy_min = gx_max = gy_max = 0
+                for compo in components:
+                    _, c_bounds, _, _, _, _ = resolved[compo.glyphName]
+                    if c_bounds is None:
+                        continue
+                    cx_min, cy_min, cx_max, cy_max = c_bounds
+                    if cx_min == cx_max and cy_min == cy_max:
+                        continue
+                    dx = int(compo.x)
+                    dy = int(compo.y)
+                    tx_min, ty_min, tx_max, ty_max = cx_min + dx, cy_min + dy, cx_max + dx, cy_max + dy
+                    if not has_comp_bounds:
+                        has_comp_bounds = True
+                        gx_min, gy_min, gx_max, gy_max = tx_min, ty_min, tx_max, ty_max
+                    else:
+                        if tx_min < gx_min:
+                            gx_min = tx_min
+                        if ty_min < gy_min:
+                            gy_min = ty_min
+                        if tx_max > gx_max:
+                            gx_max = tx_max
+                        if ty_max > gy_max:
+                            gy_max = ty_max
+                if not has_comp_bounds:
+                    gx_min = gy_min = gx_max = gy_max = 0
+            else:
+                # Cache simple components only for this outline. Flattened coordinates can dwarf
+                # the original font when many transformed glyphs share the same base.
+                coords, _ = _temporary_glyph_coordinates(name, glyf, components_by_name, {}, set())
+                gx_min, gy_min, gx_max, gy_max = coords.calcIntBounds()
+        finally:
+            visiting.remove(name)
+
+        if data is not None:
+            if (gx_min, gy_min, gx_max, gy_max) != (hdr_x_min, hdr_y_min, hdr_x_max, hdr_y_max):
+                g.data = pack_header(n_contours, gx_min, gy_min, gx_max, gy_max) + bytes(data[10:])
+        else:
+            g.xMin, g.yMin, g.xMax, g.yMax = gx_min, gy_min, gx_max, gy_max
+
+        info = (-1, (gx_min, gy_min, gx_max, gy_max), comp_points, comp_contours, len(components), comp_depth)
+        resolved[name] = info
+        return info
+
+    has_bounds = False
+    x_min = y_min = x_max = y_max = 0
+    min_lsb = min_rsb = x_max_extent = 0
+    all_xmin_is_lsb = True
+    max_points = 0
+    max_contours = 0
+    max_composite_points = 0
+    max_composite_contours = 0
+    max_component_elements = 0
+    max_component_depth = 0
+
+    for name in order:
+        kind, bounds, n_points, n_contours, comp_elements, comp_depth = resolve(name)
+        if kind == 0 or bounds is None:
+            continue
+        gx_min, gy_min, gx_max, gy_max = bounds
+        advance, lsb = metrics[name]
+        if lsb != gx_min:
+            all_xmin_is_lsb = False
+        bounds_width = gx_max - gx_min
+        rsb = advance - lsb - bounds_width
+        extent = lsb + bounds_width
+        if not has_bounds:
+            has_bounds = True
+            x_min, y_min, x_max, y_max = gx_min, gy_min, gx_max, gy_max
+            min_lsb, min_rsb, x_max_extent = lsb, rsb, extent
+        else:
+            if gx_min < x_min:
+                x_min = gx_min
+            if gy_min < y_min:
+                y_min = gy_min
+            if gx_max > x_max:
+                x_max = gx_max
+            if gy_max > y_max:
+                y_max = gy_max
+            if lsb < min_lsb:
+                min_lsb = lsb
+            if rsb < min_rsb:
+                min_rsb = rsb
+            if extent > x_max_extent:
+                x_max_extent = extent
+
+        if kind > 0:
+            if n_points > max_points:
+                max_points = n_points
+            if n_contours > max_contours:
+                max_contours = n_contours
+        else:
+            if n_points > max_composite_points:
+                max_composite_points = n_points
+            if n_contours > max_composite_contours:
+                max_composite_contours = n_contours
+            if comp_elements > max_component_elements:
+                max_component_elements = comp_elements
+            if comp_depth > max_component_depth:
+                max_component_depth = comp_depth
+
+    if has_bounds:
+        head.xMin, head.yMin, head.xMax, head.yMax = x_min, y_min, x_max, y_max
+        hhea.minLeftSideBearing = min_lsb
+        hhea.minRightSideBearing = min_rsb
+        hhea.xMaxExtent = x_max_extent
+    else:
+        head.xMin = head.yMin = head.xMax = head.yMax = 0
+        hhea.minLeftSideBearing = 0
+        hhea.minRightSideBearing = 0
+        hhea.xMaxExtent = 0
+
+    if all_xmin_is_lsb:
+        head.flags |= 0x2
+    else:
+        head.flags &= ~0x2
+
+    maxp.numGlyphs = len(order)
+    if maxp.tableVersion != 0x00005000:
+        maxp.maxPoints = max_points
+        maxp.maxContours = max_contours
+        maxp.maxCompositePoints = max_composite_points
+        maxp.maxCompositeContours = max_composite_contours
+        maxp.maxComponentElements = max_component_elements
+        maxp.maxComponentDepth = max_component_depth
+
+
 def _has_feature_variations(font: TTFont) -> bool:
     for tag in ("GSUB", "GPOS"):
         if tag in font:
@@ -338,6 +840,11 @@ def _desubroutinize_cff_only(font: TTFont, _options) -> bool:
     return True
 
 
+def _keep_name_table(_font: TTFont, _options) -> bool:
+    """Skip NameRecordVisitor during subsetting: notices are read beforehand and set_names() rebuilds 'name'."""
+    return True
+
+
 def subset_font(font: TTFont, codepoints, *, layout_features: Sequence[str] | None = None) -> None:
     options = subset_options()
     options.layout_features = kept_features(font) if layout_features is None else list(layout_features)
@@ -346,11 +853,18 @@ def subset_font(font: TTFont, codepoints, *, layout_features: Sequence[str] | No
     cff = font["CFF "] if "CFF " in font else None
     if cff is not None:
         cff.prune_post_subset = _desubroutinize_cff_only
+    name = font["name"] if "name" in font else None
+    # The normal visitor drops unreferenced custom records, which can otherwise overflow the
+    # prepared part's 16-bit name offsets when overlapping source strings are serialized.
+    if name is not None and all(record.nameID < 256 for record in name.names):
+        name.prune_post_subset = _keep_name_table
     try:
         s.subset(font)
     finally:
         if cff is not None and "prune_post_subset" in cff.__dict__:
             del cff.prune_post_subset
+        if name is not None and "prune_post_subset" in name.__dict__:
+            del name.prune_post_subset
 
 
 def _subset_and_instance_variable(font: TTFont, codepoints, weight: int | None) -> TTFont:

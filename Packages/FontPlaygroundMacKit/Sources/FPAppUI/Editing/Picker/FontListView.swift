@@ -16,6 +16,7 @@ struct FontListView: NSViewRepresentable {
         let cache: RowFontCache
         let table = PickerTableView()
         private var previousRows: [PickerRow] = []
+        private var previousRowsVersion: UInt64?
         private var previousLanguage: String?
         private var notification: PickerObservationToken?
         private var synchronizing = false
@@ -60,9 +61,17 @@ struct FontListView: NSViewRepresentable {
             update(); return scroll
         }
         func update() {
-            let changed = previousRows != model.rows || previousLanguage != model.languageID
+            // SwiftUI can coalesce a filter change and its reversal. Compare snapshots only when
+            // revisions were skipped. Navigation and a single changed revision both stay constant-time.
+            let rowsChanged =
+                previousRowsVersion.map { version in
+                    version != model.rowsVersion && (version &+ 1 == model.rowsVersion || previousRows != model.rows)
+                } ?? true
+            let changed = rowsChanged || previousLanguage != model.languageID
+            previousRowsVersion = model.rowsVersion
             if changed {
-                previousRows = model.rows; previousLanguage = model.languageID
+                previousRows = model.rows
+                previousLanguage = model.languageID
                 synchronizing = true; table.reloadData(); synchronizing = false
             }
             let current = model.rows.firstIndex { $0.id == model.currentRowID }
@@ -124,6 +133,11 @@ struct FontListView: NSViewRepresentable {
 
 @MainActor final class PickerTableView: NSTableView {
     weak var model: PickerModel?
+    private(set) var reloadCount = 0
+    override func reloadData() {
+        reloadCount += 1
+        super.reloadData()
+    }
     var visibleRowCount: Int {
         // An unattached AppKit view may report an unbounded visibleRect; use the viewport's actual height.
         let height = enclosingScrollView?.contentSize.height ?? bounds.height
