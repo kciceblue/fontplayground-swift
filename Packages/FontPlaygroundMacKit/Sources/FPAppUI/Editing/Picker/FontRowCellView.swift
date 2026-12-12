@@ -10,6 +10,31 @@ struct PickerRowMetrics {
     var family: CGFloat { 14 * scale }
     var detail: CGFloat { 11 * scale }
     var sample: CGFloat { 18 * scale }
+
+    struct Labels {
+        let namesWidth: CGFloat
+        let familyWidth: CGFloat
+        let tagWidth: CGFloat
+        let namesBaseline: CGFloat
+        let tagBaseline: CGFloat
+        let sampleBaseline: CGFloat
+    }
+
+    func labels(in bounds: CGRect, nativeWidth: CGFloat, tagWidth: CGFloat) -> Labels {
+        // A long reason can leave only an ellipsis for each name in a narrow sidebar.
+        // At larger sizes use the gap above the sample for a separate tag line.
+        let stacked = scale > 1 && tagWidth > 0
+        let content = max(0, bounds.width - 16)
+        let tag = min(tagWidth, stacked ? content : bounds.width * 0.6)
+        let available = max(0, content - (stacked || tag == 0 ? 0 : tag + 10))
+        let native = min(available * 0.4, nativeWidth)
+        return Labels(
+            namesWidth: available, familyWidth: max(0, available - (native > 0 ? native + 8 : 0)),
+            tagWidth: tag,
+            namesBaseline: bounds.height - (stacked ? 16 : 20) * scale,
+            tagBaseline: bounds.height - (stacked ? 32 : 20) * scale,
+            sampleBaseline: bounds.height - (stacked ? 54 : 49) * scale)
+    }
 }
 
 @MainActor final class FontRowCellView: NSTableCellView {
@@ -27,6 +52,7 @@ struct PickerRowMetrics {
         setAccessibilityElement(true)
         switch row {
         case .header(let header):
+            toolTip = nil
             if #available(macOS 26.0, *) {
                 setAccessibilityRole(.headingRole)
             } else {
@@ -35,10 +61,11 @@ struct PickerRowMetrics {
             setAccessibilityLabel(header.accessibilityLabel); setAccessibilityHelp(nil)
         case .family(let family):
             setAccessibilityRole(.cell)
-            setAccessibilityLabel(
-                PickerText.rowAccessibilityLabel(
-                    family: family.family, nativeName: family.nativeName, inRecipe: family.inRecipe,
-                    unavailableReason: family.unavailableReason))
+            let label = PickerText.rowAccessibilityLabel(
+                family: family.family, nativeName: family.nativeName, inRecipe: family.inRecipe,
+                unavailableReason: family.unavailableReason)
+            setAccessibilityLabel(label)
+            toolTip = metrics.scale > 1 ? label : nil
             setAccessibilityHelp(PickerText.sampleHelp(language.pickerSample))
         }
         needsDisplay = true
@@ -63,36 +90,35 @@ struct PickerRowMetrics {
                 ? .tertiaryLabelColor : selected ? .alternateSelectedControlTextColor : .labelColor
             let secondary: NSColor = selected ? .alternateSelectedControlTextColor : .secondaryLabelColor
             let tag = family.unavailableReason ?? (family.inRecipe ? PickerText.inYourFont : "")
-            let baseline = bounds.height - 20 * metrics.scale
             let detailFont = systemFont(metrics.detail)
-            let tagWidth = min(bounds.width * 0.6, width(tag, font: detailFont))
-            let available = max(0, bounds.width - 16 - (tag.isEmpty ? 0 : tagWidth + 10))
-            let nativeWidth =
-                family.nativeName.isEmpty ? 0 : min(available * 0.4, width(family.nativeName, font: detailFont))
-            let nameWidth = max(0, available - (nativeWidth == 0 ? 0 : nativeWidth + 8))
+            let layout = metrics.labels(
+                in: bounds, nativeWidth: family.nativeName.isEmpty ? 0 : width(family.nativeName, font: detailFont),
+                tagWidth: tag.isEmpty ? 0 : width(tag, font: detailFont))
             let nameFont = labelFont(family.family, face: family.face, size: metrics.family)
             draw(
-                family.family, font: nameFont, x: 8, baseline: baseline, width: nameWidth, colour: foreground,
+                family.family, font: nameFont, x: 8, baseline: layout.namesBaseline, width: layout.familyWidth,
+                colour: foreground,
                 context: context)
-            if nativeWidth > 0 {
-                let x = 8 + min(nameWidth, width(family.family, font: nameFont)) + 8
+            if !family.nativeName.isEmpty {
+                let x = 8 + min(layout.familyWidth, width(family.family, font: nameFont)) + 8
                 draw(
                     family.nativeName, font: labelFont(family.nativeName, face: family.face, size: metrics.detail),
                     x: x,
-                    baseline: baseline, width: available - (x - 8), colour: secondary, context: context)
+                    baseline: layout.namesBaseline, width: layout.namesWidth - (x - 8), colour: secondary,
+                    context: context)
             }
             if !tag.isEmpty {
                 let tagColour: NSColor =
                     family.unavailableReason != nil ? secondary : selected ? foreground : MixPalette.successText
                 draw(
-                    tag, font: detailFont, x: bounds.width - 8 - tagWidth, baseline: baseline,
-                    width: tagWidth, colour: tagColour, context: context)
+                    tag, font: detailFont, x: bounds.width - 8 - layout.tagWidth, baseline: layout.tagBaseline,
+                    width: layout.tagWidth, colour: tagColour, context: context)
             }
             let own = cache?.font(for: family.face, size: metrics.sample)
             drewInOwnFace = own != nil
             draw(
                 language.pickerSample, font: own ?? systemFont(metrics.sample), x: 8,
-                baseline: bounds.height - 49 * metrics.scale,
+                baseline: layout.sampleBaseline,
                 width: bounds.width - 16, colour: own == nil ? secondary : foreground, context: context)
         }
     }

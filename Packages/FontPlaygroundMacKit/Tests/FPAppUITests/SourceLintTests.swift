@@ -257,6 +257,8 @@ import Testing
             "Text(value).frame(height: 22, width: 42)",
             "SwiftUI.Text(value).frame(width: 42)",
             "SwiftUI.TextField(title, text: $draft).frame(width: 52)",
+            "Text(value).alert(title, isPresented: $show) { actions } message: { message }.frame(width: 42)",
+            "Text(value).alert(title, isPresented: $show)\n{ actions }\nmessage: { Text(details) }\n.frame(width: 42)",
         ] {
             #expect(Self.matches(fixedWidth, text: forbidden), "Expected L17 to reject: \(forbidden)")
         }
@@ -267,6 +269,7 @@ import Testing
             "Text(value).frame(minWidth: 22, minHeight: 22)",
             "Text(value).frame(minWidth: CGSize(width: 42, height: 22).width)",
             "MyTextField(title).frame(width: 42)",
+            "Text(value).alert(title, isPresented: $show) { actions } message: { Circle().frame(width: 42) }",
             "Canvas { _, _ in }.frame(width: 18, height: 8)",
             "Slider(value: $v, in: 10...96).frame(width: 140)",
             "Color.clear.frame(width: 0, height: 0)",
@@ -365,29 +368,49 @@ import Testing
     }
     /// Reads the modifier chain following a call whose opening `(` sits at `callOpen`.
     static func modifierChain(in chars: [Character], after callOpen: Int) -> [String] {
-        var index = balancedEnd(chars, from: callOpen)
-        while true {
-            var next = index
-            while next < chars.count && (chars[next] == " " || chars[next] == "\t") { next += 1 }
-            guard next < chars.count && chars[next] == "{" else { break }
-            index = balancedEnd(chars, from: next)
+        func skipSpace(_ index: inout Int) {
+            while index < chars.count && chars[index].isWhitespace { index += 1 }
         }
+        // A modifier can continue after any number of labeled trailing closures.
+        func afterClosures(_ end: Int) -> Int {
+            var start = end
+            skipSpace(&start)
+            guard start < chars.count && chars[start] == "{" else { return end }
+            var index = balancedEnd(chars, from: start)
+            while index < chars.count {
+                var next = index
+                skipSpace(&next)
+                guard next < chars.count, chars[next].isLetter || chars[next] == "_" else { break }
+                while next < chars.count && (chars[next].isLetter || chars[next].isNumber || chars[next] == "_") {
+                    next += 1
+                }
+                skipSpace(&next)
+                guard next < chars.count, chars[next] == ":" else { break }
+                next += 1
+                skipSpace(&next)
+                guard next < chars.count, chars[next] == "{" else { break }
+                index = balancedEnd(chars, from: next)
+            }
+            return index
+        }
+        var index = afterClosures(balancedEnd(chars, from: callOpen))
         var modifiers: [String] = []
         while true {
             var start = index
-            while start < chars.count && chars[start].isWhitespace { start += 1 }
+            skipSpace(&start)
             guard start < chars.count && chars[start] == "." else { break }
             index = start + 1
-            while index < chars.count && chars[index].isWhitespace { index += 1 }
+            skipSpace(&index)
             while index < chars.count && (chars[index].isLetter || chars[index].isNumber || chars[index] == "_") {
                 index += 1
             }
             while true {
                 var next = index
-                while next < chars.count && (chars[next] == " " || chars[next] == "\t") { next += 1 }
-                guard next < chars.count && (chars[next] == "(" || chars[next] == "{") else { break }
+                skipSpace(&next)
+                guard next < chars.count && chars[next] == "(" else { break }
                 index = balancedEnd(chars, from: next)
             }
+            index = afterClosures(index)
             modifiers.append(String(chars[start..<index]))
         }
         return modifiers
