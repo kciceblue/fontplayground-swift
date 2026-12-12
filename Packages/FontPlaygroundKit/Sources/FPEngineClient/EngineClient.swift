@@ -59,9 +59,16 @@ extension EngineRunning {
                 continuation.finish()
             } catch { continuation.finish(throwing: error) }
         }
-        continuation.onTermination = { _ in worker.cancel() }
+        // The deadline continuation can run this callback synchronously. A helper or
+        // decorator may still be holding its startup lock when cancellation arrives.
+        let requestCancellation: @Sendable () -> Void = {
+            DispatchQueue.global(qos: .userInitiated).async { worker.cancel() }
+        }
+        continuation.onTermination = { reason in
+            if case .cancelled = reason { requestCancellation() }
+        }
         return EngineOperation(events: events) {
-            worker.cancel()
+            requestCancellation()
             if waitForExit { await worker.value }
         }
     }

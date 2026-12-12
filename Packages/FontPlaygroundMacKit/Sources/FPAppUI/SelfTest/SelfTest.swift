@@ -127,7 +127,14 @@ final class SelfTestRoots: Sendable {
                     continue
                 }
                 let descriptor = open(path, O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
-                guard descriptor >= 0 else { continue }
+                guard descriptor >= 0 else {
+                    let code = errno
+                    if code != EWOULDBLOCK && code != ENOENT {
+                        let reason = String(cString: strerror(code))
+                        AppLog.selfTest.error("Couldn't open self-test cleanup marker: \(reason, privacy: .public)")
+                    }
+                    continue
+                }
                 defer { close(descriptor) }
                 do { try FileManager.default.removeItem(at: root) } catch {
                     AppLog.selfTest.error(

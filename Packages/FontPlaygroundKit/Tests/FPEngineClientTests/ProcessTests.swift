@@ -426,6 +426,63 @@ struct ProcessTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: area.output.path).isEmpty)
     }
 
+    @Test(arguments: [false, true]) func retainedStreamCancelsWhileConsumerHandlesAnEvent(forge: Bool) async throws {
+        let area = try TestArea()
+        defer { area.remove() }
+        let processing = Locked(false)
+        let client: any EngineRunning = EngineClient(configuration: area.configuration("slow"))
+        if forge {
+            try await cancelDuringDelivery(client.forge(area.request()), processing: processing, area: area)
+        } else {
+            try await cancelDuringDelivery(client.scan(files: []), processing: processing, area: area)
+        }
+    }
+
+    private func cancelDuringDelivery<Event: Sendable>(
+        _ stream: AsyncThrowingStream<Event, any Error>, processing: Locked<Bool>, area: TestArea
+    ) async throws {
+        defer { withExtendedLifetime(stream) {} }
+        let task = Task {
+            for try await _ in stream {
+                processing.update { $0 = true }
+                while !Task.isCancelled { await Task.yield() }
+            }
+        }
+        try await eventually { processing.read() }
+        task.cancel()
+        try await task.value
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while !area.recorded().contains("TERM") && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(area.recorded().contains("TERM"))
+    }
+
+    @Test func native7HelloCancellationReturnsWhileStartupOwnsTheLock() async throws {
+        let area = try TestArea()
+        defer { area.remove() }
+        let held = Locked(false), exited = Locked(false)
+        let release = DispatchSemaphore(value: 0)
+        var configuration = area.configuration("hello_slow")
+        configuration.processObserver = { event in
+            if case .launched = event {
+                held.update { $0 = true }
+                _ = release.wait(timeout: .now() + 2)
+            }
+            if case .exited = event { exited.update { $0 = true } }
+        }
+        let client = EngineClient(configuration: configuration)
+        let task = Task { try await client.hello() }
+        try await eventually { held.read() }
+        let start = ContinuousClock.now
+        task.cancel()
+        let elapsed = start.duration(to: .now)
+        release.signal()
+        #expect(elapsed < .milliseconds(50))
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(exited.read())
+    }
+
     @Test func native7CancellationWhileHandlingAnEventWaitsForCleanup() async throws {
         let area = try TestArea()
         defer { area.remove() }

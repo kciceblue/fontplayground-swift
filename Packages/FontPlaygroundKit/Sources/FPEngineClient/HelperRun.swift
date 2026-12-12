@@ -59,7 +59,7 @@ final class HelperRun: @unchecked Sendable {
 
     func start() {
         lock.lock()
-        guard !completed else { lock.unlock(); return }
+        guard !completed, !cancelled else { lock.unlock(); return }
         started = true
         let child = Process()
         let input = Pipe(), output = Pipe(), errors = Pipe()
@@ -105,12 +105,25 @@ final class HelperRun: @unchecked Sendable {
     }
 
     func cancel() {
-        lock.withLock {
-            guard !completed, !terminal else { return }
+        // Process.run and directory creation may still own the lock. Never make a task's
+        // synchronous cancellation handler wait for startup to return.
+        guard lock.try() else {
+            Self.cleanupQueue.async { [self] in
+                lock.lock()
+                cancelAndUnlock()
+            }
+            return
+        }
+        cancelAndUnlock()
+    }
+
+    private func cancelAndUnlock() {
+        if !completed && !terminal {
             cancelled = true
             if !started { exited = true; stdoutEOF = true; stderrEOF = true }
             terminateLocked()
         }
+        lock.unlock()
         finishIfReady()
     }
 
