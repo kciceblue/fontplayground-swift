@@ -826,6 +826,34 @@ def test_repair_normalizes_nonempty_zero_contour_record(tmp_path: Path) -> None:
         assert saved["glyf"][name].numberOfContours == 0
 
 
+@pytest.mark.parametrize(
+    ("flags", "short", "dx", "dy"),
+    [
+        (0x3F, True, (10, 20, 30, 40), (7, 18, 29, 40)),
+        (0x0F, True, (9, 19, 29, 39), (11, 21, 31, 41)),
+        (0x09, False, (300, 800, -1500, 500), (-400, -700, 1800, -450)),
+    ],
+)
+def test_repair_repeated_deltas_match_recalculation(tmp_path: Path, flags, short, dx, dy) -> None:
+    import struct
+
+    src = build_font(tmp_path / "runs.ttf", "Runs", "Regular", cps("ab"))
+    stale = tmp_path / "stale.ttf"
+    repaired = tmp_path / "repaired.ttf"
+    reference = tmp_path / "reference.ttf"
+    with TTFont(src, recalcBBoxes=False) as font:
+        # Four on-curve points and one repeated flag. Signed runs reach both extrema before the last point.
+        header = struct.pack(">hhhhhHHBB", 1, 0, 0, 0, 0, 3, 0, flags, 3)
+        font["glyf"].glyphs[glyph_name(ord("a"))].data = header + struct.pack(">8B" if short else ">8h", *dx, *dy)
+        font.save(stale)
+    with TTFont(stale, recalcBBoxes=False) as font:
+        repair_bounds_and_maxp(font)
+        font.save(repaired)
+    _save_reference_with_recalc(stale, reference)
+    assert _glyph_bounds_snapshot(repaired) == _glyph_bounds_snapshot(reference)
+    assert _metrics_snapshot(repaired) == _metrics_snapshot(reference)
+
+
 def test_repair_rejects_truncated_repeated_deltas(tmp_path: Path) -> None:
     import struct
 
