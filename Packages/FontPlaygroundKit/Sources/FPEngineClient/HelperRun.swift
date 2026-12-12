@@ -117,6 +117,7 @@ final class HelperRun: @unchecked Sendable {
     private func readStdout(_ handle: FileHandle) {
         defer { try? handle.close() }
         var framer = LineFramer()
+        let decoder = EventDecoder()
         while true {
             let data = handle.availableData
             if data.isEmpty { break }
@@ -124,7 +125,7 @@ final class HelperRun: @unchecked Sendable {
             do {
                 let lines = try framer.append(data)
                 lock.withLock { partialLine = framer.hasPartialLine }
-                for line in lines { receive(line) }
+                for line in lines { receive(line, decoder: decoder) }
             } catch {
                 reject(.protocolViolation("line longer than 32 MiB", stderrTail: ""))
             }
@@ -165,7 +166,7 @@ final class HelperRun: @unchecked Sendable {
         finishIfReady()
     }
 
-    private func receive(_ line: Data) {
+    private func receive(_ line: Data, decoder: EventDecoder) {
         let ignore = lock.withLock {
             if completed || terminal || cancelled || failure != nil || timedOut != nil { return true }
             if command == "scan" { resetDeadlineLocked() }
@@ -173,7 +174,7 @@ final class HelperRun: @unchecked Sendable {
         }
         if ignore { return }
         do {
-            guard let event = try EventDecoder().decode(line, command: command) else {
+            guard let event = try decoder.decode(line, command: command) else {
                 // Skipped for forward compatibility, but always counted: the log handler is optional.
                 onSkippedEvent()
                 log("ignored unknown event type")

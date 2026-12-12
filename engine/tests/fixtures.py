@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 from fontTools.fontBuilder import FontBuilder
@@ -13,6 +16,7 @@ from fontTools.ttLib.tables._n_a_m_e import makeName
 from fontTools.ttLib.tables.TupleVariation import TupleVariation
 
 from fpengine.face import FontFace
+from fpengine.records import ranges
 
 STEM, HEIGHT, LSB = 100, 700, 50
 
@@ -152,7 +156,7 @@ def fake_face(
         italic=False,
         upem=upem,
         glyph_count=len(codepoints) + 1,
-        codepoints=frozenset(codepoints),
+        codepoint_ranges=tuple((lo, hi) for lo, hi in ranges(codepoints)),
         embedding=embedding,
         has_color=has_color,
         size=1,
@@ -162,3 +166,25 @@ def fake_face(
 
 def cps(text: str) -> set[int]:
     return {ord(c) for c in text}
+
+
+# The tripwire goes in before fpengine is imported: a `from fontTools.unicodedata import script` binding (the old
+# group_of) would keep the real lookup if the module attribute were patched afterwards, and the guard would pass.
+_NO_SCRIPT_LOOKUP = """
+import fontTools.unicodedata
+
+
+def unexpected_lookup(*args):
+    raise AssertionError("script grouping must bisect precomputed ranges, not call unicodedata.script per code point")
+
+
+fontTools.unicodedata.script = unexpected_lookup
+"""
+
+
+def run_without_script_lookup(body: str, *args: str) -> None:
+    """Run `body` in a fresh interpreter where fontTools.unicodedata.script raises; fail with its stderr."""
+    run = subprocess.run(
+        [sys.executable, "-c", _NO_SCRIPT_LOOKUP + textwrap.dedent(body), *args], capture_output=True, text=True
+    )
+    assert run.returncode == 0, run.stderr
