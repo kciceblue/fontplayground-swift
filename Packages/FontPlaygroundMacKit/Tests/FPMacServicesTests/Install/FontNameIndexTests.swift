@@ -499,8 +499,11 @@ extension InstallationIntegration {
                 url, domain in
                 let entries = SystemFontNameSource.extractEntries(at: url, domain: domain).entries
                 var first = Array(entries.prefix(1))
-                if expanded, var instance = first.first {
-                    instance.postscriptName += "-NamedInstance"
+                if expanded, var instance = first.first, let other = entries.last {
+                    instance.postscriptName = other.postscriptName
+                    // The name is shared, but the instance still has the first
+                    // face's underlying name table.
+                    #expect(instance.tablePostscriptName != other.postscriptName)
                     first.append(instance)
                 }
                 return (first, true)
@@ -538,6 +541,20 @@ extension InstallationIntegration {
             for code in [EACCES, EIO, ENOENT] {
                 #expect(InstallerPathState.unavailable(code).validationError(for: stamp) == code)
             }
+        }
+
+        @Test func completeRegisteredSuitcaseCanHaveAnEmptyDataFork() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = f.root.appendingPathComponent("Resource.dfont")
+            try Data().write(to: file, options: .atomic)
+            let registry = FakeRegistry()
+            registry.files = [.init(path: file.path, postscriptNames: [f.query.postscriptName])]
+            // Model the complete metadata CoreText supplies from the resource fork.
+            let metadata = SystemFontNameSource.extractEntries(at: try f.source(), domain: .other)
+            let source = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts) {
+                _, _ in metadata
+            }
+            #expect(try source.nameEntries().map(\.postscriptName) == [f.query.postscriptName])
         }
 
         @Test func headerReadFailureKeepsTheOriginalFileError() throws {

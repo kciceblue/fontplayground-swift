@@ -124,7 +124,9 @@ public struct SystemFontNameSource: FontNameSource {
         // A parent can be a link even when the final component is a directory.
         // Always enumerate the verified physical destination.
         let resolved = folder.resolvingSymlinksInPath()
-        guard InstallerPathState(resolved.path) == captured else { throw failure(EAGAIN) }
+        if let code = InstallerPathState(resolved.path).validationError(for: InstallerFileStat(root)) {
+            throw failure(code)
+        }
         return resolved
     }
 
@@ -155,6 +157,7 @@ public struct SystemFontNameSource: FontNameSource {
         }
         for index in parsed.entries.indices {
             parsed.entries[index].path = candidate.path
+            parsed.entries[index].tablePostscriptName = nil
         }
         return (parsed.entries, parsed.complete, probe)
     }
@@ -190,7 +193,14 @@ public struct SystemFontNameSource: FontNameSource {
         func number(_ bytes: Data, at offset: Int, width: Int = 4) -> Int {
             bytes[offset..<(offset + width)].reduce(0) { ($0 << 8) | Int($1) }
         }
-        let header = try readBytes(0, 12)
+        // CoreText can get a registered suitcase's descriptors and names
+        // from its resource fork even when the data fork is empty.
+        guard stamp.size >= 4 else { return !entries.isEmpty }
+        let header = try readBytes(0, min(12, Int(stamp.size)))
+        guard MacServicesConstants.sfntMagics.contains(UInt32(number(header, at: 0))) else {
+            return !entries.isEmpty
+        }
+        guard header.count == 12 else { return false }
         let collection = header.prefix(4) == Data("ttcf".utf8)
         let offsets: [Int]
         if collection {
@@ -199,12 +209,14 @@ public struct SystemFontNameSource: FontNameSource {
             let raw = try readBytes(12, 4 * count)
             offsets = (0..<count).map { number(raw, at: 4 * $0) }
         } else {
-            guard MacServicesConstants.sfntMagics.contains(UInt32(number(header, at: 0))) else {
-                return !entries.isEmpty
-            }
             offsets = [0]
         }
-        var available = Dictionary(grouping: entries, by: \.postscriptName).mapValues(\.count)
+        // CoreText can put variation attributes on the base descriptor too.
+        // Attribute a descriptor to the original face using its own name table.
+        var available = Dictionary(
+            grouping: entries.filter { $0.postscriptName == $0.tablePostscriptName }, by: \.postscriptName
+        )
+        .mapValues(\.count)
         for offset in offsets {
             let sfnt = try collection ? readBytes(offset, 12) : header
             let tables = number(sfnt, at: 4, width: 2)
@@ -457,7 +469,7 @@ public struct SystemFontNameSource: FontNameSource {
     }
     static func extractEntries(at url: URL, domain: FontDomain) -> ParsedNames {
         var complete = true
-        var tables: [Data: (families: Set<String>, fullNames: Set<String>)] = [:]
+        var tables: [Data: (families: Set<String>, fullNames: Set<String>, postscript: String?)] = [:]
         var result: [FontNameEntry] = []
         for descriptor in CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] ?? [] {
             func string(_ key: CFString) -> String {
@@ -465,13 +477,14 @@ public struct SystemFontNameSource: FontNameSource {
             }
             let font = CTFontCreateWithFontDescriptor(descriptor, 0, nil)
             let data = CTFontCopyTable(font, CTFontTableTag(kCTFontTableName), []) as Data?
-            var keys: (families: Set<String>, fullNames: Set<String>) = ([], [])
+            var keys: (families: Set<String>, fullNames: Set<String>, postscript: String?) = ([], [], nil)
             if let data {
                 if let cached = tables[data] {
                     keys = cached
                 } else {
                     if let parsed = try? NameTable.conflictNameKeys(in: data, fold: Self.fold) {
-                        keys = parsed
+                        let base = try? NameTable(data: data, nameIDs: [6]).preferred(nameID: 6)
+                        keys = (parsed.families, parsed.fullNames, base)
                     } else {
                         complete = false
                     }
@@ -484,11 +497,12 @@ public struct SystemFontNameSource: FontNameSource {
             let familyKey = Self.fold(family); let fullKey = Self.fold(full)
             if !familyKey.isEmpty { keys.families.insert(familyKey) }
             if !fullKey.isEmpty { keys.fullNames.insert(fullKey) }
-            result.append(
-                .init(
-                    path: url.path, domain: domain, postscriptName: string(kCTFontNameAttribute),
-                    familyKeys: keys.families, fullNameKeys: keys.fullNames,
-                    displayFamily: family, displayStyle: string(kCTFontStyleNameAttribute), displayFullName: full))
+            var entry = FontNameEntry(
+                path: url.path, domain: domain, postscriptName: string(kCTFontNameAttribute),
+                familyKeys: keys.families, fullNameKeys: keys.fullNames,
+                displayFamily: family, displayStyle: string(kCTFontStyleNameAttribute), displayFullName: full)
+            entry.tablePostscriptName = keys.postscript
+            result.append(entry)
         }
         return (result, complete && !result.isEmpty)
     }
