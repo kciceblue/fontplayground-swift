@@ -88,6 +88,7 @@ public struct PreviewPane: View {
             }
         }.fixedSize(horizontal: true, vertical: false).help(Text(PreviewText.sampleHelp))
             .accessibilityLabel(Text(PreviewText.sampleText)).accessibilityValue(Text(label))
+            .accessibilityInputLabels(PreviewText.sampleInputLabels(label).map { Text($0) })
     }
 }
 
