@@ -526,11 +526,12 @@ A list inside a notice joins names with ", " and puts each name in “ ”. Name
 | L1 | a string literal as the first argument of `Text(`, `Button(`, `Label(`, `Toggle(`, `Picker(`, `TextField(`, `Section(`, `Menu(`, `Stepper(`, `LabeledContent(`, `Link(`, `CommandMenu(`, or of `.help(`, `.accessibilityLabel(`, `.accessibilityHint(`, `.accessibilityValue(`, `.alert(`, `.confirmationDialog(`. Regex: `\b(Text|Button|…)\(\s*"` and `\.(help|accessibilityLabel|…)\(\s*"`. `Text(verbatim:` is allowed | nowhere | 507 |
 | L2 | `String(localized:` without `bundle: .module` in the same call; `NSLocalizedString(` | nowhere | 507 |
 | L4 | `Image(systemName:` with no `.accessibilityLabel(` or `.accessibilityHidden(true)` within the next 3 lines, unless it is the image of a `Label(` | `Shared/Symbols.swift` | 507 |
-| L8 | `IconButton(` whose `label:` is `""` | nowhere | 507 |
+| L8 | `IconButton(` or `IconMenu(` whose `label:` is `""` | nowhere | 507 |
 | L9 | `EnglishText.` and `.englishText` (FPCore / FPMacServices English; §S8) | nowhere in `Sources/FPAppUI` (`ModelText` builds its own catalog strings; tests are not linted and may call both) | 507 |
+| L11 | an icon-only borderless control: `.buttonStyle(.borderless)` or `.buttonStyle(BorderlessButtonStyle())` within 6 lines after `Image(systemName:` or `.labelStyle(.iconOnly)`. Use `IconButton` or `IconMenu` (§S11), which carry the 24 × 24 pt target. Text-only borderless buttons are allowed | `Shared/Symbols.swift` | after 1.0 |
 
   L1, L2, L4, L8 and L9 come in with WP-507, after WP-502–506 have landed, so the wave-10 WPs can follow ui-editing.md as written, and WP-507 converts what remains. WP-501's own code already follows L1, L2, L4 and L8. Every rule has a built-in positive snippet (it must match) and a negative snippet (it must not match), so a broken regex can't pass silently.
-- **Lint mechanics.** `SourceLintTests` finds the sources with `URL(fileURLWithPath: #filePath)`: three `deletingLastPathComponent()` calls reach `Packages/FontPlaygroundMacKit`, and the sources are under `Sources/FPAppUI`. It removes `//` comments (outside string literals) and `/* … */` blocks before matching. "Within the next 3 lines" (L4) counts physical lines after the match. The rules are a `[LintRule]` table (`id`, `pattern: Regex`, `allowedFiles: Set<String>`, `positive: String`, `negative: String`), with balanced initializer scanning for the L4 `Label` exception and L8 nested `IconButton` arguments; regular expressions alone cannot reliably delimit these calls.
+- **Lint mechanics.** `SourceLintTests` finds the sources with `URL(fileURLWithPath: #filePath)`: three `deletingLastPathComponent()` calls reach `Packages/FontPlaygroundMacKit`, and the sources are under `Sources/FPAppUI`. It removes `//` comments (outside string literals) and `/* … */` blocks before matching. "Within the next 3 lines" (L4) counts physical lines after the match. The rules are a `[LintRule]` table (`id`, `pattern: Regex`, `allowedFiles: Set<String>`, `positive: String`, `negative: String`), with balanced initializer scanning for the L4 `Label` exception and L8 nested `IconButton` / `IconMenu` arguments; regular expressions alone cannot reliably delimit these calls.
 
 ### S9. Colour-by-font and missing-character colours (applied by WP-507)
 
@@ -597,13 +598,19 @@ Every material line is followed by its own warning lines. `ReportText.failure(me
 ### S11. Symbols (`Shared/Symbols.swift`)
 
 ```swift
+/// The smallest pointer target for an icon-only control, in points (WCAG 2.2 SC 2.5.8).
+public enum AccessibleIconTarget { public static let minimumSize: CGFloat = 24 }
 /// An icon-only button. The label is required: VoiceOver reads it, and the tooltip shows it (UI-13).
 public struct IconButton: View { public init(symbol: String, label: String, action: @escaping () -> Void) }
+/// An icon-only pull-down menu, with the same label rules as `IconButton`.
+public struct IconMenu<Content: View>: View {
+    public init(symbol: String, label: String, @ViewBuilder content: () -> Content)
+}
 /// A decorative icon, hidden from accessibility (for example the tone icon next to status text).
 public struct DecorativeSymbol: View { public init(_ symbol: String) }
 ```
 
-`IconButton` applies `.accessibilityLabel(Text(label))` and `.help(Text(label))`, uses `.buttonStyle(.borderless)`, and never changes the cursor.
+`IconButton` and `IconMenu` apply `.accessibilityLabel(Text(label))` and `.help(Text(label))`, and never change the cursor. The symbol inside each gets `.frame(minWidth: 24, minHeight: 24)` and `.contentShape(Rectangle())`, so the whole 24 × 24 pt square takes clicks, not just the glyph. `IconButton` uses `.buttonStyle(.borderless)`; its NSButton grows to the label's frame. `IconMenu` uses `.menuStyle(.button)`, `.buttonStyle(.plain)` and `.menuIndicator(.hidden)`. With `.borderless`, SwiftUI backs a menu with an NSPopUpButton that draws the label as a 15 pt image and ignores its frame, which leaves a 21 × 15 pt target. `.plain` draws the same glyph in the same colour. `IconTargetSizeTests` hosts each control off-screen in a 24 × 24 pt window. It checks the fitting size, and that every point of the square reaches the same AppKit view as a click on the glyph. Lint L11 (§S8) keeps new icon-only borderless controls in this file.
 
 ### S12. Test support
 
@@ -1931,7 +1938,7 @@ make app
 | Advanced "Drawn by" picker | pop-up button | the script label | value: the current choice | 506 |
 
 Rules:
-- Every icon-only control either is an `IconButton` (§S11) or carries an `.accessibilityLabel`.
+- Every icon-only control either is an `IconButton` or `IconMenu` (§S11) or carries an `.accessibilityLabel`.
 - Every decorative image is a `DecorativeSymbol` or has `.accessibilityHidden(true)`.
 - SwiftUI section headers get `.accessibilityAddTraits(.isHeader)`. The AppKit picker uses the native heading role on macOS 26+, when that API is available; earlier supported systems retain its labelled static-text role. VoiceOver behavior is still verified manually.
 
