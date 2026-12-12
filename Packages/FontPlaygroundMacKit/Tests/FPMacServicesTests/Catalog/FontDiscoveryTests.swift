@@ -128,6 +128,23 @@ struct FontDiscoveryTests {
         #expect(result.registryIdentities[present]?.identity == DiscoveredFileStamp(valid.path)?.identity)
     }
 
+    @Test func laterNoncollidingAliasCarriesTheOriginalRegistration() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let nfc = f.root.path + "/Caf\u{e9}.ttf", nfd = nfc.decomposedStringWithCanonicalMapping
+        f.registry.files = [
+            .init(path: nfc, postscriptNames: ["First"]), .init(path: nfd, postscriptNames: ["Second"]),
+        ]
+        let discovery = FontDiscovery(registry: f.registry, configuration: f.configuration) { path in
+            if path.utf8.elementsEqual(nfc.utf8) { return FolderWalker.defaultStat(a.path) }
+            if path.utf8.elementsEqual(nfd.utf8) { return FolderWalker.defaultStat(b.path) }
+            return FolderWalker.defaultStat(path)
+        }
+        let result = discovery.discover(extraFolders: [f.fonts])
+        #expect(result.files.first { $0.path == b.path }?.registeredPostscriptNames == ["Second"])
+        #expect(result.issues.isEmpty)
+    }
+
     @Test func normalizationCollisionIsReportedBeforeScan() throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")

@@ -87,6 +87,7 @@ struct FontDiscovery: Sendable {
         // point in time, before deduplication, so two aliases can legitimately diverge.
         let cache = PathStatCache(statPath: statPath)
         var registeredIDs: Set<DiscoveredFileStamp.Identity> = []
+        var collisions: [(identity: DiscoveredFileStamp.Identity, path: String, names: [String])] = []
         var positions: [DiscoveredFileStamp.Identity: Int] = [:]
         var represented: Set<String> = []
         var locations: [Data: Bool] = [:]
@@ -123,9 +124,7 @@ struct FontDiscovery: Sendable {
             // FaceKey and the persisted cache use Swift String equality. Report a second
             // distinct inode with a canonically equal path instead of mixing their faces.
             guard represented.insert(path).inserted else {
-                if failed.insert(Data(path.utf8)).inserted {
-                    result.issues.append(Self.discoveryFailure(path, status: -1, errno: EEXIST))
-                }
+                collisions.append((stamp.identity, path, candidate.names))
                 continue
             }
             let url = URL(fileURLWithPath: path)
@@ -143,6 +142,19 @@ struct FontDiscovery: Sendable {
                     origin: .classify(
                         path: path, isInsideUserFolder: user, isRegistered: registeredIDs.contains(stamp.identity)),
                     stamp: stamp, registeredPostscriptNames: candidate.names, spellings: [path]))
+        }
+        // Another hard link can represent the file under a noncolliding spelling.
+        // Its registrations still belong to that identity on hit-only refreshes.
+        for item in collisions {
+            if let index = positions[item.identity] {
+                var seen = Set(result.files[index].registeredPostscriptNames)
+                result.files[index].registeredPostscriptNames += item.names.filter { seen.insert($0).inserted }
+                if !result.files[index].spellings.contains(where: { $0.utf8.elementsEqual(item.path.utf8) }) {
+                    result.files[index].spellings.append(item.path)
+                }
+            } else if failed.insert(Data(item.path.utf8)).inserted {
+                result.issues.append(Self.discoveryFailure(item.path, status: -1, errno: EEXIST))
+            }
         }
         var registryIdentities = RegistryIdentities()
         let registryPaths = snapshot.registeredFontFiles.map(\.path) + snapshot.registeredFaces.compactMap(\.path)

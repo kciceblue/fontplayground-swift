@@ -74,18 +74,25 @@ public actor CatalogStore: FontCataloging {
                 }
             }
         }
-        mutating func reconcileRegistrations() {
+        mutating func reconcileRegistrations(using probes: PathStatCache? = nil) {
             // A recovered path is still missing from this snapshot until we have its
             // record. A new stat alone cannot supply the helper's result.
             if !registryIssues.isEmpty || !transientIssues.isEmpty {
-                let represented = Set(files.map(\.stamp.identity))
+                let represented = Set(files.map(\.stamp))
+                let identities = Set(represented.map(\.identity))
                 func unresolved(_ key: Data) -> Bool {
                     let path = String(decoding: key, as: UTF8.self)
                     if skipped.contains(where: { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(key) }) {
                         return false
                     }
-                    guard let identity = registryIdentities[path]?.identity else { return true }
-                    return !represented.contains(identity)
+                    if let registered = registryIdentities[path] {
+                        guard let identity = registered.identity else { return true }
+                        return !identities.contains(identity)
+                    }
+                    // A walked spelling can return under another live winner.
+                    // Only clear its issue when its current stamp also matches.
+                    guard let probes, case .regular(let stamp) = probes.stat(path) else { return true }
+                    return !represented.contains(stamp)
                 }
                 registryIssues = registryIssues.filter { unresolved($0.key) }
                 transientIssues = transientIssues.filter { unresolved($0.key) }
@@ -400,6 +407,8 @@ public actor CatalogStore: FontCataloging {
                 }
                 try Task.checkCancellation()
                 working.refreshIdentities(using: probes.stat)
+                working.reconcileRegistrations(using: probes)
+            } else {
                 working.reconcileRegistrations()
             }
             cache?.prune(keeping: Set(working.files.map(\.path)))
@@ -431,14 +440,19 @@ public actor CatalogStore: FontCataloging {
             // target of each registry path, including aliases of the path chosen by discovery.
             let probes = PathStatCache(statPath: statPath)
             working.refreshIdentities(using: probes.stat)
-            let finishedPaths = Set(completed.map(\.path))
             let finishedIDs = Set(completed.map(\.stamp.identity))
+            let finished = partial.files.filter { finishedIDs.contains($0.stamp.identity) }
+            let finishedPaths = Set(completed.map(\.path)).union(finished.map(\.path))
+            let recoveredIDs = Set(finished.map(\.stamp.identity))
             working.discard(
                 Set(
                     working.files.filter {
-                        finishedPaths.contains($0.path) || finishedIDs.contains($0.stamp.identity)
+                        // Keep an earlier live spelling when recovery of a
+                        // different spelling of this file was interrupted.
+                        finishedPaths.contains($0.path) || recoveredIDs.contains($0.stamp.identity)
+                            || (finishedIDs.contains($0.stamp.identity) && probes.stat($0.path).stamp != $0.stamp)
                     }.map(\.path)))
-            for file in partial.files where finishedIDs.contains(file.stamp.identity) {
+            for file in finished {
                 // The last batch or recovery could have been blocked for a long
                 // time. Only commit earlier completions that are still current.
                 let outcome = probes.stat(file.path)
@@ -452,7 +466,7 @@ public actor CatalogStore: FontCataloging {
                 working.faces[file.path] = partial.faces[file.path];
                 working.errors[file.path] = partial.errors[file.path]
             }
-            working.reconcileRegistrations()
+            working.reconcileRegistrations(using: probes)
             publish(buildSnapshot(complete: false, activity: .idle))
             if !completed.isEmpty && cache?.isDirty == true { saveCache() }
             throw CancellationError()
@@ -727,8 +741,7 @@ public actor CatalogStore: FontCataloging {
         // Discovery may retain a registry symlink instead of this path. Follow it again: a
         // symlink follows a replacement, whereas a hard link can still name the old file.
         let replaced = working.files.filter { old in
-            old.stamp.identity == stamp.identity || old.path == path
-                || probes.stat(old.path).stamp?.identity == stamp.identity
+            old.stamp.identity == stamp.identity || old.path == path || probes.stat(old.path).stamp != old.stamp
         }
         if case .regular(let current) = probes.stat(path), current == stamp {
             file.spellings = await removeRecords(
@@ -749,7 +762,7 @@ public actor CatalogStore: FontCataloging {
         }
         await revalidateWinners(using: probes, scan: scanForNote)
         working.refreshIdentities(using: probes.stat)
-        working.reconcileRegistrations()
+        working.reconcileRegistrations(using: probes)
         publish(buildSnapshot(complete: true, activity: .idle))
         if cache?.isDirty == true { saveCache() }
         return snapshot
@@ -760,9 +773,11 @@ public actor CatalogStore: FontCataloging {
     private func applyRemoval(_ fileURL: URL) async -> CatalogSnapshot {
         let probes = PathStatCache(statPath: statPath)
         let path = fileURL.standardized.path(percentEncoded: false), identity = probes.stat(path).stamp?.identity
+        // A rename can displace another winner at the same time. Recover all
+        // affected identities together so a stale path never reserves a live one.
         let removed = working.files.filter { old in
             old.path.utf8.elementsEqual(path.utf8) || old.stamp.identity == identity
-                || (old.orderedPaths.contains(path) && probes.stat(old.path).stamp == nil)
+                || probes.stat(old.path).stamp != old.stamp
         }
         _ = await removeRecords(removed, replacing: path, identity: identity, using: probes, scan: scanForNote)
         for index in working.files.indices {
@@ -773,7 +788,7 @@ public actor CatalogStore: FontCataloging {
         if !working.files.contains(where: { $0.path == path }) { cache?.removeValues(forKeys: [path]) }
         await revalidateWinners(using: probes, scan: scanForNote)
         working.refreshIdentities(using: probes.stat, removing: path)
-        working.reconcileRegistrations()
+        working.reconcileRegistrations(using: probes)
         publish(buildSnapshot(complete: snapshot.isComplete, activity: .idle))
         if cache?.isDirty == true { saveCache() }
         return snapshot

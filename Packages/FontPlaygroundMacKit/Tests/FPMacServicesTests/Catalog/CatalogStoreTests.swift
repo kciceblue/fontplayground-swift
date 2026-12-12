@@ -782,15 +782,45 @@ struct CatalogStoreTests {
         #expect(recovered.counts.unreadableFiles == 0 && recovered.counts.files == 2)
     }
 
+    @Test func renameOverAnExistingWinnerRecoversTheMovedFont() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        try FileManager.default.removeItem(at: b)
+        try FileManager.default.moveItem(at: a, to: b)
+        let moved = await store.noteRemoved(a)
+        #expect(moved.counts.files == 1 && moved.faces.map(\.path) == [b.path])
+        #expect(moved.counts.unreadableFiles == 0)
+        #expect(try Set(f.entries().keys) == [b.path])
+    }
+
+    @Test func recoveredWalkedAliasClearsItsIssueViaAnotherSpelling() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = f.fonts.appendingPathComponent("B.ttf"),
+            c = f.fonts.appendingPathComponent("C.ttf")
+        for link in [b, c] { try FileManager.default.linkItem(at: a, to: link) }
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        for link in [a, b] { try FileManager.default.removeItem(at: link) }
+        #expect(await store.noteRemoved(a).counts.unreadableFiles == 1)
+        try FileManager.default.linkItem(at: c, to: b)
+        let recovered = try await store.noteInstalled(c)
+        #expect(recovered.counts.files == 1 && recovered.counts.unreadableFiles == 0)
+    }
+
     @Test func cancellationRetainsAlreadyRecoveredSurvivors() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        await f.engine.resetCalls()
+        try Data([0, 1, 0, 0, 7]).write(to: a, options: .atomic)
         let links = [a, b].map { f.root.appendingPathComponent($0.lastPathComponent) }
         for (link, file) in zip(links, [a, b]) {
             try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
         }
         f.registry.files = links.map { .init(path: $0.path, postscriptNames: []) }
-        let store = await f.store()
         await f.engine.blockNextScan()
         let pending = Task { try await store.refresh(.full) }
         try await eventually { await f.engine.calls.count == 1 }
@@ -799,8 +829,15 @@ struct CatalogStoreTests {
         try await eventually { await f.engine.calls.last == [b.path] }
         await store.cancelRefresh()
         await #expect(throws: CancellationError.self) { try await pending.value }
-        #expect(await store.retainedPaths == [a.path])
-        #expect(try Set(f.entries().keys) == [a.path])
+        #expect(await store.retainedPaths == [a.path, b.path])
+        let current = await store.currentSnapshot()
+        #expect(current.counts.files == 2 && current.counts.duplicateFaces == 0)
+        #expect(current.faces.first { $0.path == a.path }?.size == 5)
+        // A's previous inode has been replaced. Cancellation preserves B's
+        // earlier valid entry even though its recovery did not finish.
+        let entries = try f.entries()
+        #expect(Set(entries.keys) == [a.path, b.path])
+        #expect((entries[a.path] as? [String: Any])?["size"] as? Int == 5)
     }
 
     @Test func divergedWalkedSpellingIsReportedUntilInstalled() async throws {
