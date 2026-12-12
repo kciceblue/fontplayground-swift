@@ -13,7 +13,8 @@ public actor CatalogStore: FontCataloging {
         var registeredFaces: [RegisteredFaceInfo] = []
         var registryIdentities: [String: CachedFileIdentity] = [:]
         mutating func refreshIdentities(paths: Set<String>, installed: DiscoveredFile? = nil) {
-            let oldIDs = Set(paths.compactMap { registryIdentities[$0]?.identity })
+            var oldIDs = Set(paths.compactMap { registryIdentities[$0]?.identity })
+            for file in files where paths.contains(file.path) { oldIDs.insert(file.stamp.identity) }
             for (path, cached) in registryIdentities {
                 if let installed, path == installed.path {
                     registryIdentities[path] = .found(installed.stamp.identity)
@@ -295,6 +296,9 @@ public actor CatalogStore: FontCataloging {
             working.skipped = partial.skipped; working.folderIssues = partial.folderIssues
             working.menuVisible = partial.menuVisible; working.registeredFaces = partial.registeredFaces
             working.registryIdentities = partial.registryIdentities
+            // A file can change while a batch is blocked. Compare retained records to the current
+            // target of each registry path, including aliases of the path chosen by discovery.
+            working.refreshIdentities(paths: Set(working.registryIdentities.keys))
             for file in completed {
                 working.files.removeAll { $0.path == file.path || $0.stamp.identity == file.stamp.identity }
                 working.files.append(file)

@@ -60,11 +60,19 @@ extension InstallationIntegration {
             let expectedFaces = registry.registeredFaces(includeDisabled: true)
             let expectedMenu = registry.menuVisiblePostScriptNames()
             let expectedFingerprint = registry.fingerprintSnapshot()
-            #expect(Set(snapshot.registeredFontFiles.map(\.path)) == Set(expectedFiles.map(\.path)))
-            #expect(Set(snapshot.registeredFaces) == Set(expectedFaces))
-            #expect(snapshot.menuVisible == expectedMenu)
-            #expect(Set(snapshot.fingerprintPaths) == Set(expectedFingerprint.paths))
-            #expect(snapshot.disabledNames.sorted() == expectedFingerprint.disabledNames.sorted())
+            // Other tests register temporary fonts at process scope between these CoreText calls.
+            func system(_ path: String) -> Bool { path.hasPrefix("/System/Library/Fonts/") }
+            let paths = Set(expectedFiles.map(\.path).filter(system))
+            let faces = Set(expectedFaces.filter { $0.path.map(system) == true })
+            let names = Set(faces.map(\.postscriptName))
+            #expect(!paths.isEmpty && !names.isEmpty)
+            #expect(Set(snapshot.registeredFontFiles.map(\.path).filter(system)) == paths)
+            #expect(Set(snapshot.registeredFaces.filter { $0.path.map(system) == true }) == faces)
+            #expect(snapshot.menuVisible.intersection(names) == expectedMenu.intersection(names))
+            #expect(Set(snapshot.fingerprintPaths.filter(system)) == Set(expectedFingerprint.paths.filter(system)))
+            #expect(
+                Set(snapshot.disabledNames).intersection(names)
+                    == Set(expectedFingerprint.disabledNames).intersection(names))
         }
     }
 }

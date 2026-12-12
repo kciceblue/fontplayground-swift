@@ -523,6 +523,30 @@ struct CatalogStoreTests {
         _ = try f.stub("A.ttf")
         #expect(try await store.noteInstalled(file).counts.disabledFaces == 1)
     }
+    @Test func replacementAndCancelledRescanRevalidateRegistryAlias() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf")
+        let alias = f.root.appendingPathComponent("Alias.ttf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file)
+        f.registry.files = [.init(path: file.path, postscriptNames: ["Stub-A"])]
+        f.registry.faces = [.init(postscriptName: "Stub-A", path: alias.path, priority: 100, enabled: false)]
+        let store = await f.store()
+        #expect(try await store.refresh(.incremental).counts.disabledFaces == 1)
+        try FileManager.default.moveItem(at: file, to: f.root.appendingPathComponent("first.ttf"))
+        _ = try f.stub("A.ttf", bytes: Data([0, 1, 0, 0, 1, 2]))
+        #expect(try await store.noteInstalled(file).counts.disabledFaces == 1)
+        await f.engine.resetCalls()
+        await f.engine.blockNextScan()
+        let rescan = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try FileManager.default.moveItem(at: file, to: f.root.appendingPathComponent("second.ttf"))
+        _ = try f.stub("A.ttf")
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await rescan.value }
+        let retained = await store.currentSnapshot()
+        #expect(retained.faces.count == 1 && retained.counts.disabledFaces == 0)
+        #expect(retained.counts.disabledUnlocated == 1)
+    }
     @Test func cachedRegistryIdentitiesAvoidFallbackStatsAcrossOperations() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
