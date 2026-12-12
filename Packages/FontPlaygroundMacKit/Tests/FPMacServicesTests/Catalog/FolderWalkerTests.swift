@@ -61,5 +61,34 @@ struct FolderWalkerTests {
                 if case .folderUnreadable(deep, _) = $0 { return true }; return false
             })
     }
+    @Test func walkStatsDirectoriesOnceAndDefersRegularFontStamps() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf")
+        let b = try f.stub("sub/B.otf")
+        let c = try f.stub("sub/nested/C.ttc")
+        let counter = StatCounter()
+        let result = FolderWalker(homeDirectory: f.root, statPath: { counter.stat($0) }).walk(
+            f.fonts, reportMissingRoot: true)
+        #expect(result.files == [a, b, c])
+        #expect(result.rootStamp == DiscoveredFileStamp(f.fonts.path))
+        let sub = f.fonts.appendingPathComponent("sub").path
+        let nested = f.fonts.appendingPathComponent("sub/nested").path
+        for path in [f.fonts.path, sub, nested] {
+            #expect(counter.count(for: path) == 1)
+        }
+        for path in [a.path, b.path, c.path] {
+            #expect(counter.count(for: path) == 0)
+        }
+    }
 
+}
+
+private final class StatCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    func stat(_ path: String) -> PathStatResult {
+        lock.withLock { counts[path, default: 0] += 1 }
+        return FolderWalker.defaultStat(path)
+    }
+    func count(for path: String) -> Int { lock.withLock { counts[path] ?? 0 } }
 }

@@ -78,6 +78,22 @@ import Testing
         model.receiveSnapshot(ShellSnapshot.make(generation: 2))
         #expect(model.catalogStatus == CatalogStatus() && model.folderIssues.isEmpty)
     }
+    @Test func byteDistinctSpellingRebuildsFaceCatalogAndRecipe() async throws {
+        let rig = try ShellRig(), model = AppModel(services: rig.services)
+        defer { model.prepareForTermination() }
+        let first = ShellFaces.make("Example", path: "/tmp/Caf\u{e9}.ttf")
+        var moved = first
+        moved.path = first.path.decomposedStringWithCanonicalMapping
+        #expect(first.path == moved.path && first != moved)
+        await rig.ready(model, faces: [first])
+        model.edit { $0.add(first) }
+        model.receiveSnapshot(ShellSnapshot.make(faces: [moved], generation: 20, facesRevision: 20))
+        let stored = try #require(model.faceCatalog.face(for: first.key))
+        #expect(stored.path.utf8.elementsEqual(moved.path.utf8))
+        let material = try #require(model.recipe.materials.first)
+        #expect(material.face.path.utf8.elementsEqual(moved.path.utf8))
+    }
+
     @Test func progressTicksWithUnchangedFacesRevisionSkipFaceCatalogRebuild() throws {
         let rig = try ShellRig(), model = AppModel(services: rig.services)
         let firstFace = ShellFaces.make("Alpha", path: "/fonts/alpha.ttf", postscriptName: "Alpha-Regular")

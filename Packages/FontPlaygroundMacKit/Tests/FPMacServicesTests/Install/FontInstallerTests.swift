@@ -113,7 +113,11 @@ extension InstallationIntegration {
             #expect(try f.files().count == 2 && f.manifestFonts().count == 2)
             f.trash.fail([])
             let conflict = try await installer.conflict(for: f.query)
-            _ = try await installer.install(source, expecting: f.query, confirmed: conflict)
+            let prior = try Set(f.files())
+            let service: any FontInstalling = installer
+            let change = try await service.installForCatalog(source, expecting: f.query, confirmed: conflict)
+            #expect(change.removalFailure == nil)
+            #expect(Set(change.retired.map(\.lastPathComponent)) == prior)
             #expect(try f.files().count == 1 && f.manifestFonts().count == 1)
         }
         @Test func manifestFailureRollsBackOnlyTheNewCopy() async throws {

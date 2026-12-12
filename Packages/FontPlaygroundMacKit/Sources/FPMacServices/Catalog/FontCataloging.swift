@@ -6,12 +6,20 @@ public protocol FontCataloging: Sendable {
     func snapshots() async -> AsyncStream<CatalogSnapshot>
     func refresh(_ mode: RefreshMode) async throws -> CatalogSnapshot
     func cancelRefresh() async
+    func shutdown() async
     func extraFolders() async -> [URL]
     func setExtraFolders(_ folders: [URL]) async
     func noteInstalled(_ fileURL: URL) async throws -> CatalogSnapshot
+    func noteInstalled(_ fileURL: URL, replacing previous: [URL]) async throws -> CatalogSnapshot
     func noteRemoved(_ fileURL: URL) async -> CatalogSnapshot
     func startObservingSystemChanges() async
     func stopObservingSystemChanges() async
+}
+extension FontCataloging {
+    public func shutdown() async {
+        await stopObservingSystemChanges()
+        await cancelRefresh()
+    }
 }
 public struct CatalogConfiguration: Sendable {
     public var cacheDirectory: URL

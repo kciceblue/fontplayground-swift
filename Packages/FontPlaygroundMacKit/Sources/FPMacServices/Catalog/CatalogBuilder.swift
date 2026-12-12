@@ -31,7 +31,7 @@ enum CatalogBuilder {
         // file's path string: after a cancelled refresh `files` may hold a retained file whose path now names a
         // replacement, and the registry describes the replacement (§5 matches by identity).
         enum CachedIdentity { case found(DiscoveredFileStamp.Identity), missing }
-        var resolvedIdentities: [String: CachedIdentity] = [:]
+        var resolvedIdentities: [Data: CachedIdentity] = [:]
         struct RegistryKey: Hashable {
             var path: String
             var postscriptName: String
@@ -47,16 +47,17 @@ enum CatalogBuilder {
             if !info.enabled { disabledNames.insert(info.postscriptName) }
             if let path = info.path {
                 let identity: DiscoveredFileStamp.Identity?
-                if let cached = resolvedIdentities[path] {
+                let pathKey = Data(path.utf8)
+                if let cached = resolvedIdentities[pathKey] {
                     switch cached {
                     case .found(let value): identity = value
                     case .missing: identity = nil
                     }
                 } else if let resolved = resolveIdentity(path) {
-                    resolvedIdentities[path] = .found(resolved)
+                    resolvedIdentities[pathKey] = .found(resolved)
                     identity = resolved
                 } else {
-                    resolvedIdentities[path] = .missing
+                    resolvedIdentities[pathKey] = .missing
                     identity = nil
                 }
                 if let identity, let file = byIdentity[identity] {

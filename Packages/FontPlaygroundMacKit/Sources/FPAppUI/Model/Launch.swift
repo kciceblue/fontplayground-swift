@@ -277,7 +277,7 @@ extension AppModel {
     /// reply (QuitCoordinator); the unstructured call in `prepareForTermination` is only a fallback.
     public func stopCatalog() async {
         let catalog = services.catalog
-        await catalog.cancelRefresh(); await catalog.stopObservingSystemChanges()
+        await catalog.shutdown()
     }
     public func prepareForTermination() {
         terminated = true

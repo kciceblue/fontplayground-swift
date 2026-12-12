@@ -137,6 +137,19 @@ extension BuildFlowIntegration {
             #expect(calls.count == 2 && calls.last?.2 == .replaceOurs(r.font()))
             #expect(await r.installer.uninstalls.isEmpty); #expect(r.bar.primaryTitle == "Installed")
         }
+        @Test func sameNameReplacementRetiresThePreviousCatalogPath() async throws {
+            let r = try BuildTestRig(); defer { r.cleanup() }; try await r.install()
+            r.model.edit { $0.setAdjustments(for: $0.keys[1], weight: 600, scale: nil) }
+            await r.installer.scriptConflicts([.replaceOurs(r.font())])
+            await r.startInstall()
+            var replaced = r.font()
+            replaced.fileURL = replaced.fileURL.deletingLastPathComponent().appendingPathComponent("New.ttf")
+            await r.installer.scriptInstall(.success(replaced))
+            try await r.finishInstall()
+            #expect(await r.catalog.removedCalls == [r.font().fileURL])
+            #expect(await r.catalog.installedCalls.last == replaced.fileURL)
+            #expect(await r.installer.uninstalls.isEmpty)
+        }
         @Test func updatingUnderANewNameRemovesTheOldFont() async throws {
             let r = try BuildTestRig(); defer { r.cleanup() }; try await r.install()
             r.model.edit { $0.setStyle("Bold", byUser: true) }; await r.startInstall(); try await r.finishInstall()
