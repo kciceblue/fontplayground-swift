@@ -82,4 +82,65 @@ import Testing
         #expect(PreviewText.sampleText == "Sample Text" && sampleTitle == "Mixed (English, Chinese, Japanese)")
         #expect(PreviewText.sampleInputLabels(sampleTitle) == [sampleTitle, "Sample Text"])
     }
+    @Test func missingNoteMemoizesAcrossDisplayUpdatesAndInvalidatesOnContentOrLanguageChanges() throws {
+        let rig = try ShellRig()
+        let model = AppModel(services: rig.services)
+        let a = ShellFaces.make(text: "ab")
+        let b = ShellFaces.make("B", path: "/B", text: "한")
+        model.edit {
+            $0.add(a)
+            $0.setSampleText("a漢")
+        }
+
+        let pane = PreviewPane(model: model)
+        _ = pane.body
+        let first = model.missingNote()
+        #expect(first != nil && model.missingNoteEvalCount == 1)
+
+        for size in [12, 24, 48, 72] {
+            model.previewPointSize = size
+            _ = pane.body
+            #expect(model.missingNote() == first)
+        }
+        for colour in [true, false, true] {
+            model.colourByFont = colour
+            _ = pane.body
+            #expect(model.missingNote() == first)
+        }
+        #expect(model.missingNoteEvalCount == 1)
+
+        model.recipe.setSampleText("a한")
+        let korean = model.missingNote()
+        #expect(korean?.request == PickRequest(languageID: "korean"))
+        #expect(model.missingNoteEvalCount == 2)
+
+        model.interfaceLanguage = .simplifiedChinese
+        _ = model.missingNote()
+        #expect(model.missingNoteEvalCount == 3)
+
+        model.trial = PreviewTrial(mix: Mix(fonts: [.init(face: a), .init(face: b)]), banner: "try")
+        #expect(model.missingNote() == nil)
+        #expect(model.missingNoteEvalCount == 4)
+
+        // Cached nil result also skips re-evaluation on display-only updates.
+        model.previewPointSize = 36
+        model.colourByFont = false
+        _ = pane.body
+        #expect(model.missingNote() == nil)
+        #expect(model.missingNoteEvalCount == 4)
+    }
+    @Test func missingNoteCacheTellsCanonicallyEqualSamplesApart() throws {
+        let rig = try ShellRig()
+        let model = AppModel(services: rig.services)
+        model.edit {
+            $0.add(ShellFaces.make(text: "a\u{E9}"))
+            $0.setSampleText("a\u{E9}")
+        }
+        #expect(model.missingNote() == nil)
+        // Recipe.setSampleText ignores a canonically equal text, so pass through another one without asking for the
+        // note. "e\u{301}" == "\u{E9}" as Strings, but the font lacks "e" and the combining accent.
+        model.recipe.setSampleText("x")
+        model.recipe.setSampleText("ae\u{301}")
+        #expect(model.missingNote() != nil && model.missingNoteEvalCount == 2)
+    }
 }

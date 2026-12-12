@@ -48,7 +48,7 @@ public struct PreviewPane: View {
                             .padding(14).allowsHitTesting(false)
                     }
                 }
-            if let note = PreviewText.missingNote(configuration, text: model.recipe.sampleText) {
+            if let note = model.missingNote(for: configuration) {
                 MissingNoteStrip(note: note, disabled: model.isBuilding) { model.openPicker(note.request) }
             }
         }.padding(12)
