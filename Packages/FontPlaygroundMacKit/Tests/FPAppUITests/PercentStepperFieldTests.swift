@@ -157,7 +157,7 @@ private struct LockableSizeField: View {
     }
     static func settle(_ host: NSView) {
         for _ in 0..<5 {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            drainOffscreenDisplayCycle()
             host.layoutSubtreeIfNeeded()
         }
     }

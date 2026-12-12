@@ -113,13 +113,12 @@ import Testing
             host.needsLayout = true
             host.layoutSubtreeIfNeeded()
             window.layoutIfNeeded()
-            drainDisplayCycle()
-            try await Task.sleep(for: .milliseconds(30))
+            drainOffscreenDisplayCycle()
+            try Task.checkCancellation()
+            // The production window presents the inspector on the next main queue turn.
+            await withCheckedContinuation { done in
+                DispatchQueue.main.async { done.resume() }
+            }
         }
-    }
-    private func drainDisplayCycle() {
-        // layoutSubtreeIfNeeded alone misses the inspector's deferred split-view animation.
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-        CATransaction.flush()
     }
 }
