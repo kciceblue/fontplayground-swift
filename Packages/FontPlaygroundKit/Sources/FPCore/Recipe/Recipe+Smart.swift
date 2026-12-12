@@ -44,7 +44,7 @@ extension Recipe {
     }
 
     private func suggestionInputs(analysis: RecipeAnalysis?) -> (missing: [Unicode.Scalar], mainGlyphs: Int)? {
-        if let analysis, analysis.source == self, analysis.source.sampleText.utf8.elementsEqual(sampleText.utf8) {
+        if let analysis, analysis.matches(self) {
             let missing = analysis.missingSampleCharacters
             guard !missing.isEmpty else { return nil }
             return (missing, glyphsNeeded(plan: analysis.plan))

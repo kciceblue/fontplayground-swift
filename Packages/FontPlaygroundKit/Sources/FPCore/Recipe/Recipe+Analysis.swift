@@ -9,7 +9,7 @@ public enum RecipeAnalysisStage: Sendable, Equatable {
 
 extension Recipe {
     public func analysisStage(from old: Recipe) -> RecipeAnalysisStage {
-        if self == old { return .unchanged }
+        if self == old && sampleText.utf8.elementsEqual(old.sampleText.utf8) { return .unchanged }
         if materials == old.materials && baseKey == old.baseKey && pins == old.pins
             && defaultWeight == old.defaultWeight && defaultScale == old.defaultScale && names == old.names
         {
@@ -39,6 +39,8 @@ extension Recipe {
     }
 
     public func analyze(reusing previous: RecipeAnalysis, from old: Recipe) -> RecipeAnalysis {
+        // Incremental reuse is valid only for a matched pair. Never relabel another recipe's plan.
+        guard previous.matches(old) else { return analyze() }
         switch analysisStage(from: old) {
         case .unchanged:
             return previous

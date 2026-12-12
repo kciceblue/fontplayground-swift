@@ -114,6 +114,23 @@ struct RecipeSuggestionTests {
         #expect(recipe.suggestions(in: catalog, analysis: beforeEdit).isEmpty)
     }
 
+    @Test func incrementalAnalysisRejectsMismatchedPreviousSnapshot() {
+        var recipe = Recipe()
+        recipe.add(TestFaces.a)
+        let stale = recipe.analyze()
+        recipe.add(TestFaces.b)
+        let old = recipe
+        let catalog = FaceCatalog(TestFaces.all)
+        recipe.setSampleText("a b漢 →→Ω")
+        let updated = recipe.analyze(reusing: stale, from: old)
+        #expect(updated == recipe.analyze())
+        #expect(recipe.suggestions(in: catalog, analysis: updated) == recipe.suggestions(in: catalog))
+        recipe = old
+        recipe.setFamily("Another family")
+        #expect(recipe.analyze(reusing: stale, from: old) == recipe.analyze())
+        #expect(old.analyze(reusing: stale, from: old) == old.analyze())
+    }
+
     @Test func emptyMissingAndZeroLimitExitBeforePlanning() {
         let catalog = FaceCatalog(TestFaces.all)
         var complete = Recipe(); complete.setSampleText("a b漢 →→Ω")
