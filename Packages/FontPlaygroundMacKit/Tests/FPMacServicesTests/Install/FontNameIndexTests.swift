@@ -185,7 +185,7 @@ extension InstallationIntegration {
             #expect(count.withLock { $0 } == 2)
         }
 
-        @Test func failedReadIsRetriedOnInvalidationWithUnchangedStamp() throws {
+        @Test func failedReadIsRetriedBeforePublishingEvenWithUnchangedStamp() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             try FileManager.default.copyItem(at: f.source(), to: f.fonts.appendingPathComponent("test.ttf"))
             let calls = OSAllocatedUnfairLock(initialState: 0)
@@ -197,7 +197,7 @@ extension InstallationIntegration {
                 return attempt == 1 ? ([], false) : SystemFontNameSource.extractEntries(at: url, domain: domain)
             }
             let index = FontNameIndex(source: source)
-            #expect(try index.entries().isEmpty)
+            #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
             index.invalidate()
             #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
             #expect(calls.withLock { $0 } == 2)
@@ -222,11 +222,88 @@ extension InstallationIntegration {
             }
             let index = FontNameIndex(source: source)
             let first = try #require(try index.entries().first)
-            #expect(!first.familyKeys.contains("localized"))
+            #expect(first.familyKeys.contains("localized"))
             index.invalidate()
             let recovered = try #require(try index.entries().first)
             #expect(recovered.familyKeys.contains("localized"))
             #expect(calls.withLock { $0 } == 2)
+        }
+
+        @Test func incompleteFontReadsCannotAuthorizeAnInstall() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            try FileManager.default.copyItem(at: f.source(), to: f.fonts.appendingPathComponent("test.ttf"))
+            for descriptorOnly in [false, true] {
+                let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                    url, domain in
+                    let entries = SystemFontNameSource.extractEntries(at: url, domain: domain).entries
+                    return (descriptorOnly ? entries : [], false)
+                }
+                #expect(throws: InstallError.self) { try source.nameEntries() }
+            }
+        }
+
+        @Test(.enabled(if: TestEnv.appleFonts)) func completeSystemNameSnapshotExcludesRealUserFolders() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let registry = FakeRegistry()
+            let system = CoreTextFontRegistry()
+            registry.files = system.registeredFontFiles().filter { $0.path.hasPrefix("/System/") }
+            registry.faces = system.registeredFaces(includeDisabled: true).filter {
+                $0.path?.hasPrefix("/System/") == true
+            }
+            let source = SystemFontNameSource(
+                registry: registry, folders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)],
+                userFontsFolder: f.fonts)
+            let entries = try source.nameEntries()
+            #expect(entries.contains { $0.postscriptName == "Helvetica-Bold" })
+        }
+
+        @Test func transientRegistryOmissionDoesNotValidateAnIncompleteRebuild() throws {
+            struct TransientRegistry: SystemFontRegistry {
+                let path: String
+                let reads = OSAllocatedUnfairLock(initialState: 0)
+                func registeredFontFiles() -> [RegisteredFontFile] {
+                    let read = reads.withLock {
+                        $0 += 1; return $0
+                    }
+                    return read == 2 ? [] : [.init(path: path, postscriptNames: [])]
+                }
+                func registeredFaces(includeDisabled: Bool) -> [RegisteredFaceInfo] { [] }
+                func menuVisiblePostScriptNames() -> Set<String> { [] }
+            }
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let registry = TransientRegistry(path: try f.source().path)
+            let source = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts)
+            let index = FontNameIndex(source: source)
+            #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
+            #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
+        }
+
+        @Test func rejectedSnapshotCannotFallBackToOldWarmEntries() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = f.fonts.appendingPathComponent("folder-only.ttf")
+            try FileManager.default.copyItem(at: f.source(), to: file)
+            let registry = FakeRegistry()
+            let attempts = OSAllocatedUnfairLock(initialState: 0)
+            let source = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                let attempt = attempts.withLock {
+                    $0 += 1; return $0
+                }
+                if attempt == 2 { registry.faces = [] }
+                var read = SystemFontNameSource.extractEntries(at: url, domain: domain)
+                if attempt > 1 {
+                    for i in read.entries.indices { read.entries[i].postscriptName = "Updated" }
+                }
+                return read
+            }
+            let index = FontNameIndex(source: source)
+            #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
+            // The folder timestamp remains unchanged while a temporary registration forces a rebuild.
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: 99)], ofItemAtPath: file.path)
+            registry.faces = [.init(postscriptName: "Temporary", path: nil, priority: 1, enabled: false)]
+            #expect(try index.entries().map(\.postscriptName) == ["Updated"])
+            #expect(attempts.withLock { $0 } == 3)
         }
 
         @Test func retryPublishesTheNewEnumerationFingerprint() throws {

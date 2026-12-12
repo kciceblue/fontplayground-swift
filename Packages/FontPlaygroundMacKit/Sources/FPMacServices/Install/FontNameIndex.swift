@@ -15,22 +15,21 @@ final class FontNameIndex: Sendable {
         var retried = false
         while true {
             let snapshot = state.withLock { $0 }
-            let fingerprint = source.fingerprint()
-            if snapshot.fingerprint == fingerprint {
+            if !retried, let cached = snapshot.fingerprint, cached == source.fingerprint() {
                 if state.withLock({ $0.generation == snapshot.generation }) { return snapshot.entries }
                 continue
             }
-            let rebuilt = source.buildSnapshot(reusing: snapshot.fileCache)
+            let rebuilt = source.buildSnapshot(reusing: retried ? [:] : snapshot.fileCache)
             // Retry enumeration and fingerprinting together. A stamp from an earlier attempt can
             // falsely validate a different set of registered files.
-            guard rebuilt.stable, source.fingerprint() == fingerprint else {
+            guard rebuilt.stable, source.fingerprint() == rebuilt.fingerprint else {
                 if !retried { retried = true; continue }
                 throw InstallError.fileSystem(operation: "stat", message: String(cString: strerror(EAGAIN)))
             }
             let published = state.withLock { current in
                 guard current.generation == snapshot.generation else { return false }
                 current.generation &+= 1
-                current.fingerprint = fingerprint
+                current.fingerprint = rebuilt.fingerprint
                 current.entries = rebuilt.entries
                 current.fileCache = rebuilt.fileCache
                 return true

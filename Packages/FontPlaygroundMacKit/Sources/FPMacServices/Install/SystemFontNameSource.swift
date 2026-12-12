@@ -78,9 +78,14 @@ public struct SystemFontNameSource: FontNameSource {
     }
     func buildSnapshot(
         reusing previousCache: [InstallerFileStat.Identity: CachedFontFile]
-    ) -> (entries: [FontNameEntry], fileCache: [InstallerFileStat.Identity: CachedFontFile], stable: Bool) {
+    ) -> (
+        entries: [FontNameEntry], fileCache: [InstallerFileStat.Identity: CachedFontFile], stable: Bool,
+        fingerprint: [String]
+    ) {
         let registered = registry.registeredFontFiles()
         let faces = registry.registeredFaces(includeDisabled: true)
+        let observed = fingerprint(
+            paths: registered.map(\.path), disabledNames: faces.filter { !$0.enabled }.map(\.postscriptName))
         let registeredIDs = Set(registered.compactMap { InstallerFileStat($0.path)?.identity })
         var urls = registered.map { URL(fileURLWithPath: $0.path) }
         urls += faces.compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
@@ -175,6 +180,7 @@ public struct SystemFontNameSource: FontNameSource {
         var result: [FontNameEntry] = []
         result.reserveCapacity(candidates.count)
         var stable = true
+        var incomplete = 0, nonFonts = 0
         for (index, candidate) in candidates.enumerated() {
             let (entries, complete) = entriesByCandidate[index]
             // A path can change owners while other files are being parsed. Never bind names to the wrong inode.
@@ -185,12 +191,23 @@ public struct SystemFontNameSource: FontNameSource {
             }
             result.append(contentsOf: entries)
             guard complete, !entries.isEmpty else {
-                // Keep descriptor names for this query but retry incomplete localized names on invalidation.
-                NSLog("Incomplete font names for %@", candidate.url.lastPathComponent)
+                // Non-font files with a font suffix can occupy an install destination. They have
+                // no names to index. A real font with a failed descriptor/table read needs a retry.
+                if !entries.isEmpty || registeredIDs.contains(candidate.stat.identity)
+                    || FontDiscovery.probeFormat(candidate.url.path) != .other
+                {
+                    incomplete += 1
+                    stable = false
+                } else {
+                    nonFonts += 1
+                }
                 continue
             }
             nextCache[candidate.stat.identity] = .init(
                 stat: candidate.stat, path: candidate.url.path, domain: candidate.domain, entries: entries)
+        }
+        if incomplete > 0 || nonFonts > 0 {
+            NSLog("Font name index: %ld incomplete reads, %ld non-font files", incomplete, nonFonts)
         }
         for face in faces where !face.enabled && face.path == nil {
             let family = Self.fold(face.familyName)
@@ -200,7 +217,7 @@ public struct SystemFontNameSource: FontNameSource {
                     familyKeys: family.isEmpty ? [] : [family], fullNameKeys: [], displayFamily: face.familyName,
                     displayStyle: "", displayFullName: ""))
         }
-        return (result, nextCache, stable)
+        return (result, nextCache, stable, observed)
     }
     static func extractEntries(at url: URL, domain: FontDomain) -> ParsedNames {
         var complete = true
@@ -249,7 +266,10 @@ public struct SystemFontNameSource: FontNameSource {
                 registry.registeredFaces(includeDisabled: true).filter { !$0.enabled }.map(\.postscriptName)
             )
         }
-        let files = snapshot.paths.map { path in
+        return fingerprint(paths: snapshot.paths, disabledNames: snapshot.disabledNames)
+    }
+    private func fingerprint(paths: [String], disabledNames: [String]) -> [String] {
+        let files = paths.map { path in
             let stat = InstallerFileStat(path)
             return "\(path)|\(stat?.size ?? -1)|\(stat?.modifiedSeconds ?? -1)|\(stat?.modifiedNanos ?? -1)"
                 + "|\(stat?.changedSeconds ?? -1)|\(stat?.changedNanos ?? -1)"
@@ -258,7 +278,7 @@ public struct SystemFontNameSource: FontNameSource {
             let stat = InstallerFileStat(url.path)
             return "\(url.path)|\(stat?.modifiedSeconds ?? -1)|\(stat?.modifiedNanos ?? -1)"
         }
-        let disabled = snapshot.disabledNames.sorted()
+        let disabled = disabledNames.sorted()
         return files + roots + disabled
     }
 }
