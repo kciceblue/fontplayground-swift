@@ -30,10 +30,19 @@ struct SelfTestTests {
         defer { withExtendedLifetime(active) {} }
         let kept = try SelfTestRoots().make(in: test.root, keep: true)
         let abandoned = try SelfTestRoots().make(in: test.root, keep: false)
+        // A kept target would also pass the marker check. Use an unlocked
+        // marked root outside the sweep to isolate the symlink exclusion.
+        let other = try SelfTestFixture(); defer { other.remove() }
+        let target = try SelfTestRoots().make(in: other.root, keep: false)
+        let payload = target.appendingPathComponent("payload")
+        try Data([1, 2, 3]).write(to: payload, options: .atomic)
         let alias = test.root.appendingPathComponent("fp-self-test-\(UUID())")
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: kept)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: target)
         let next = try SelfTestRoots().make(in: test.root, keep: false)
         for root in [running, kept, next, alias] { #expect(FileManager.default.fileExists(atPath: root.path)) }
+        #expect(try Data(contentsOf: payload) == Data([1, 2, 3]))
+        _ = try SelfTestRoots().make(in: other.root, keep: false)
+        #expect(!FileManager.default.fileExists(atPath: target.path))
         #expect(!FileManager.default.fileExists(atPath: abandoned.path))
     }
 
