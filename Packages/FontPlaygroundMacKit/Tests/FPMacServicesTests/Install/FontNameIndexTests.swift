@@ -845,11 +845,28 @@ extension InstallationIntegration {
             }
         }
 
-        @Test(.enabled(if: TestEnv.appleFonts)) func indexBudgets() async throws {
+        @Test(.enabled(if: TestEnv.appleFonts && TestEnv.enginePython != nil)) func indexBudgets() async throws {
             let f = try InstallFixture(); defer { f.cleanup() }
+            // S6b targets a stock Mac with up to 50 user fonts. Fill both
+            // non-system domains without reading either real installation folder.
+            let local = f.root.appendingPathComponent("Local")
+            try FileManager.default.createDirectory(at: local, withIntermediateDirectories: false)
+            let tag = TestEnv.tag()
+            let specimens = (0..<80).map { n in
+                FontSpec(file: "Bench\(n).ttf", family: "Index \(tag) \(n)", postscriptName: "Index\(tag)-\(n)")
+            }
+            let users = try FixtureFonts.build(Array(specimens.prefix(50)), in: f.fonts)
+            let locals = try FixtureFonts.build(Array(specimens.dropFirst(50)), in: local)
+            var registered: [URL] = []
+            defer { for url in registered { ProcessScopeFonts.unregister(url) } }
+            for url in users + locals {
+                try ProcessScopeFonts.register(url)
+                registered.append(url)
+            }
+            let registry = InstallTestRegistry(including: [f.fonts, local])
             let installer = f.installer(
-                registry: InstallTestRegistry(),
-                systemFolders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)])
+                registry: registry,
+                systemFolders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system), (local, .local)])
             let start = ContinuousClock.now
             #expect(try await installer.conflict(for: f.query) == .noConflict)
             let cold = start.duration(to: .now)
@@ -866,7 +883,13 @@ extension InstallationIntegration {
             let postInstallStart = ContinuousClock.now
             #expect(try await installer.conflict(for: postInstallQuery) == .noConflict)
             let postInstall = postInstallStart.duration(to: .now)
-            print("WP-403 name index cold=\(cold), warm median=\(median), post-install=\(postInstall)")
+            let files = registry.nameRegistrations().files
+            let names = Set(files.flatMap(\.postscriptNames))
+            #expect(Set(specimens.compactMap(\.postscriptName)).isSubset(of: names))
+            #expect(users.count == 50 && locals.count == 30)
+            print(
+                "WP-403 name index cold=\(cold), warm median=\(median), post-install=\(postInstall), registered files=\(files.count), temporary user=\(users.count), local=\(locals.count)"
+            )
             #expect(cold <= .seconds(1.5))
             #expect(median <= .milliseconds(50))
             let factor = max(0.1, Double(ProcessInfo.processInfo.environment["FP_PERF_FACTOR"] ?? "1") ?? 1)

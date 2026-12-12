@@ -7,8 +7,10 @@ import Testing
 struct InstallTestRegistry: NameRegistrationSource {
     private let system = CoreTextFontRegistry()
     private let prefixes: [String]
-    init(root: URL = URL(fileURLWithPath: "/System")) {
-        prefixes = [root.path, root.resolvingSymlinksInPath().path, root.standardizedFileURL.path].map { $0 + "/" }
+    init(root: URL = URL(fileURLWithPath: "/System"), including additionalRoots: [URL] = []) {
+        prefixes = ([root] + additionalRoots).flatMap { folder in
+            [folder.path, folder.resolvingSymlinksInPath().path, folder.standardizedFileURL.path].map { $0 + "/" }
+        }
     }
     private func includes(_ path: String?) -> Bool {
         guard let path else { return false }
