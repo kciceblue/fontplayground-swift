@@ -154,6 +154,10 @@ public enum ShellText {
     public static var reportCopied: String {
         String(localized: "Build report copied.", bundle: .module, comment: "shell.reportCopied")
     }
+    /// Spoken after a diagnostic popover's Copy, naming the popover ("Font Diagnostics copied.").
+    public static func detailCopied(_ title: String) -> String {
+        String(localized: "\(title) copied.", bundle: .module, comment: "shell.detailCopied")
+    }
     public static func weightSwapAnnouncement(_ notes: String) -> String {
         String(localized: "\(notes) Undo is available.", bundle: .module, comment: "shell.weightSwapAnnouncement")
     }

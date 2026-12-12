@@ -170,7 +170,7 @@ The stub's methods do nothing, and `cancelAndWait()` returns at once. WP-505 kee
 | `FontRendering` (mac-services.md WP-402) | held as `renderer` (seam); used by 502–504 | 502–504 |
 | `FontInstalling` (mac-services.md WP-403 §1) | `conflict(for: InstallQuery) async throws -> InstallConflict` (`.noConflict`, `.replaceOurs(InstalledFont)`, `.ask(ConflictReason)`, `.block(ConflictReason)`); `install(_ source: URL, expecting: InstallQuery, confirmed: InstallConflict?) async throws -> InstalledFont`; `uninstall(_ font: InstalledFont) async throws -> UninstallOutcome` (`.movedToTrash(URL?)`, `.notInstalled`); errors are `InstallError`, which conforms to `LocalizedError` with `errorDescription == englishText` | 505 |
 
-**Mapping a `CatalogSnapshot` to the seams** (mac-services.md WP-401 §2): `catalogFaces = snapshot.faces`; `catalogStatus.isScanning` = `snapshot.activity` is `.refreshing`; `done`/`total` = its progress (`filesDone`/`filesTotal`, 0/0 when idle); `faceCount = counts.faces`; `unreadable` = the snapshot's `.unreadable(path:code:message:)` issues as `(path, message)`; `hiddenCount = counts.hiddenFaces`; `duplicateCount = counts.duplicateFaces`. In addition, `AppModel.folderIssues: [String: String]` (folder path → text) holds the `.noAccess`, `.folderMissing` and `.folderUnreadable` issues with their mac-services.md §S8 English (`issue.englishText` in v1), so Settings can show them (D7; no silent drops). A snapshot is a **completed refresh** when `isComplete && activity == .idle`.
+**Mapping a `CatalogSnapshot` to the seams** (mac-services.md WP-401 §2): `catalogFaces = snapshot.faces`, skipped when `snapshot.facesRevision` is non-zero and equals the revision last applied (the faces are the same, so `FaceCatalog` is not rebuilt; any other assignment to `catalogFaces` forgets that revision); `catalogStatus.isScanning` = `snapshot.activity` is `.refreshing`; `done`/`total` = its progress (`filesDone`/`filesTotal`, 0/0 when idle); `faceCount = counts.faces`; `unreadable` = the snapshot's `.unreadable(path:code:message:)` issues as `(path, message)`; `hiddenCount = counts.hiddenFaces`; `duplicateCount = counts.duplicateFaces`. In addition, `AppModel.folderIssues: [String: String]` (folder path → text) holds the `.noAccess`, `.folderMissing` and `.folderUnreadable` issues with their mac-services.md §S8 English (`issue.englishText` in v1), so Settings can show them (D7; no silent drops). A snapshot is a **completed refresh** when `isComplete && activity == .idle`.
 
 **FPCore API consumed.** core.md is authoritative for these names.
 
@@ -239,13 +239,13 @@ public struct ActivityToken: Hashable, Sendable { public let id: UUID; public in
 }
 ```
 
-**Status announcements (WCAG 2.2 SC 4.1.3).** Status text that changes without moving focus is also spoken through `system.announce`, routed by `AppModel.announcements` (`AccessibilityAnnouncementCoordinator`). Each surface has its own channel, which stays quiet while its text repeats; build operations, notices and picker searches reset that per user action, so every action gets feedback. A notice speaks when its banner appears or its text changes. Priorities:
+**Status announcements (WCAG 2.2 SC 4.1.3).** Status text that changes without moving focus is also spoken through `system.announce`, routed by `AppModel.announcements` (`AccessibilityAnnouncementCoordinator`). Nothing else posts `announcementRequested` (lint L15). Each surface has its own channel, which stays quiet while its text repeats; build operations, notices and picker searches reset that per user action, so every action gets feedback. `clear(_:)` drops a channel's pending speech and forgets its last text; `cancel(_:)` drops the pending speech only; `cancel(_:keepingMemoryOf:)` also forgets the last text unless it is still the channel's current text. A notice speaks when its banner appears or its text changes. One pair is merged: at launch the engine check and the first catalog refresh can both report the engine unavailable, in either order and each with its own reason; whichever reports second only replaces the banner's text, silently (`AppModel.postLaunchEngineUnavailable`; a banner dismissed in between shows and speaks again). Every other engine-unavailable report, such as a failed Rescan or folder change, or an install that can't refresh the font list (`BuildText.installedCatalogWarning`, the same notice kind), speaks a new text like any notice. Priorities:
 
 - low: build progress stages, "Installing…"/"Saving…", the picker's scan start and settled search result, the trial banner;
-- medium: build outcomes (built, installed, saved, removed, cancelled, file gone), informational notices, entering built-font preview mode, weight swaps ("… Undo is available."), the picker's scan end, "Build report copied." (only after the pasteboard accepts the text);
-- high: build failures, recipe problems shown in the action bar, error notices, the missing-characters note.
+- medium: build outcomes (built, installed, saved, removed, cancelled, file gone), informational notices, entering built-font preview mode, weight swaps ("… Undo is available."), the picker's scan end, the preview's caret readout (ui-editing.md, WP-504), "Build report copied." and a diagnostic popover's "<title> copied." (`shell.detailCopied`; each only after the pasteboard accepts the text), and the two announcements that typing triggers, which must not interrupt VoiceOver's echo of the typing: recipe problems shown in the action bar and the missing-characters note;
+- high: build failures, error notices, a size field's validation error (`PercentStepperField`, channel `.sizeField`; the field speaks each new error once, when it commits).
 
-The picker's search result and the missing-characters note wait for 400 ms of quiet and describe the state when they are spoken; the search result names how many families the list shows, not the catalog size. Closing the picker, starting a build and quitting cancel pending speech. VoiceOver behaviour is checked manually.
+Recipe problems follow the action bar's status line (`ActionBarState.make`): while the engine is unavailable the bar shows only that, so the channel is quiet. Going unavailable is spoken once, by the engine-unavailable notice (§S7), even when the first catalog refresh also fails, before or after the engine check (`AccessibilityAnnouncementTests.engineUnavailableFromTheCheckAndTheCatalogIsAnnouncedOnce`, `engineUnavailableFromTheCatalogAndThenTheCheckIsAnnouncedOnce`; a later report with a new text is spoken, `aCatalogWarningReplacingAnEngineUnavailableBannerIsAnnounced`); `setEngineStatus` itself says nothing. The picker's scan start and end are announced from both `PickerModel.statusChanged(_:)` and `catalogChanged(_:status:)`, so a scan that ends without changing the faces is still heard (ui-editing.md, WP-503). The picker's search result and the missing-characters note wait for 400 ms of quiet and describe the state when they are spoken; the search result names how many families the list shows, not the catalog size, and the note is `AppModel.missingNote()`, the memo `MissingNoteStrip` reads. A caret readout in the preview (navigation only) and the missing-characters note never both speak for one moment. When a readout is scheduled, a pending note is held back, not dropped: its 400 ms wait starts again and lasts until at least `AppModel.caretReadoutMargin` (200 ms) after the readout's delay ends, so it can't speak inside that delay (`AppModel.caretReadoutScheduled(after:)`). When the readout is spoken, it cancels the held-back note. A readout that a newer caret move supersedes, or that never speaks, leaves the note to speak when its wait ends. The next edit speaks a dropped note unless it was already heard and is still the note: one that went away or changed while its speech was dropped is forgotten, so it speaks when it returns. Closing the picker and starting a build clear the picker's search, scan and trial-banner speech; quitting clears every channel. VoiceOver behaviour is checked manually.
 
 ```swift
 public struct SavePanelRequest: Equatable, Sendable {
@@ -540,19 +540,24 @@ A list inside a notice joins names with ", " and puts each name in “ ”. Name
 | L1 | a string literal as the first argument of `Text(`, `Button(`, `Label(`, `Toggle(`, `Picker(`, `TextField(`, `Section(`, `Menu(`, `Stepper(`, `LabeledContent(`, `Link(`, `CommandMenu(`, or of `.help(`, `.accessibilityLabel(`, `.accessibilityHint(`, `.accessibilityValue(`, `.alert(`, `.confirmationDialog(`. Regex: `\b(Text|Button|…)\(\s*"` and `\.(help|accessibilityLabel|…)\(\s*"`. `Text(verbatim:` is allowed | nowhere | 507 |
 | L2 | `String(localized:` without `bundle: .module` in the same call; `NSLocalizedString(` | nowhere | 507 |
 | L4 | `Image(systemName:` with no `.accessibilityLabel(` or `.accessibilityHidden(true)` within the next 3 lines, unless it is the image of a `Label(` | `Shared/Symbols.swift` | 507 |
-| L8 | `IconButton(` whose `label:` is `""` | nowhere | 507 |
+| L8 | `IconButton(` or `IconMenu(` whose `label:` is `""` | nowhere | 507 |
 | L9 | `EnglishText.` and `.englishText` (FPCore / FPMacServices English; §S8) | nowhere in `Sources/FPAppUI` (`ModelText` builds its own catalog strings; tests are not linted and may call both) | 507 |
+| L11 | an icon-only borderless control: `.buttonStyle(.borderless)` or `.buttonStyle(BorderlessButtonStyle())` within 6 lines after `Image(systemName:` or `.labelStyle(.iconOnly)`. Use `IconButton` or `IconMenu` (§S11), which carry the 24 × 24 pt target. Text-only borderless buttons are allowed | `Shared/Symbols.swift` | after 1.0 |
+| L12 | uncalibrated semantic colours: `.orange`, `.red`, `.green`, `.systemGreen`, `.systemOrange`, `.systemRed`, `.tertiary`, `.tertiaryLabelColor`, also when a modifier follows (`Color.red.opacity(0.5)`). Regex: `\.(?:orange\|red\|…\|tertiaryLabelColor)(?!\w)`; the identifier ends with `(?!\w)` because Swift Regex's default `\b` follows UAX #29 and finds no boundary inside `red.opacity`. Use the §S9 semantic tokens (`MixPalette.warningText`, `successText`, `errorText`, `placeholderText`) instead. Exception: the greyed picker row `family.unavailableReason != nil ? .tertiaryLabelColor` (an unselectable, inactive row, exempt under WCAG 1.4.3 Incidental) | nowhere | 507 |
+| L13 | a raw `ProgressView(` or `ProgressView {`: use `AccessibleProgressBar`, which requires a label and a value | `Shared/AccessibilityPrimitives.swift` | after 1.0 |
+| L14 | a `Text(…)` whose modifier chain sets `.font(.headline)` or `.font(.title3…)` without `.accessibilityAddTraits(.isHeader)`: use `SectionHeading` | nowhere | after 1.0 |
+| L15 | `announcementRequested`: speak through `SystemActions.announce`, normally via `AppModel.announcements` (§S3, Status announcements), so every announcement shares its channels, deduplication and test seam | `Model/SystemActions.swift` | after 1.0 |
 
   L1, L2, L4, L8 and L9 come in with WP-507, after WP-502–506 have landed, so the wave-10 WPs can follow ui-editing.md as written, and WP-507 converts what remains. WP-501's own code already follows L1, L2, L4 and L8. Every rule has a built-in positive snippet (it must match) and a negative snippet (it must not match), so a broken regex can't pass silently.
-- **Lint mechanics.** `SourceLintTests` finds the sources with `URL(fileURLWithPath: #filePath)`: three `deletingLastPathComponent()` calls reach `Packages/FontPlaygroundMacKit`, and the sources are under `Sources/FPAppUI`. It removes `//` comments (outside string literals) and `/* … */` blocks before matching. "Within the next 3 lines" (L4) counts physical lines after the match. The rules are a `[LintRule]` table (`id`, `pattern: Regex`, `allowedFiles: Set<String>`, `positive: String`, `negative: String`), with balanced initializer scanning for the L4 `Label` exception and L8 nested `IconButton` arguments; regular expressions alone cannot reliably delimit these calls.
+- **Lint mechanics.** `SourceLintTests` finds the sources with `URL(fileURLWithPath: #filePath)`: three `deletingLastPathComponent()` calls reach `Packages/FontPlaygroundMacKit`, and the sources are under `Sources/FPAppUI`. It removes `//` comments (outside string literals) and `/* … */` blocks before matching. "Within the next 3 lines" (L4) counts physical lines after the match. The rules are a `[LintRule]` table (`id`, `pattern: Regex`, `allowedFiles: Set<String>`, `positive: String`, `negative: String`), with balanced initializer scanning for the L4 `Label` exception, L8 nested `IconButton` / `IconMenu` arguments and the L14 `Text` call with its whole modifier chain (however it wraps); regular expressions alone cannot reliably delimit these calls.
 
 ### S9. Colour-by-font and missing-character colours (applied by WP-507)
 
 WP-501 creates `MixPalette` with ui-editing.md §S3's exact content (system blue, orange, green and purple). On white, `systemOrange` and `systemGreen` measure 2.31 and 2.22 (measured on the audit Mac). That is below the original's own rule of ≥ 3.0 for mix colours (`tests/test_theme.py:23-28`) and below WCAG's 4.5 for text. WP-507 (UI-M4) therefore replaces `MixPalette`'s colours with this table and keeps its API:
 
-- `colour(forMaterialAt:)` and `missingBackground` become dynamic `NSColor(name:dynamicProvider:)` values. `colour(forMaterialAt:)` returns one of four cached colours, so index 4 still equals index 0.
+- `colour(forMaterialAt:)`, `missingBackground`, and `missingUnderline` become dynamic `NSColor(name:dynamicProvider:)` values. `colour(forMaterialAt:)` returns one of four cached colours, so index 4 still equals index 0.
 - The provider picks the column from the appearance alone. Use `bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])`. The chosen name determines dark and increased-contrast flags. No global flag is read inside the provider.
-- Pure table functions are added for tests: `static func hex(forMaterialAt:dark:increasedContrast:) -> UInt32`, `static func missingHex(dark:increasedContrast:) -> UInt32`, and `static func cardStrokeHex(dark:increasedContrast:) -> UInt32`, plus `static let cardStroke: NSColor` for any custom stroke.
+- Pure table functions are added for tests: `static func hex(forMaterialAt:dark:increasedContrast:) -> UInt32`, `static func missingHex(dark:increasedContrast:) -> UInt32`, `static func missingUnderlineHex(dark:increasedContrast:) -> UInt32`, `static func cardStrokeHex(dark:increasedContrast:) -> UInt32`, `static func warningHex(dark:increasedContrast:) -> UInt32`, `static func successHex(dark:increasedContrast:) -> UInt32`, `static func errorHex(dark:increasedContrast:) -> UInt32`, `static func placeholderHex(dark:increasedContrast:) -> UInt32`, and `static func badgeForegroundHex(dark:increasedContrast:) -> UInt32`, plus `static let missingUnderline: NSColor` for the thick dashed missing-glyph underline, `static let cardStroke: NSColor`, the semantic text tokens `warningText`, `successText`, `errorText`, and `placeholderText`, and `static let badgeForeground: NSColor` for the number on a Colour by Font badge.
 
 Tests check the pure functions and all four `bestMatch` result-to-palette mappings, then resolve dynamic colours under Aqua and Dark Aqua. AppKit documents the accessibility appearance names as matching results; constructing them with `NSAppearance(named:)` is unsupported (Xcode 27 `NSAppearance.h`, accessibility-name declarations, and [Apple's documentation](https://developer.apple.com/documentation/appkit/nsappearance/name-swift.struct/accessibilityhighcontrastdarkaqua)). On the implementation Mac those requests collapse to ordinary Aqua/Dark Aqua. Read sRGB channel components inside `performAsCurrentDrawingAppearance`. Live Increase Contrast switching remains AC-507-M3, with no system preference changes in automated tests.
 
@@ -564,9 +569,15 @@ Tests check the pure functions and all four `bestMatch` result-to-palette mappin
 | mix 2 | #267a3a | #5cc27a | #1c6630 | #8fe3a8 | same |
 | mix 3 | #7c3aed | #c79bff | #5b21b6 | #dcc6ff | same |
 | missing | #ffb3b3 | #7a2e2e | #ff8a8a | #a32b2b | label (#000000 light, #ffffff dark) on the fill ≥ 7.0; fill against the text background ≥ 1.6 standard, ≥ 2.2 increased |
+| missingUnderline | #b91c1c | #ff7a7a | #7a0a0a | #ffc2c2 | thick dashed underline on uncovered runs (high-contrast [WCAG 2.2 SC 1.4.11](https://www.w3.org/TR/WCAG22/#non-text-contrast) & [SC 1.4.1](https://www.w3.org/TR/WCAG22/#use-of-color) cue): against text background ≥ 4.5 standard, ≥ 7.0 increased; against missing fill ≥ 3.0 standard, ≥ 4.5 increased |
 | cardStroke | #c6c6c8 | #3a3a3c | #6e6e73 | #98989d | against the text background ≥ 1.4 standard, ≥ 3.0 increased |
+| warningText | #a64800 | #f5a25d | #7d3200 | #ffc58f | text on primary and grouped surfaces: ≥ 4.5 standard, ≥ 7.0 increased |
+| successText | #1f6d32 | #5cc27a | #165928 | #8fe3a8 | same |
+| errorText | #c41e1c | #ff6b63 | #990f0d | #ff9e99 | same |
+| placeholderText | #666666 | #9e9e9e | #4d4d4d | #c2c2c2 | same |
+| badgeForeground | #ffffff | #000000 | #ffffff | #000000 | the badge number on each mix colour ≥ 4.5 standard, ≥ 7.0 increased |
 
-- **Text background.** #ffffff (light) and #1e1e1e (dark): `NSColor.textBackgroundColor` / `controlBackgroundColor` as measured on macOS 27 with the SDK-27 look (CRIT-1).
+- **Text and grouped surfaces.** Primary text background: `#ffffff` (light) and `#1e1e1e` (dark) (`NSColor.textBackgroundColor` / `controlBackgroundColor` as measured on macOS 27 with the SDK-27 look, CRIT-1). Grouped card / container surface: `#f4f4f4` (light) and `#2a2a2a` (dark).
 - **Measured ratios**, in the order light / dark / light increased / dark increased:
 
 | Token | Ratios |
@@ -577,9 +588,16 @@ Tests check the pure functions and all four `bestMatch` result-to-palette mappin
 | mix 0–3, dark increased | 9.82, 10.82, 10.89, 10.77 |
 | missing, text on fill | 12.35, 9.30, 9.25, 7.15 |
 | missing, fill against background | 1.70, 1.79, 2.27, 2.33 |
+| missingUnderline, against background | 6.47, 6.60, 11.20, 10.91 |
+| missingUnderline, against missing fill | 3.81, 3.68, 4.93, 4.68 |
 | cardStroke | 1.71, 1.47, 5.07, 5.81 |
+| warningText (primary / grouped) | 5.92 / 5.38, 8.10 / 6.98, 9.02 / 8.20, 10.82 / 9.32 |
+| successText (primary / grouped) | 6.38 / 5.80, 7.50 / 6.46, 8.42 / 7.66, 10.89 / 9.38 |
+| errorText (primary / grouped) | 5.92 / 5.38, 5.98 / 5.15, 8.65 / 7.86, 8.42 / 7.25 |
+| placeholderText (primary / grouped) | 5.74 / 5.22, 6.22 / 5.36, 8.45 / 7.69, 9.36 / 8.06 |
+| badgeForeground on mix 0–3 | light 5.07, 4.94, 5.35, 5.70; dark 8.30, 10.21, 9.45, 9.56; light increased 7.87, 7.94, 7.02, 8.98; dark increased 12.37, 13.64, 13.72, 13.56 |
 
-- **Origin of the values.** The light and dark mix colours are the original's (`theme.py:110`, `theme.py:124`); mix 1 and mix 2 were darkened to reach 4.5. The missing fills are the original's `missing` token (`theme.py:109`, `theme.py:123`) and ui-editing's dynamic colour.
+- **Origin of the values.** The light and dark mix colours are the original's (`theme.py:110`, `theme.py:124`); mix 1 and mix 2 were darkened to reach 4.5. The missing fills are the original's `missing` token (`theme.py:109`, `theme.py:123`) and ui-editing's dynamic colour. The fill measures only 1.70–2.33:1 against the text background, so `missingUnderline` adds a high-contrast cue ([WCAG 2.2 SC 1.4.11 Non-text Contrast](https://www.w3.org/TR/WCAG22/#non-text-contrast), [WCAG 2.2 SC 1.4.1 Use of Color](https://www.w3.org/TR/WCAG22/#use-of-color)) as a thick dashed underline (`NSUnderlineStyle([.thick, .patternDash])`; ui-editing.md, per-run attributes) next to the LastResort box and the missing-characters note. `missingBackground` stays a readable tint (`≥ 7:1` text-on-fill contrast). The underline is thick so it stays distinct from the thin attribution underlines (one of five patterns per font, font #4's dashed) that Colour by Font draws under covered runs; a missing run always gets the thick one, never a font's pattern.
 - **Colour index.** Colours repeat every four materials.
 
 ### S10. Build report text (`Shared/ReportText.swift`)
@@ -611,13 +629,19 @@ Every material line is followed by its own warning lines. `ReportText.failure(me
 ### S11. Symbols (`Shared/Symbols.swift`)
 
 ```swift
+/// The smallest pointer target for an icon-only control, in points (WCAG 2.2 SC 2.5.8).
+public enum AccessibleIconTarget { public static let minimumSize: CGFloat = 24 }
 /// An icon-only button. The label is required: VoiceOver reads it, and the tooltip shows it (UI-13).
 public struct IconButton: View { public init(symbol: String, label: String, action: @escaping () -> Void) }
+/// An icon-only pull-down menu, with the same label rules as `IconButton`.
+public struct IconMenu<Content: View>: View {
+    public init(symbol: String, label: String, @ViewBuilder content: () -> Content)
+}
 /// A decorative icon, hidden from accessibility (for example the tone icon next to status text).
 public struct DecorativeSymbol: View { public init(_ symbol: String) }
 ```
 
-`IconButton` applies `.accessibilityLabel(Text(label))` and `.help(Text(label))`, uses `.buttonStyle(.borderless)`, and never changes the cursor.
+`IconButton` and `IconMenu` apply `.accessibilityLabel(Text(label))` and `.help(Text(label))`, and never change the cursor. The symbol inside each gets `.frame(minWidth: 24, minHeight: 24)` and `.contentShape(Rectangle())`, so the whole 24 × 24 pt square takes clicks, not just the glyph. `IconButton` uses `.buttonStyle(.borderless)`; its NSButton grows to the label's frame. `IconMenu` uses `.menuStyle(.button)`, `.buttonStyle(.plain)` and `.menuIndicator(.hidden)`. With `.borderless`, SwiftUI backs a menu with an NSPopUpButton that draws the label as a 15 pt image and ignores its frame, which leaves a 21 × 15 pt target. `.plain` draws the same glyph in the same colour. `IconTargetSizeTests` hosts each control off-screen in a 24 × 24 pt window. It checks the fitting size, and that every point of the square reaches the same AppKit view as a click on the glyph. Lint L11 (§S8) keeps new icon-only borderless controls in this file.
 
 ### S12. Test support
 
@@ -956,7 +980,7 @@ The placeholder bodies of the stubs are `Color.clear` at the minimum sizes above
 | Row | Control | Strings |
 |---|---|---|
 | Appearance | A segmented `Picker` whose binding reads `settings.value.appearance` and writes through `model.setAppearance(_:)`, which applies to the whole app, including the Settings window and panels (`NSApp.appearance`) | "Appearance" (`shell.settings.appearance`). Options: "System", "Light", "Dark" (`shell.appearance.system`, `.light`, `.dark`) |
-| Extra font folders | A `List(selection:)` of `settings.value.extraFolders`. Each row shows the folder name (last path component), and the path abbreviated with `~` (`ShellText.shortPath(_ path: String, home: String) -> String`: a path that starts with `home + "/"` becomes `"~/"` + the rest; any other path stays as it is; the live `home` is `NSHomeDirectory()`; port of `action_bar.py:77-83`) in secondary text. Below the list: `IconButton("plus", "Add Font Folder")` calls `addFontFolder()`, and `IconButton("minus", "Remove Selected Folder")` calls `removeFontFolder(selected)` (disabled without a selection). The Delete key (`.onDeleteCommand`) does the same. A folder with an entry in `model.folderIssues` shows that text in red (`.foregroundStyle(.red)` plus a `DecorativeSymbol("exclamationmark.triangle.fill")`) instead of the path, for example "Font Playground has no access to “Fonts”." | "Extra font folders" (`shell.settings.folders`). Footer: "Fonts in these folders show up in Font Playground without being installed." (`shell.settings.foldersFooter`) |
+| Extra font folders | A `List(selection:)` of `settings.value.extraFolders`. Each row shows the folder name (last path component), and the path abbreviated with `~` (`ShellText.shortPath(_ path: String, home: String) -> String`: a path that starts with `home + "/"` becomes `"~/"` + the rest; any other path stays as it is; the live `home` is `NSHomeDirectory()`; port of `action_bar.py:77-83`) in secondary text. Below the list: `IconButton("plus", "Add Font Folder")` calls `addFontFolder()`, and `IconButton("minus", "Remove Selected Folder")` calls `removeFontFolder(selected)` (disabled without a selection). The Delete key (`.onDeleteCommand`) does the same. A folder with an entry in `model.folderIssues` shows that text in red (`.foregroundStyle(Color(nsColor: MixPalette.errorText))`, §S9, plus a `DecorativeSymbol("exclamationmark.triangle.fill")`) instead of the path, for example "Font Playground has no access to “Fonts”." | "Extra font folders" (`shell.settings.folders`). Footer: "Fonts in these folders show up in Font Playground without being installed." (`shell.settings.foldersFooter`) |
 | (button) | Calls `showSettingsFolderInFinder()` | "Show Settings Folder in Finder" (`shell.settings.showFolder`) |
 | (button) | Calls `getMoreFonts()`. Disabled when `!system.isFontBookAvailable` | "Get More Fonts…" (`shell.settings.getMore`). Footer: "Font Book can download more fonts that come with macOS." (`shell.settings.getMoreFooter`) |
 
@@ -1125,7 +1149,7 @@ This committed file is only the curated introduction. At build time WP-601's lic
 - **AC-501-29** `SourceLintTests` passes rules L5–L7 over FPAppUI. Each rule's positive snippet is detected, and its negative snippet is not.
 - **AC-501-30** `make lint` and `make test` pass on macOS, including `make mac-test`. The linux targets still pass.
 - **AC-501-31** `NoticeTests.noticesReplaceByKindAndHaveExactTexts`: every §S7 text renders exactly with sample arguments (for example `fontsUnavailable` for two names gives "2 fonts are no longer available: “A Regular”, “B Bold”. They stay in your font, marked as missing, until you replace or remove them."). A second notice of the same kind replaces the first (one notice left, the new text). Dismiss removes it. A notice with `revealURL` offers Show in Finder, which calls `reveal([url])`.
-- **AC-501-32** `LaunchTests.engineUnavailableIsReportedNotFatal`: with `services.engine = UnavailableEngine(error: EngineError.helperNotFound(searched: []))` and a catalog whose refresh fails with `CatalogError.engineUnavailable("x")`, `start()` returns, `engineStatus == .unavailable("its files are missing from the app")`, one `engineUnavailable` notice reads "Font Playground can't start its font engine, so it can't list or build fonts: its files are missing from the app" or "…: x" (the later one replaces the earlier), `launchPhase` reaches `.ready`, and Rescan Fonts is disabled. `EngineErrorTextTests.reasonsCoverEveryCase` checks every row of the D3 table.
+- **AC-501-32** `LaunchTests.engineUnavailableIsNonfatal`: with `services.engine = UnavailableEngine(error: EngineError.helperNotFound(searched: []))` and a catalog whose refresh fails with `CatalogError.engineUnavailable("x")`, `start()` returns, `engineStatus == .unavailable("its files are missing from the app")`, one `engineUnavailable` notice reads "Font Playground can't start its font engine, so it can't list or build fonts: its files are missing from the app" or "…: x" (the later one replaces the earlier, without being announced again, in either order: `AccessibilityAnnouncementTests.engineUnavailableFromTheCheckAndTheCatalogIsAnnouncedOnce`, `engineUnavailableFromTheCatalogAndThenTheCheckIsAnnouncedOnce`), `launchPhase` reaches `.ready`, and Rescan Fonts is disabled. `EngineErrorTextTests.reasonsCoverEveryCase` checks every row of the D3 table.
 - **AC-501-33** `LaunchTests.systemEventsAreFollowed`: after `start()`, yielding `.displayOptionsChanged` with `ShellFakeSystemActions.increaseContrast = true` sets `model.increaseContrast`, and yielding `.didBecomeActive` records `setDockBadge(nil)`.
 - **AC-501-34** `FontFoldersTests.folderIssuesAreShownNotDropped`: publishing a completed snapshot with `.noAccess(folder: "/x/Fonts")` sets `model.folderIssues["/x/Fonts"]` to that issue's `englishText`; the folder stays in the settings.
 
@@ -1434,7 +1458,7 @@ The status follows this priority order (all texts come from `BuildText`):
 | problem ≠ nil | the problem | danger | — | — |
 | notice is "That file is no longer there." | that notice (D9; must remain visible after a successful install or save) | muted | — | — |
 | `installed` | "Installed as “%@”." (`build.status.installed`, filled with `installedFullName`) | ok | "Choose it in any app's font list — apps that were already open may need to be reopened." (`build.detail.installed`), plus the licence lines | Show in Finder, Uninstall, Notes(n) if n > 0 |
-| `saved` and `isFresh` | "Saved to %@" (`build.status.saved`; `ShellText.shortPath(savedPath, home:)`, middle truncation in the view, the full path in `.help`) | ok | licence lines | Show in Finder, Open in Font Book (when available), Notes(n) if n > 0 |
+| `saved` and `isFresh` | "Saved to %@" (`build.status.saved`; `ShellText.shortPath(savedPath, home:)`, middle truncation in the view, the full path in `.help` and as the VoiceOver value) | ok | licence lines | Show in Finder, Open in Font Book (when available), Notes(n) if n > 0, then Full Path |
 | `failed` | its message | danger | — | Details |
 | `cancelled` | "Cancelled." (`build.status.cancelled`) | muted | — | — |
 | notice ≠ nil | the notice | muted | — | — |
@@ -1460,7 +1484,7 @@ Other parts of the bar:
 
 - **Save a Copy… button** (`build.button.saveCopy`). Shown when not busy. Enabled when there is no problem and the engine is not missing.
 - **Name fields.** `namesEditable = !busy`.
-- **Tone icons** (`DecorativeSymbol`): ok `checkmark.circle.fill`, warn `exclamationmark.triangle.fill`, danger `xmark.octagon.fill`. The text uses the label colour, so the meaning never rests on colour alone.
+- **Tone icons** (`DecorativeSymbol`): ok `checkmark.circle.fill` (`MixPalette.successText`), warn `exclamationmark.triangle.fill` (`MixPalette.warningText`), danger `xmark.octagon.fill` (`MixPalette.errorText`); §S9. The text uses the label colour, so the meaning never rests on colour alone.
 
 `BuildCommands` for the menu is derived from the same values:
 
@@ -1477,7 +1501,8 @@ Other parts of the bar:
 - **Compact:** like two rows, with "Save a Copy…" hidden. It stays in the File menu (⇧⌘S). The primary button shrinks to its title, and the status wraps (up to three lines; a saved path stays on one line, truncated in the middle, with the full path as help), so nothing is cut at half-screen width (*WP-701 finding A*).
 
 **Parts of the bar.**
-- **Status column.** The status line (icon and text, one line, tail truncation, the full text in `.help`). Below it, either the `ProgressView(value:)` while busy, or the detail lines and links (`.buttonStyle(.link)`).
+- **Status column.** The status line (icon and text, one line, tail truncation, the full text in `.help`). Below it, either an `AccessibleProgressBar` while busy (`BuildText.progressAccessibilityLabel` "Building your font" and `progressAccessibilityValue` "%@ percent", WP-507 D1; never a raw `ProgressView`, §S8 lint L13), or the detail lines and links (`.buttonStyle(.link)`).
+- **Full Path.** `ActionBarState.savedPath` is the full saved path, set only in the "Saved to" row above (nil after an edit makes the copy stale, and for every other row). While it is set, the status text's `.help` and `.accessibilityValue` are that path, and a "Full Path" link (`build.fullPath`) opens `DiagnosticDetailButton`'s popover: the title "Saved Path" (`build.savedPath.title`), the path in selectable monospaced text, Copy (which, once the pasteboard accepts the text, announces "Saved Path copied.", `shell.detailCopied`), and Done (Esc). The link's accessibility hint is "Show full saved path" (`build.fullPath.accessibility`); its name stays the visible title (WCAG 2.5.3).
 - **Primary button.** `.borderedProminent` and `.controlSize(.large)`. `ActionBarView.primaryShortcut` is `nil`, so the button has no shortcut (§S6).
 - **Cancel button.** Uses `ActionBarView.cancelShortcut = .cancelAction`, so Esc and ⌘. both trigger it.
 - **Bar.** Padding is 12 pt vertical and 16 pt horizontal. The bar sits on `.bar` material with a top divider.
@@ -1507,7 +1532,7 @@ Other parts of the bar:
 - **`showReport()`** (the Notes and Details links). Sets `app.sheet = .report(text)`, where `text` is `lastErrorDetail` when the state is `.failed`, else `ReportText.render(lastReport)`, else nothing happens. `ReportSheet` (WP-501) shows:
   - the title "Build Report" (`shell.report.title`);
   - the text in a monospaced, selectable scroll view, at least 520×360;
-  - the buttons "Copy" (`shell.report.copy`, which calls `system.copyToPasteboard` and, when that succeeds, announces "Build report copied." (`shell.reportCopied`)) and "Done" (`shell.report.done`; default, Esc).
+  - the buttons "Copy" (`shell.report.copy`, which calls `system.copyToPasteboard` and, when that succeeds, announces "Build report copied." (`shell.reportCopied`)) and "Done" (`shell.report.done`; default, Esc). A button can carry one shortcut, so Done has `.defaultAction` (Return) and a hidden, non-focusable `.cancelAction` button plus `.onExitCommand` dismiss on Esc.
 
 **D10. Licence notes (ADR-0012).** `LicenceNotes.lines(for materials: [FaceRecord]) -> [String]` returns one line per licence class present that is not open, in this order:
 
@@ -1807,10 +1832,10 @@ Rules (port of `advanced.py:261-327`):
 |---|---|---|
 | "Who draws what" (`advanced.who`) | One row per script: a menu-style `Picker` labelled with the script label, listing its choices, with `countsText` below in secondary text. Uncovered rows show "nobody" and "—" as plain text. After the rows, a `Toggle` bound to `showAllScriptGroups` | Picker `.help`: "Which font draws this script. Auto picks the highest font in your list that draws it well." (`advanced.drawnByHelp`). Toggle: "Show all %lld scripts" (`advanced.showAll`, 15). Toggle help: "Also list the scripts none of your fonts draws" (`advanced.showAllHelp`) |
 | "Line spacing" (`advanced.lineSpacingSection`) | A `Picker` labelled "Line spacing from" (`advanced.lineSpacing`). Choices: "Main font" (`advanced.mainFont`), then the materials | Help: "Which font's line spacing your font uses (the main font's unless you choose)" (`advanced.lineSpacingHelp`) |
-| "Defaults" (`advanced.defaults`) | A `Picker` "Default boldness" (`advanced.defaultBoldness`). A `Stepper` with a number field, "Default size" (`advanced.defaultSize`), showing "%lld %" (`advanced.percent`). Footer: "For fonts without their own setting." (`advanced.defaultsNote`) | Helps: "Boldness of every font that has no Weight of its own" (`advanced.defaultBoldnessHelp`), "Size of every font that has no Size of its own" (`advanced.defaultSizeHelp`) |
+| "Defaults" (`advanced.defaults`) | A `Picker` "Default boldness" (`advanced.defaultBoldness`). A `LabeledContent` "Default size" (`advanced.defaultSize`) holding the shared `PercentStepperField` (step 1, trailing; ui-editing.md WP-502 Layout item 4 has its validation, range caption and inline error), whose stepper's value is "%lld %" (`advanced.percent`). Footer: "For fonts without their own setting." (`advanced.defaultsNote`) | Helps: "Boldness of every font that has no Weight of its own" (`advanced.defaultBoldnessHelp`), "Size of every font that has no Size of its own, from 10% to 1000%" (`advanced.defaultSizeHelp`) |
 | "Last build" (`advanced.lastBuild`) | `Text(verbatim: reportText)`, monospaced, `.textSelection(.enabled)`, in a scroll view up to 240 pt high | — |
 
-The Default size number field hides its own visual label because the enclosing row already supplies one; it keeps the TextField accessibility label. This avoids a duplicated label wrapping inside the 52-pt number field.
+The Default size control is the shared `PercentStepperField` (`Shared/AccessibilityPrimitives.swift`) inside `LabeledContent("Default size")`, aligned trailing so its "10% to 1000%" caption and any error sit under the controls. The number field hides its own visual label because the row already supplies one; this avoids a duplicated label wrapping inside the 52-pt number field. The field and the `Stepper` are both labelled "Default size, percent" (`advanced.defaultSize.accessibility`) and carry the hint "Allowed range: 10% to 1000%." (`sizePercent.range.hint`). The field sets no accessibility value, so VoiceOver reads the live draft; the `Stepper`'s value is the committed "%lld %". The "%" suffix is hidden from accessibility. The field commits on Return or when focus leaves, and only a whole number from 10 to 1000 is committed; anything else keeps the typed text and shows an announced inline error in `MixPalette.errorText` until the user corrects it or Escape, the stepper or a model change replaces it (ui-editing.md WP-502 Layout item 4). `AdvancedModel`'s defaults intent still clamps for other callers. Start Over usually leaves the default at 100 %, so the view also recreates the field when the recipe becomes fresh (`AdvancedInspectorView.startedOver(from:to:)`); other edits keep the draft. While a build runs the field is disabled and the model refuses edits, so a draft still pending when the build starts, valid or rejected, is dropped, with any error, and the field shows the kept size with its caption (`PercentStepperFieldTests.refusedEditShowsTheKeptSize` for a valid draft, `PercentStepperFieldTests.buildDropsARejectedDraftAndItsError` for a rejected one); the recipe card's Size field behaves the same.
 
 `AdvancedIntents` (`Model/AdvancedModel.swift`, `@MainActor enum`) holds the three impure steps the view calls, so tests can drive them without a view: `pin(_ model: AppModel, group:choiceIndex:)`, `lineSpacing(_:index:)` and `applyDefaults(_:weightIndex:sizePercent:) -> [WeightSwap]` (applies `setDefaults` and, when the weight changed, `applyRealWeights` in one `edit`; returns the swaps, which the view keeps in `@State` with the previous `Recipe` for Undo).
 
@@ -1924,7 +1949,7 @@ make app
 | Control | Role / trait | Label | Value / hint | Owner |
 |---|---|---|---|---|
 | Recipe card "more" menu | menu button | "More actions for %@" (the family) | — | 502 |
-| Recipe card colour dot | image | "Colour %lld in Colour by Font" (ui-editing) | — | 502 |
+| Recipe card colour dot | image | "Font #%@, %@ — %@" (number, underline pattern, family and style; ui-editing) while Colour by Font is on, in every mode; hidden from accessibility while it is off (an empty outline with no number) | — | 502 |
 | Recipe card | group (`.accessibilityElement(children: .contain)`) | "%1$@: %2$@" (role, display name; ui-editing) | the "Draws …" sentence | 502 |
 | Picker search field | search field | "Search fonts" | — | 503 |
 | Picker list | list | "Fonts" | — | 503 |
@@ -1935,8 +1960,9 @@ make app
 | Colour by Font toggle | toggle | "Colour by Font" | — | 504 |
 | Sample Text menu | pop-up button | "Sample Text" | — | 504 |
 | Built-font badge | static text | "Showing the built font" | — | 504 |
+| Preview caret strip (mix and trial modes) | one combined element | the run label: "Font #%@, %@, %@" (number, font, underline pattern) while Colour by Font is on, "Font #%@, %@" while it is off, or "Missing character “%@”, not covered by any font" (ui-editing WP-504 "Shared attribution tokens") | value: the visible "Cursor at …" text; the pill and swatch inside are not separate elements | 504 |
 | Name / Style fields | text field | "Font name" / "Style name" | — | 505 |
-| Build progress | progress indicator | "Building your font" | value "%lld percent" | 505 |
+| Build progress | progress indicator | "Building your font" | value "%@ percent" | 505 |
 | Status line | static text | the status text (the tone icon is hidden) | — | 505 |
 | Notice dismiss | button | "Dismiss" | — | 501 |
 | Advanced toolbar button | button | "Show Advanced" / "Hide Advanced" | — | 501 |
@@ -1944,9 +1970,9 @@ make app
 | Advanced "Drawn by" picker | pop-up button | the script label | value: the current choice | 506 |
 
 Rules:
-- Every icon-only control either is an `IconButton` (§S11) or carries an `.accessibilityLabel`.
+- Every icon-only control either is an `IconButton` or `IconMenu` (§S11) or carries an `.accessibilityLabel`.
 - Every decorative image is a `DecorativeSymbol` or has `.accessibilityHidden(true)`.
-- SwiftUI section headers get `.accessibilityAddTraits(.isHeader)`. The AppKit picker uses the native heading role on macOS 26+, when that API is available; earlier supported systems retain its labelled static-text role. VoiceOver behavior is still verified manually.
+- SwiftUI section headers get `.accessibilityAddTraits(.isHeader)`; standalone heading texts use `SectionHeading` (lint L14). The AppKit picker uses the native heading role on macOS 26+, when that API is available; earlier supported systems retain its labelled static-text role. VoiceOver behavior is still verified manually.
 
 **D2. The String Catalog.**
 
@@ -1986,7 +2012,7 @@ Rules:
   - the preview size value for 30 is "30 points";
   - the build progress value for 0.45 is "45 percent";
   - a picker row with an empty native name reads "Helvetica, in your font".
-- **AC-507-6** `ContrastTests.uiM4PaletteMeetsTheContrastRules` computes the WCAG ratio for every §S9 rule in all four variants, and each meets its threshold. It ports `test_token_pairs_meet_the_contrast_rule` and `test_contrast_ratio_matches_wcag`, using a WCAG ratio function checked on known pairs: black on white is 21.0, and #777777 on #ffffff is 4.48 ± 0.01. `dynamicColoursFollowTheAppearance`: resolving `MixPalette.colour(forMaterialAt: 1)`, `missingBackground` and `cardStroke` to sRGB inside `NSAppearance(named: n)!.performAsCurrentDrawingAppearance` gives the §S9 value of the matching column for `.aqua` and `.darkAqua` (±1 per 8-bit channel). `everyAppearanceMatchSelectsItsPalette` checks the production provider’s pure mapping of all four match names to dark/contrast flags. High-contrast names cannot be constructed directly; the live system switch remains AC-507-M3. (UI-M4)
+- **AC-507-6** `ContrastTests.uiM4PaletteMeetsTheContrastRules` computes the WCAG ratio for every §S9 rule in all four variants, and each meets its threshold. It ports `test_token_pairs_meet_the_contrast_rule` and `test_contrast_ratio_matches_wcag`, using a WCAG ratio function checked on known pairs: black on white is 21.0, and #777777 on #ffffff is 4.48 ± 0.01. `dynamicColoursFollowTheAppearance`: resolving `MixPalette.colour(forMaterialAt: 1)`, `missingBackground`, `missingUnderline`, `cardStroke`, the semantic text tokens (`warningText`, `successText`, `errorText`, `placeholderText`) and `badgeForeground` to sRGB inside `NSAppearance(named: n)!.performAsCurrentDrawingAppearance` gives the §S9 value of the matching column for `.aqua` and `.darkAqua` (±1 per 8-bit channel). `everyAppearanceMatchSelectsItsPalette` checks the production provider’s pure mapping of all four match names to dark/contrast flags. High-contrast names cannot be constructed directly; the live system switch remains AC-507-M3. (UI-M4)
   - `uiM4IncreaseContrastSwitchesThePalette`: after `ShellFakeSystemActions` sets `increaseContrast = true` and yields `.displayOptionsChanged`, `app.increaseContrast == true`; `MixPalette.cardStrokeHex(dark: false, increasedContrast: true) == 0x6e6e73`; and `MixPalette.hex(forMaterialAt: 5, dark: true, increasedContrast: false) == 0xf5a25d`.
 - **AC-507-7** `KeyboardShortcutTests`: (UI-6)
   - `everyCommandIsReachable`: `AppCommands.menuOrder`, the list the `Commands` body iterates, contains every `MenuCommand` case exactly once, and each case's shortcut equals §S6.

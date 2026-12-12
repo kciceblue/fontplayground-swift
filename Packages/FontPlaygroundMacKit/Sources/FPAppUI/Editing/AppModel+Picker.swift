@@ -61,14 +61,15 @@ extension AppModel {
         }
         picker.onScanStatusChanged = { [weak self] status, priority in
             // A scan replaces the list a pending filter result described.
-            self?.announcements.cancel(.pickerFilter)
+            self?.announcements.clear(.pickerFilter)
             self?.announcements.announce(status, priority: priority, channel: .pickerScan)
         }
         picker.onClosed = { [weak self] in
+            // Forget, not only drop: a picker opened again speaks its banner and scan status afresh.
             guard let self else { return }
-            self.announcements.cancel(.pickerFilter)
-            self.announcements.cancel(.trialBanner)
-            self.announcements.cancel(.pickerScan)
+            self.announcements.clear(.pickerFilter)
+            self.announcements.clear(.trialBanner)
+            self.announcements.clear(.pickerScan)
         }
         picker.open(
             .init(

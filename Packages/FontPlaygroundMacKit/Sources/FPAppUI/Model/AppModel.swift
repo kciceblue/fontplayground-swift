@@ -22,6 +22,17 @@ public struct CatalogStatus: Equatable, Sendable {
     public var duplicateCount = 0
     public init() {}
 }
+private struct MissingNoteCacheKey: Equatable {
+    var mode: PreviewMode
+    var sampleText: String
+    var interfaceLanguage: InterfaceLanguage
+    // String == is canonical equivalence ("é" == "e\u{301}"), but missing characters are found per scalar.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sampleText.utf8.elementsEqual(rhs.sampleText.utf8) && lhs.interfaceLanguage == rhs.interfaceLanguage
+            && lhs.mode == rhs.mode
+    }
+}
+
 @MainActor @Observable public final class AppModel {
     public let services: AppServices
     public let settings: SettingsStore
@@ -35,6 +46,7 @@ public struct CatalogStatus: Equatable, Sendable {
     @ObservationIgnored var commandStateEvaluationCount = 0
     public internal(set) var catalogFaces: [FaceRecord] = [] {
         didSet {
+            if !applyingSnapshotFaces { appliedFacesRevision = 0 }
             if oldValue != catalogFaces {
                 faceCatalog = FaceCatalog(catalogFaces)
                 faceCatalogBuildCount += 1
@@ -49,8 +61,8 @@ public struct CatalogStatus: Equatable, Sendable {
                 // Every build progress tick sets this again; close the picker and its speech only on entry.
                 if !oldValue {
                     picker.cancel()
-                    announcements.cancel(.pickerFilter); announcements.cancel(.trialBanner)
-                    announcements.cancel(.pickerScan)
+                    announcements.clear(.pickerFilter); announcements.clear(.trialBanner)
+                    announcements.clear(.pickerScan)
                 }
                 pickRequest = nil; trial = nil
             } else {
@@ -83,6 +95,7 @@ public struct CatalogStatus: Equatable, Sendable {
     }
     public var previewPointSize: Int { didSet { if oldValue != previewPointSize { schedulePreferenceSave() } } }
     public var colourByFont: Bool { didSet { if oldValue != colourByFont { schedulePreferenceSave() } } }
+    public internal(set) var previewCaretAttribution: PreviewCaretAttribution?
     public private(set) var launchPhase: LaunchPhase = .starting
     public private(set) var engineStatus: EngineStatus = .unknown
     public private(set) var increaseContrast: Bool
@@ -112,11 +125,16 @@ public struct CatalogStatus: Equatable, Sendable {
     @ObservationIgnored var autosavePending = false
     @ObservationIgnored var preferencesPending = false
     @ObservationIgnored var autosaveFailureReported = false
+    /// Set once the engine check or the first catalog refresh has reported the engine unavailable at launch
+    /// (`postLaunchEngineUnavailable`).
+    @ObservationIgnored var launchEngineUnavailableReported = false
     @ObservationIgnored var restorationWarnings: [String] = []
     @ObservationIgnored var pendingDocument: RecipeDocument?
     @ObservationIgnored var pendingLegacy: Data?
     @ObservationIgnored var legacySettingsImported = false
     @ObservationIgnored var handledGeneration = -1
+    @ObservationIgnored var appliedFacesRevision = 0
+    @ObservationIgnored var applyingSnapshotFaces = false
     @ObservationIgnored var deferredSnapshot: CatalogSnapshot?
     @ObservationIgnored var terminated = false
     @ObservationIgnored var faceCatalogBuildCount = 0
@@ -125,6 +143,8 @@ public struct CatalogStatus: Equatable, Sendable {
     @ObservationIgnored var lastAnalysisStage: RecipeAnalysisStage?
     @ObservationIgnored var advancedModelBuildCount = 0
     @ObservationIgnored private var cachedAdvancedModel: (key: AdvancedModelCacheKey, value: AdvancedModel)?
+    @ObservationIgnored var missingNoteEvalCount = 0
+    @ObservationIgnored private var cachedMissingNote: (key: MissingNoteCacheKey, value: MissingNote?)?
     func updateMainWindowContentWidth(_ width: Double) {
         guard width.isFinite && width > 0 else { return }
         mainWindowContentWidth = width
@@ -188,15 +208,19 @@ public struct CatalogStatus: Equatable, Sendable {
         scheduleMissingGlyphAnnouncement()
         if launchPhase == .ready { scheduleAutosave() }
     }
+    /// Speaks the recipe problem the action bar shows. Medium, not high: it runs on every edit of the names and the
+    /// sample, and high-priority speech interrupts whatever VoiceOver is saying, such as its echo of the typing.
     private func announceRecipeWarnings() {
-        if let nameProblem = NameValidation.problem(family: recipe.names.family, style: recipe.names.style) {
-            announcements.announce(nameProblem, priority: .high, channel: .buildWarning)
+        if case .unavailable = engineStatus {
+            // The action bar shows only the engine problem then (ActionBarState.make), and the engine-unavailable
+            // notice has already said so: announce it once, not again on each edit.
+            announcements.clear(.buildWarning)
+        } else if let nameProblem = NameValidation.problem(family: recipe.names.family, style: recipe.names.style) {
+            announcements.announce(nameProblem, priority: .medium, channel: .buildWarning)
         } else if let validity = analysis.validity, validity != .empty {
-            announcements.announce(ModelText.problem(validity, in: recipe), priority: .high, channel: .buildWarning)
+            announcements.announce(ModelText.problem(validity, in: recipe), priority: .medium, channel: .buildWarning)
         } else if let warning = analysis.glyphWarning {
-            announcements.announce(ModelText.glyphWarning(warning), priority: .high, channel: .buildWarning)
-        } else if case .unavailable = engineStatus {
-            announcements.announce(BuildText.engineMissing, priority: .high, channel: .buildWarning)
+            announcements.announce(ModelText.glyphWarning(warning), priority: .medium, channel: .buildWarning)
         } else {
             announcements.clear(.buildWarning)
         }
@@ -212,16 +236,48 @@ public struct CatalogStatus: Equatable, Sendable {
         }
         announcements.announce(PreviewText.builtBadgeAccessibilityLabel, priority: .medium, channel: .previewBuilt)
     }
-    func scheduleMissingGlyphAnnouncement() {
+    /// `delay` overrides the note's usual 400 ms wait (`caretReadoutScheduled(after:)`).
+    func scheduleMissingGlyphAnnouncement(delay: Duration? = nil) {
         guard !terminated else { return }
         guard !recipe.materials.isEmpty || trial != nil else {
             announcements.clear(.missingGlyphs)
             return
         }
-        announcements.announceDebounced(priority: .high, channel: .missingGlyphs) { [weak self] in
-            guard let self else { return nil }
-            return PreviewText.missingNote(self.previewConfiguration, text: self.recipe.sampleText)?.text
+        // Medium, like the recipe problems: typing schedules it. `missingNote()` is the memo MissingNoteStrip reads,
+        // so the note is worked out once for the strip and the speech.
+        announcements.announceDebounced(priority: .medium, channel: .missingGlyphs, delay: delay) { [weak self] in
+            self?.missingNote()?.text
         }
+    }
+    /// How long after a caret readout's delay ends a held-back missing-characters note still waits, so the readout,
+    /// which also waits for the main actor, is spoken first and drops the note.
+    static let caretReadoutMargin: Duration = .milliseconds(200)
+    /// A caret readout is on its way, `delay` from now (PreviewTextView: navigation only, never while typing). It
+    /// answers the user's latest action, so a pending missing-characters note must not speak before it: the note's
+    /// wait starts again, and lasts until `caretReadoutMargin` after the readout's delay if that is longer. The
+    /// readout drops the note when it is spoken (`announceCaretAttribution`); a readout that a newer caret move
+    /// supersedes, or that never speaks, leaves the note to speak when its wait ends.
+    func caretReadoutScheduled(after delay: Duration) {
+        guard announcements.pendingTasks[.missingGlyphs] != nil else { return }
+        scheduleMissingGlyphAnnouncement(delay: max(announcements.debounceDelay, delay + Self.caretReadoutMargin))
+    }
+    /// Speaks a caret readout. A pending missing-characters note, held back while the readout waited
+    /// (`caretReadoutScheduled(after:)`), would only talk over it, so the readout drops that note.
+    func announceCaretAttribution(_ message: String) {
+        dropPendingMissingNote()
+        // PreviewTextView already skips the run it has just announced; moving away and back is new feedback.
+        announcements.announce(message, priority: .medium, channel: .caretAttribution, deduplicate: false)
+    }
+    /// The next edit speaks a dropped note unless it was already heard. The channel's memory of the note it last
+    /// spoke is kept only while that is still the note: one that went away (its pending speech would have said
+    /// nothing and forgotten it) or changed is forgotten here, so it speaks when it comes back.
+    private func dropPendingMissingNote() {
+        guard announcements.pendingTasks[.missingGlyphs] != nil else { return }
+        announcements.cancel(.missingGlyphs, keepingMemoryOf: missingNote()?.text)
+    }
+    /// A size field refused what was typed. PercentStepperField speaks each new error once, on commit.
+    func announceSizeFieldError(_ message: String) {
+        announcements.announce(message, priority: .high, channel: .sizeField, deduplicate: false)
     }
     func announceWeightSwaps(_ swaps: [WeightSwap]) {
         guard !swaps.isEmpty else { return }
@@ -245,15 +301,25 @@ public struct CatalogStatus: Equatable, Sendable {
         advancedModelBuildCount += 1
         return value
     }
+    func missingNote(for configuration: PreviewConfiguration? = nil) -> MissingNote? {
+        let configuration = configuration ?? previewConfiguration
+        let key = MissingNoteCacheKey(
+            mode: configuration.mode, sampleText: recipe.sampleText, interfaceLanguage: interfaceLanguage)
+        if let cached = cachedMissingNote, cached.key == key {
+            return cached.value
+        }
+        let value = PreviewText.missingNote(configuration, text: recipe.sampleText)
+        cachedMissingNote = (key, value)
+        missingNoteEvalCount += 1
+        return value
+    }
     // State transitions live beside private setters; workflow code stays in focused extensions.
     func setLaunchPhase(_ phase: LaunchPhase) { launchPhase = phase }
     func setEngineStatus(_ status: EngineStatus) {
+        // Going unavailable is spoken by the engine-unavailable notice that follows (Launch); this only quiets or
+        // re-arms the recipe problems.
         engineStatus = status
-        if case .unavailable = status {
-            announcements.announce(BuildText.engineMissing, priority: .high, channel: .buildWarning)
-        } else {
-            announceRecipeWarnings()
-        }
+        announceRecipeWarnings()
     }
     func setFolderIssues(_ issues: [String: String]) { folderIssues = issues }
     public func displayOptionsChanged() { increaseContrast = services.system.increaseContrast }

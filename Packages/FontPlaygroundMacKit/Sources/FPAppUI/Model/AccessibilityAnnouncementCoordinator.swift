@@ -12,6 +12,10 @@ public enum AnnouncementChannel: Hashable, Sendable {
     case pickerScan
     case reportCopy
     case weightSwap
+    /// The preview's caret readout (PreviewTextView, navigation only).
+    case caretAttribution
+    /// A size field's validation error (PercentStepperField).
+    case sizeField
 }
 
 /// Routes dynamic status messages to macOS accessibility announcements with per-channel deduplication and debouncing.
@@ -78,13 +82,23 @@ public enum AnnouncementChannel: Hashable, Sendable {
         }
     }
 
+    /// Drops the channel's pending speech and forgets what it last said, so the same text speaks again next time.
     public func clear(_ channel: AnnouncementChannel) {
         pendingTasks.removeValue(forKey: channel)?.cancel()
         lastAnnounced.removeValue(forKey: channel)
     }
 
+    /// Drops the channel's pending speech only: it remembers what it last said, so a repeat stays quiet.
     public func cancel(_ channel: AnnouncementChannel) {
-        clear(channel)
+        pendingTasks.removeValue(forKey: channel)?.cancel()
+    }
+
+    /// Drops the channel's pending speech, and remembers what it last said only while `current`, the text the
+    /// channel would say now, is still that: a text that went away or changed while its speech was pending is
+    /// forgotten, so it speaks when it comes back instead of being taken for a repeat.
+    public func cancel(_ channel: AnnouncementChannel, keepingMemoryOf current: String?) {
+        cancel(channel)
+        if lastAnnounced[channel] != current { lastAnnounced.removeValue(forKey: channel) }
     }
 
     public func cancelAll() {

@@ -24,7 +24,7 @@ extension AppModel {
                 setEngineStatus(.available(hello))
             } catch {
                 guard !Task.isCancelled else { return }; let reason = EngineErrorText.reason(error);
-                setEngineStatus(.unavailable(reason)); postEngineUnavailable(reason)
+                setEngineStatus(.unavailable(reason)); postLaunchEngineUnavailable(reason)
             }
         }
         observationTask = Task { [weak self] in
@@ -42,7 +42,7 @@ extension AppModel {
             var failed = false
             do { snapshot = try await services.catalog.refresh(.incremental) } catch {
                 guard !Task.isCancelled else { return }; failed = true;
-                postEngineUnavailable(EngineErrorText.reason(error));
+                postLaunchEngineUnavailable(EngineErrorText.reason(error));
                 snapshot = await services.catalog.currentSnapshot()
             }
             guard !Task.isCancelled else { return }
@@ -59,6 +59,20 @@ extension AppModel {
                 }
             }
         }
+    }
+    /// The engine check and the first catalog refresh can both find the engine unavailable at launch, in either
+    /// order and each with its own reason. The first report shows and speaks the banner; the second only replaces
+    /// its text (AC-501-32), so VoiceOver hears the news once. Every later report (Rescan, a folder change, an
+    /// install's font-list refresh) goes through `postNotice` and speaks a new text, as does a launch report whose
+    /// banner was dismissed.
+    private func postLaunchEngineUnavailable(_ reason: String) {
+        let notice = AppNotice(kind: .engineUnavailable, text: ShellText.engineUnavailable(reason: reason))
+        if launchEngineUnavailableReported, let index = notices.firstIndex(where: { $0.kind == .engineUnavailable }) {
+            notices[index] = notice
+        } else {
+            postNotice(notice)
+        }
+        launchEngineUnavailableReported = true
     }
     private func readRestore() {
         let path = services.paths.lastRecipe
@@ -166,7 +180,13 @@ extension AppModel {
                 text: ShellText.restorationIssues(restorationWarnings.joined(separator: ModelText.listSeparator))))
     }
     func receiveSnapshot(_ snapshot: CatalogSnapshot) {
-        catalogFaces = snapshot.faces
+        let facesApplied = snapshot.facesRevision == 0 || snapshot.facesRevision != appliedFacesRevision
+        if facesApplied {
+            applyingSnapshotFaces = true
+            catalogFaces = snapshot.faces
+            applyingSnapshotFaces = false
+            appliedFacesRevision = snapshot.facesRevision
+        }
         var status = CatalogStatus()
         if case .refreshing(let progress) = snapshot.activity {
             status.isScanning = true; status.done = progress.filesDone; status.total = progress.filesTotal
@@ -183,7 +203,16 @@ extension AppModel {
             }
         }
         catalogStatus = status; setFolderIssues(folders)
-        if picker.isOpen { picker.catalogChanged(catalogFaces, status: catalogStatus) }
+        // Forwarded here as well as from FontPickerView's onChange, so the picker's scan announcements don't depend
+        // on the view and see a scan's last faces before its end. The same split as the view: a snapshot whose faces
+        // were not reassigned takes the status-only path, so a progress tick never rebuilds the picker's index.
+        if picker.isOpen {
+            if facesApplied {
+                picker.catalogChanged(catalogFaces, status: catalogStatus)
+            } else {
+                picker.statusChanged(catalogStatus)
+            }
+        }
         guard launchPhase == .ready, snapshot.isComplete, snapshot.activity == .idle,
             snapshot.generation > handledGeneration
         else { return }
@@ -194,7 +223,10 @@ extension AppModel {
     private func reconcile(_ snapshot: CatalogSnapshot) {
         guard snapshot.generation > handledGeneration else { return }
         handledGeneration = snapshot.generation
-        let catalog = snapshot.faces == catalogFaces ? faceCatalog : FaceCatalog(snapshot.faces)
+        let sameFaces =
+            (snapshot.facesRevision > 0 && snapshot.facesRevision == appliedFacesRevision)
+            || snapshot.faces == catalogFaces
+        let catalog = sameFaces ? faceCatalog : FaceCatalog(snapshot.faces)
         let report = recipe.reconcile(with: catalog)
         guard !report.nowMissing.isEmpty || !report.recovered.isEmpty else { return }
         // The notice names every font the recipe misses now, not only this refresh's change: one missing since an

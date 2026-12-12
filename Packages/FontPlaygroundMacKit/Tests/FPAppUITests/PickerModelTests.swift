@@ -71,6 +71,13 @@ import Testing
         model.open(F.context(), catalog: [], status: status); #expect(model.statusText == "Looking for fonts…")
         status.done = 340; status.total = 1101; model.catalogChanged([], status: status)
         #expect(model.statusText == "Looking for fonts… 340 / 1,101")
+        #expect(PickerText.scanProgressAccessibilityLabel == "Scanning fonts")
+        #expect(
+            PickerText.scanProgressAccessibilityValue(done: 0, total: 0, locale: Locale(identifier: "en_US"))
+                == "Starting scan")
+        #expect(
+            PickerText.scanProgressAccessibilityValue(done: 340, total: 1101, locale: Locale(identifier: "en_US"))
+                == "340 of 1,101")
         status.isScanning = false; status.unreadable = [.init(path: "/x/bad.ttf", message: "TTLibError: bad")]
         model.catalogChanged(F.catalog, status: status)
         #expect(model.statusText == "6 fonts · 1 file couldn't be read")
@@ -97,6 +104,36 @@ import Testing
         status.isScanning = false; model.catalogChanged([F.z, F.l], status: status)
         #expect(F.rows(model) == ["All Latin fonts · 2", "Picker Latin", "Picker Zeta"])
         #expect(model.currentFace == F.z && model.statusText == "2 fonts")
+    }
+    @Test func statusOnlyUpdatesDoNotRebuildPickerIndex() {
+        let model = PickerModel(locale: Locale(identifier: "en_US"))
+        var startedCount = 0
+        model.scanStarted = { startedCount += 1 }
+        model.open(F.context("latin"), catalog: F.catalog, status: .init())
+        #expect(model.indexBuildCount == 1)
+
+        var status = CatalogStatus()
+        status.isScanning = true; status.done = 0; status.total = 120
+        model.statusChanged(status)
+        #expect(startedCount == 1)
+        #expect(model.statusText == "Looking for fonts… 0 / 120")
+        #expect(model.indexBuildCount == 1)
+
+        status.done = 60
+        model.statusChanged(status)
+        #expect(model.statusText == "Looking for fonts… 60 / 120")
+        #expect(model.indexBuildCount == 1)
+
+        model.catalogChanged(F.catalog, status: status)
+        #expect(model.indexBuildCount == 1)
+
+        status.isScanning = false; status.done = 120
+        model.statusChanged(status)
+        #expect(model.statusText == "6 fonts")
+        #expect(model.indexBuildCount == 1)
+
+        model.catalogChanged([F.l], status: status)
+        #expect(model.indexBuildCount == 2)
     }
     @Test func styleMenuChoosesAnotherStyle() async throws {
         let model = F.model("latin"); var candidates: [FaceRecord?] = []; model.onCandidate = { candidates.append($0) }

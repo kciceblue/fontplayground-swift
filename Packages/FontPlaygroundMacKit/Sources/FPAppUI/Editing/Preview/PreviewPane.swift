@@ -44,10 +44,15 @@ public struct PreviewPane: View {
             PreviewTextEditor(model: model)
                 .overlay(alignment: .topLeading) {
                     if model.recipe.sampleText.isEmpty {
-                        Text(PreviewText.placeholder).foregroundStyle(.tertiary).padding(14).allowsHitTesting(false)
+                        Text(PreviewText.placeholder).foregroundStyle(Color(nsColor: MixPalette.placeholderText))
+                            .padding(14).allowsHitTesting(false)
                     }
                 }
-            if let note = PreviewText.missingNote(configuration, text: model.recipe.sampleText) {
+            if configuration.mix != nil {
+                // A trial mix has no tallies of its own (mix and trial are the only modes with a mix).
+                CaretAttributionReadout(model: model, showsDraws: model.trial == nil)
+            }
+            if let note = model.missingNote(for: configuration) {
                 MissingNoteStrip(note: note, disabled: model.isBuilding) { model.openPicker(note.request) }
             }
         }.padding(12)
@@ -88,6 +93,62 @@ public struct PreviewPane: View {
             }
         }.fixedSize(horizontal: true, vertical: false).help(Text(PreviewText.sampleHelp))
             .accessibilityLabel(Text(PreviewText.sampleText)).accessibilityValue(Text(label))
+            .accessibilityInputLabels(PreviewText.sampleInputLabels(label).map { Text($0) })
+    }
+}
+
+/// Reads the caret itself, so a caret-only move re-evaluates this view, not `PreviewPane.body` and its missing note.
+struct CaretAttributionReadout: View {
+    let model: AppModel
+    let showsDraws: Bool
+    var body: some View {
+        if let attribution = model.previewCaretAttribution {
+            // Dropped rather than squeezed when the pane is short: the strip must not raise the window's minimum
+            // content size (MainWindowGeometry.minContentSize, PolishOffscreenTests).
+            ViewThatFits(in: .vertical) {
+                CaretAttributionStrip(
+                    attribution: attribution, colourByFont: model.colourByFont, draws: draws(attribution))
+                Color.clear.frame(height: 0).accessibilityHidden(true)
+            }
+        }
+    }
+    private func draws(_ attribution: PreviewCaretAttribution) -> String? {
+        guard showsDraws, case .attributed(let token, _, _) = attribution,
+            model.analysis.tallies.indices.contains(token.materialIndex)
+        else { return nil }
+        return ModelText.draws(Languages.namedGroups(model.analysis.tallies[token.materialIndex]))
+    }
+}
+
+struct CaretAttributionStrip: View {
+    let attribution: PreviewCaretAttribution
+    let colourByFont: Bool
+    let draws: String?
+
+    var body: some View {
+        let description = PreviewText.caretAttributionText(attribution, draws: draws)
+        HStack(spacing: 8) {
+            switch attribution {
+            case .attributed(let token, _, _):
+                MixAttributionBadge(token: token, showsColour: colourByFont)
+            case .missing:
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(Color(nsColor: MixPalette.warningText))
+                    .accessibilityHidden(true)
+            }
+            Text(description)
+                .font(.callout)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color(nsColor: MixPalette.cardStroke), lineWidth: 1))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(PreviewText.runAccessibilityLabel(attribution, showsPattern: colourByFont))
+        .accessibilityValue(description)
     }
 }
 

@@ -2,6 +2,7 @@ import AppKit
 import CoreText
 import FPCore
 import FPMacServices
+import Foundation
 import Testing
 
 @testable import FPAppUI
@@ -50,10 +51,15 @@ import Testing
     {
         ShellFaces.make(family, style: style, path: root.appending(path: file + "." + ext).path, text: text)
     }
-    func model(_ faces: [FaceRecord], text: String = "ab漢c") -> AppModel {
-        let model = AppModel(services: .testing(root: root, defaults: temp.defaults, renderer: renderer))
+    func model(
+        _ faces: [FaceRecord], text: String = "ab漢c", renderer: (any FontRendering)? = nil,
+        clock: any Clock<Duration> = ContinuousClock()
+    ) -> AppModel {
+        let services = AppServices.testing(root: root, defaults: temp.defaults, renderer: renderer ?? self.renderer)
+        let model = AppModel(services: services, clock: clock)
         model.edit { recipe in
-            for face in faces { recipe.add(face) }; recipe.setSampleText(text)
+            for face in faces { recipe.add(face) }
+            recipe.setSampleText(text)
         }
         return model
     }
@@ -114,3 +120,53 @@ import Testing
     view.textStorage!.attribute(.font, at: index, effectiveRange: nil) as! CTFont
 }
 @MainActor func previewURL(_ font: CTFont) -> URL? { CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL }
+
+final class CountingFontRenderer: FontRendering, @unchecked Sendable {
+    private let base: FontRenderer
+    private let lock = NSLock()
+    private var fontCallCount = 0
+    private var builtFontCallCount = 0
+
+    init(base: FontRenderer = FontRenderer()) { self.base = base }
+
+    var fontCalls: Int { lock.withLock { fontCallCount } }
+    var builtFontCalls: Int { lock.withLock { builtFontCallCount } }
+    var totalFontLoads: Int { lock.withLock { fontCallCount + builtFontCallCount } }
+
+    func resetCounts() {
+        lock.withLock {
+            fontCallCount = 0
+            builtFontCallCount = 0
+        }
+    }
+
+    func font(for request: FaceRenderRequest) throws -> RenderedFont {
+        lock.withLock { fontCallCount += 1 }
+        return try base.font(for: request)
+    }
+
+    func builtFont(at url: URL, pointSize: CGFloat) throws -> RenderedFont {
+        lock.withLock { builtFontCallCount += 1 }
+        return try base.builtFont(at: url, pointSize: pointSize)
+    }
+
+    func hasGlyph(for scalar: Unicode.Scalar, in font: RenderedFont) -> Bool {
+        base.hasGlyph(for: scalar, in: font)
+    }
+
+    func missingScalars(in text: String, for font: RenderedFont) -> [Unicode.Scalar] {
+        base.missingScalars(in: text, for: font)
+    }
+
+    func coverage(of font: RenderedFont) -> CodepointSet {
+        base.coverage(of: font)
+    }
+
+    func invalidate(path: String) {
+        base.invalidate(path: path)
+    }
+
+    func invalidateAll() {
+        base.invalidateAll()
+    }
+}

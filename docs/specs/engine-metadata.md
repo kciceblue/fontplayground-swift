@@ -58,7 +58,9 @@ Paths are WP-002's layout (foundation-release.md WP-002 §1): the reference `fon
 
 ### S2. `FontFace` v2 and its `FaceRecord`
 
-`FontFace` stays a `@dataclass(frozen=True)`: hashable, and comparable with `==`. The reference fields stay as they are (`face.py:18-38`). All new fields have defaults, so `fake_face()` and existing tests keep working. Fields are flat (no nested dataclasses), so any `dataclasses.asdict` user keeps working.
+`FontFace` stays a `@dataclass(frozen=True)`: hashable, and comparable with `==`. The reference fields stay as they are (`face.py:18-38`), with one exception, below. All new fields have defaults, so `fake_face()` and existing tests keep working. Fields are flat (no nested dataclasses), so any `dataclasses.asdict` user keeps working.
+
+**Coverage is stored as ranges.** The reference field `codepoints: frozenset[int]` is stored as `codepoint_ranges: tuple[tuple[int, int], ...]`: sorted, disjoint, non-adjacent inclusive ranges, the same shape as `FaceRecord.coverage`. The cmap readers produce them directly, so a scan never builds the code point set. `face.codepoints` is still there as a `frozenset[int]` built on first use (`cached_property`), so every reader of it keeps working. Construct a face (and call `dataclasses.replace`) with `codepoint_ranges=`, not `codepoints=`. `__post_init__` canonicalises whatever it is given, so hand-built faces count, serialise and compare like read ones; non-integer endpoints raise `TypeError`, as `expand()` did. `face_to_dict` still writes the ranges under the `codepoints` key.
 
 | `FontFace` field | Type | Default | `FaceRecord` key (contracts §3) | Filled in by |
 |---|---|---|---|---|
@@ -461,6 +463,8 @@ Imports: `shaping.py` imports only the standard library, `fontTools.unicodedata`
 - `unshaped = unshaped_codepoints(codepoints, ot_gsub, ot_gpos)`
 - `shapes_groups = shapes_groups(codepoints, unshaped)`
 - `group_counts = _group_counts(codepoints - unshaped)`
+
+`_face` computes these values from `codepoint_ranges` (S2) without expanding them: `unshaped_codepoints_from_ranges`/`explain_unshaped_ranges` intersect the ranges with the script table and return the same results as `unshaped_codepoints`/`explain_unshaped`; `group_counts` is `scripts.group_counts_in_ranges(codepoint_ranges, unshaped)`, which intersects the ranges with the precomputed group table (`scripts._GROUP_RANGES`) and subtracts the unshaped code points, equal to `scripts.group_counts(codepoints - unshaped)`; and `shapes_groups` is read off the non-empty `group_counts`. `FontFace.counts` uses the same range-based count for its fallback (below), so it never builds `face.codepoints`.
 
 It then increments `READER_VERSION`. `records.face_record` already emits these fields (WP-106).
 

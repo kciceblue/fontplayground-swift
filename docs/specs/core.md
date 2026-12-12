@@ -377,7 +377,7 @@ Swift has no Unicode Script property, so `group_of` cannot be re-implemented. Th
   ```
 - `ScriptGroup.of(cp)` returns `ScriptGroup.allCases[Int(groups[i])]` for the last `i` with `starts[i] <= cp`. Build that mapping once (for example a `static let` array of `ScriptGroup` parallel to `starts`); do not map on every lookup.
 
-`needsShaping` is the ADR-0008 list and equals `COMPLEX_GROUPS` in `engine-metadata.md` S4 (Hebrew included: the engine decides per face, via `unshaped`/`shapes_groups`, whether plain Hebrew letters are fine). `groupsCovered`, `counts(in:)` and `Plan.tallies()` intersect ranges with `codepoints(of:)`; none of them iterates code points.
+`needsShaping` is the ADR-0008 list and equals `COMPLEX_GROUPS` in `engine-metadata.md` S4 (Hebrew included: the engine decides per face, via `unshaped`/`shapes_groups`, whether plain Hebrew letters are fine). `groupsCovered`, `counts(in:)` and `Plan.tallies()` tally all 15 groups in one sweep of the set's ranges against `ScriptGroupTable` (binary search to skip gaps). The result equals intersecting with each `codepoints(of:)`, and none of them iterates code points or builds an intersection set. `CodepointSet.intersectionCount` likewise sums overlap lengths in the range merge without building the intersection.
 
 #### 6. `TextUtil`
 

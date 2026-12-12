@@ -259,7 +259,7 @@ extension LocalizationCatalogTests {
         }
         let reviewed = try Set(
             [
-                "Cancel", "Style", "Latin", "%@ isn't on this Mac. Use %@ instead?", "Main font", "%", "Undo",
+                "Cancel", "Style", "Latin", "%@ isn't on this Mac. Use %@ instead?", "Main font", "Undo",
                 "Install",
                 "Save a Copy…", "Show in Finder", "Open in Font Book", "Regular", "Colour by Font", "Sample Text",
                 "Use %@", "Size", "%@: %@",
@@ -289,8 +289,35 @@ extension LocalizationCatalogTests {
         #expect(ChineseCatalog.resolve("\(80) %", "en") == "80 %")
         #expect(
             ChineseCatalog.resolve(
-                "Draw this font's characters larger or smaller (100 % keeps them as they are)", "zh-Hans")
-                == "把这个字体的字符放大或缩小（100 % 表示保持原样）")
+                "Draw this font's characters larger or smaller, from \("10")% to \("1000")% (100% keeps them as they are)",
+                "zh-Hans")
+                == "把这个字体的字符放大或缩小，范围为 10% 至 1000%（100% 表示保持原样）")
+        #expect(
+            ChineseCatalog.resolve(
+                "Size of every font that has no Size of its own, from \("10")% to \("1000")%", "zh-Hans")
+                == "所有未单独设置“大小”的字体的大小，范围为 10% 至 1000%")
+        #expect(ChineseCatalog.resolve("\("10")% to \("1000")%", "zh-Hans") == "10% 至 1000%")
+        #expect(ChineseCatalog.resolve("\("10")% to \("1000")%", "en") == "10% to 1000%")
+        #expect(ChineseCatalog.resolve("Allowed range: \("10")% to \("1000")%.", "zh-Hans") == "允许范围：10% 至 1000%。")
+        #expect(
+            ChineseCatalog.resolve("Type a size from \("10")% to \("1000")%.", "zh-Hans") == "请填写 10% 至 1000% 之间的大小。")
+        #expect(
+            ChineseCatalog.resolve("Use a whole number from \("10")% to \("1000")%.", "zh-Hans")
+                == "请使用 10% 至 1000% 之间的整数。")
+        #expect(ChineseCatalog.resolve("Size must be at least 10%.", "zh-Hans") == "大小不能小于 10%。")
+        #expect(ChineseCatalog.resolve("Size must be at most 1000%.", "zh-Hans") == "大小不能大于 1000%。")
+        #expect(ChineseCatalog.resolve("Change \("Georgia")", "en") == "Change Georgia")
+        #expect(ChineseCatalog.resolve("Change \("Georgia")", "zh-Hans") == "更换 Georgia")
+        #expect(ChineseCatalog.resolve("Style of \("Georgia")", "en") == "Style of Georgia")
+        #expect(ChineseCatalog.resolve("Style of \("Georgia")", "zh-Hans") == "Georgia 的样式")
+        #expect(ChineseCatalog.resolve("Scanning fonts", "en") == "Scanning fonts")
+        #expect(ChineseCatalog.resolve("Scanning fonts", "zh-Hans") == "正在扫描字体")
+        #expect(ChineseCatalog.resolve("Starting scan", "en") == "Starting scan")
+        #expect(ChineseCatalog.resolve("Starting scan", "zh-Hans") == "正在开始扫描")
+        #expect(ChineseCatalog.resolve("\("340") of \("1,101")", "en") == "340 of 1,101")
+        #expect(ChineseCatalog.resolve("\("340") of \("1,101")", "zh-Hans") == "340 / 1,101")
+        #expect(ChineseCatalog.resolve("Default size, percent", "en") == "Default size, percent")
+        #expect(ChineseCatalog.resolve("Default size, percent", "zh-Hans") == "默认大小，百分比")
     }
     @Test("CRIT-10: tests assert English, so they must resolve English") func testsResolveEnglish() throws {
         let bundle = try #require(Bundle(url: LocalizationSupport.bundleURL))

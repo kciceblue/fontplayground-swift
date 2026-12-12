@@ -34,8 +34,28 @@ final class ShellFakeEngine: EngineRunning, @unchecked Sendable {
     var helloCalls: Int { lock.withLock { calls } }
     var forgeRequests: [ForgeRequest] { lock.withLock { requests } }
     var cancelled: Bool { lock.withLock { didCancel } }
+    private var helloHeld = false
+    private var heldHellos: [CheckedContinuation<Void, Never>] = []
+    /// Holds `hello()` until `releaseHello()`, so a test can let the first catalog refresh report before the
+    /// engine check does.
+    func holdHello() { lock.withLock { helloHeld = true } }
+    func releaseHello() {
+        let held = lock.withLock {
+            helloHeld = false; defer { heldHellos = [] }; return heldHellos
+        }
+        for continuation in held { continuation.resume() }
+    }
     func hello() async throws -> EngineHello {
-        try lock.withLock {
+        if lock.withLock({ helloHeld }) {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let resumeNow = lock.withLock {
+                    if helloHeld { heldHellos.append(continuation) }
+                    return !helloHeld
+                }
+                if resumeNow { continuation.resume() }
+            }
+        }
+        return try lock.withLock {
             calls += 1; return try result.get()
         }
     }
@@ -118,13 +138,13 @@ actor ShellFakeCatalog: FontCataloging {
 enum ShellSnapshot {
     static func make(
         faces: [FaceRecord] = [], isComplete: Bool = true, scanning: Bool = false, generation: Int = 1,
-        issues: [CatalogIssue] = []
+        facesRevision: Int = 0, done: Int = 1, total: Int = 2, issues: [CatalogIssue] = []
     ) -> CatalogSnapshot {
         var counts = CatalogCounts(); counts.faces = faces.count
         return CatalogSnapshot(
-            generation: generation, faces: faces, annotations: [:], counts: counts, issues: issues,
-            isComplete: isComplete,
-            activity: scanning ? .refreshing(CatalogProgress(filesDone: 1, filesTotal: 2)) : .idle)
+            generation: generation, facesRevision: facesRevision, faces: faces, annotations: [:], counts: counts,
+            issues: issues, isComplete: isComplete,
+            activity: scanning ? .refreshing(CatalogProgress(filesDone: done, filesTotal: total)) : .idle)
     }
 }
 final class ShellFakeRenderer: FontRendering, @unchecked Sendable {

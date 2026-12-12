@@ -28,6 +28,9 @@ public enum PreviewText {
         }
         return ModelText.samplePresetLabel(preset.id)
     }
+    /// WCAG 2.5.3 (Label in Name): Voice Control users say the visible title, so it is an input label too. The
+    /// accessibility label stays "Sample Text" and the title stays its value (AC-504-M6).
+    public static func sampleInputLabels(_ selectionLabel: String) -> [String] { [selectionLabel, sampleText] }
     public static var sampleHelp: String {
         String(
             localized: "Replace the text with a sample (⌘Z brings yours back)", bundle: .module,
@@ -87,6 +90,60 @@ public enum PreviewText {
         return String(
             localized: "\(listed) aren't in any of your fonts, so they would show as boxes.", bundle: .module,
             comment: "preview.missingMany")
+    }
+    public static func runToolTip(
+        token: MixAttributionToken, face: FaceRecord, locale: Locale = .current
+    ) -> String {
+        let number = token.badgeNumber.formatted(.number.locale(locale))
+        return String(localized: "#\(number) \(face.displayName)", bundle: .module, comment: "preview.run.toolTip")
+    }
+    public static var missingRunToolTip: String {
+        String(
+            localized: "Missing character — no font in your recipe covers it", bundle: .module,
+            comment: "preview.run.missingToolTip")
+    }
+    public static func caretAttributionText(
+        _ attribution: PreviewCaretAttribution, draws: String? = nil, locale: Locale = .current
+    ) -> String {
+        switch attribution {
+        case .attributed(let token, let family, let style):
+            let number = token.badgeNumber.formatted(.number.locale(locale))
+            let fontName = style.isEmpty ? family : "\(family) \(style)"
+            if let draws, !draws.isEmpty {
+                return String(
+                    localized: "Cursor at #\(number) \(fontName) — \(draws)", bundle: .module,
+                    comment: "preview.caret.attributedWithDraws")
+            }
+            return String(
+                localized: "Cursor at #\(number) \(fontName)", bundle: .module, comment: "preview.caret.attributed")
+        case .missing(let character):
+            return String(
+                localized: "Missing character “\(character)” — no font in your recipe covers it", bundle: .module,
+                comment: "preview.caret.missing")
+        }
+    }
+    /// `showsPattern` is false while Colour by Font is off: no underline is drawn then, so none is described.
+    public static func runAccessibilityLabel(
+        _ attribution: PreviewCaretAttribution, showsPattern: Bool = true, locale: Locale = .current
+    ) -> String {
+        switch attribution {
+        case .attributed(let token, let family, let style):
+            let number = token.badgeNumber.formatted(.number.locale(locale))
+            let fontName = style.isEmpty ? family : "\(family) \(style)"
+            guard showsPattern else {
+                return String(
+                    localized: "Font #\(number), \(fontName)", bundle: .module,
+                    comment: "preview.run.accessibilityPlain")
+            }
+            let pattern = token.pattern.localizedName
+            return String(
+                localized: "Font #\(number), \(fontName), \(pattern)", bundle: .module,
+                comment: "preview.run.accessibility")
+        case .missing(let character):
+            return String(
+                localized: "Missing character “\(character)”, not covered by any font", bundle: .module,
+                comment: "preview.run.missingAccessibility")
+        }
     }
     public static func missingNote(_ configuration: PreviewConfiguration, text: String) -> MissingNote? {
         let missing = configuration.missingScalars(in: text); guard !missing.isEmpty else { return nil }
