@@ -59,7 +59,14 @@ import os
     }
     var language: Language { Languages.language(rawID: languageID) ?? Languages.language(.any) }
     var currentRow: FamilyRow? { rows.first { $0.id == currentRowID }?.familyRow }
-    var currentFace: FaceRecord? { currentRow?.unavailableReason == nil ? chosenStyle ?? currentRow?.face : nil }
+    var currentFace: FaceRecord? {
+        guard let row = currentRow, row.unavailableReason == nil else { return nil }
+        let face = chosenStyle ?? row.face
+        // The catalog updates immediately, but the rows can lag by one throttle interval.
+        // Don't preview or commit a record the scan has already replaced or removed.
+        guard index.families[row.family]?.contains(face) == true else { return nil }
+        return face
+    }
     var title: String {
         let replaced = context.request.replaceKey.flatMap { key in catalog.first { $0.key == key }?.family }
         return PickerText.title(language: language, main: context.main, replaced: replaced)
@@ -170,7 +177,13 @@ import os
             selected = selectable.first { $0.id.text == preferred }
         }
         selected = selected ?? selectable.first
-        if currentRowID != selected?.id { chosenStyle = nil }
+        if let chosenStyle {
+            // Family rows keep their ID across rescans, even when their available styles change.
+            self.chosenStyle =
+                currentRowID == selected?.id
+                ? selected?.familyRow?.styles.first { $0.key == chosenStyle.key }
+                : nil
+        }
         currentRowID = selected?.id
         // Keep a specific absent wish during a scan, but keep the first live selection when there was no wish.
         if !status.isScanning || wish == nil { wish = currentRowID }

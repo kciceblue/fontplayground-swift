@@ -711,9 +711,9 @@ enum PickerRows {
 
 The fallback becomes the new W, **except** while a scan is running (the wished row may still arrive). User moves set W.
 
-**Style menu** (new; the original had none). The button row's "Style" `Picker(.menu)` lists the current family row's `styles` (item title = style) and is shown only when `styles.count > 1`. Its selection is `chosenStyle ?? row.face`. Choosing a style sets `chosenStyle`, which restarts the candidate debounce. `use()` returns `chosenStyle ?? row.face`. Any current-row change resets `chosenStyle` to nil. Suggested rows have `styles == [face]`, so the menu is hidden there.
+**Style menu.** The button row's "Style" `Picker(.menu)` lists the current family row's `styles` (item title = style) and is shown only when `styles.count > 1`. Choosing a style sets `chosenStyle`, which restarts the candidate debounce. A row change clears the selection. When a catalog refresh keeps the same row, resolve the chosen style by key in that row's new styles, falling back to its default face if the style disappeared. Suggested rows resolve their face against the current eligible catalog and have `styles == [face]`. While the row refresh is throttled, a replaced or removed record cannot be previewed or accepted. `use()` leaves the picker open if the candidate has expired.
 
-**Candidate and trial.** Every current-row change (including the first after `open`, and a change of `chosenStyle`) restarts a `Task` that sleeps `candidateDelay` on `clock` and then calls `onCandidate(chosenStyle ?? currentFace)` if the model is still open. When the rows become empty, the candidate is nil. `AppModel+Picker` connects `onCandidate` like `ui/app.py:240-251`:
+**Candidate and trial.** Every current-row change (including the first after `open`, and a change of `chosenStyle`) restarts a `Task` that sleeps `candidateDelay` on `clock` and then calls `onCandidate(currentFace)` if the model is still open. When the rows become empty, the candidate is nil. `AppModel+Picker` connects `onCandidate` like `ui/app.py:240-251`:
 - `pickRequest == nil` (the picker was closed by a build or by Start Over while the debounce ran) → call `picker.cancel()` and ignore the candidate;
 - nil face → `trial = nil`;
 - otherwise `trial = PreviewTrial(mix: recipe.mix(trying: face, replacing: request.replaceKey, for: language), banner: PickerText.trialBanner(...))`. The language is nil when the recipe is empty or when replacing; otherwise it is the picker's current `languageID`, and nil for "any".
@@ -923,8 +923,9 @@ struct PreviewConfiguration: Equatable {
     var mode: PreviewMode
     var pointSize: Int                           // 10…96
     var colourByFont: Bool
-    static func make(recipe: Recipe, trial: PreviewTrial?, built: BuiltFontPreview?, builtCoverage: CharacterSet?,
-                     pointSize: Int, colourByFont: Bool) -> PreviewConfiguration
+    static func make(recipe: Recipe, mix: Mix? = nil, forgeSpec: ForgeSpec? = nil, trial: PreviewTrial?,
+                     built: BuiltFontPreview?, builtCoverage: CharacterSet?, pointSize: Int,
+                     colourByFont: Bool) -> PreviewConfiguration
     /// Index of the font drawing `scalar` (0 for the built font); nil = missing. `.empty` returns 0.
     func source(of scalar: Unicode.Scalar) -> Int?
     /// Visible scalars (TextUtil.visibleScalars) with no source; [] for .empty.
@@ -934,9 +935,11 @@ struct PreviewConfiguration: Equatable {
 
 `make` works like this:
 - trial → `.trial`;
-- else a built font that is present and `!built.isStale(for: recipe)`, with coverage available → `.built`;
+- else a built font with coverage available and a spec matching the recipe → `.built`;
 - else an empty recipe → `.empty`;
-- else `.mix(recipe.mix())`.
+- else `.mix(mix ?? recipe.mix())`.
+
+`AppModel` passes the current analysis's mix and forge spec. Editor refreshes, zoom changes and delayed missing-character notes reuse that spec for the comparison. Callers without an analysis can omit it and the factory computes it on demand.
 
 Built coverage comes from `CTFontCopyCharacterSet` on the built `CTFont` (`renderer`'s font for the built URL), cached per URL in `PreviewController.builtCoverage(for:renderer:)`. If the built font can't be created (the file is gone), that returns nil, the pane falls back to `.mix`, and it logs once per URL. `PreviewConfiguration` stays a plain value. `PreviewStyler` caches `source(of:)` per scalar for its current mode and clears the cache in `apply(_:)` when the mode changes; size and Colour by Font don't change sources (`preview.py:115-125`).
 
@@ -1005,12 +1008,14 @@ Typing attributes are always the attributes of source 0 (or the built or system 
 - **Never** access `layoutManager` on this view: that silently switches it to TextKit 1. Use `textLayoutManager` / `textContentStorage` only.
 - Accessibility label "Preview text", help "Type to try your own text. Each character is drawn by the font that will draw it in your font."
 
+Pending caret speech is cancelled when the preview mode changes, the editor loses focus, or the editor or app is torn down. At delivery the editor checks focus, marked text and the current caret attribution, then uses the current Colour by Font setting to describe the pattern. Discarded speech leaves a pending missing-character note intact.
+
 **Restyling** (`@MainActor final class PreviewStyler: NSObject, NSTextStorageDelegate`, holding the current `PreviewConfiguration` and its fonts; the delegate method is `nonisolated` + `MainActor.assumeIsolated`, see S6 rule 5):
 - In `textStorage(_:didProcessEditing:range:changeInLength:)`: when the mask contains `.editedCharacters`, restyle `paragraphRange(for: editedRange)`. When it contains only `.editedAttributes` and the styler isn't restyling, restyle that paragraph range too (this reverts foreign attributes). An `isRestyling` flag prevents re-entry. Changing attributes there is allowed (NSTextStorageDelegate contract). Marked (IME) text keeps working: the experiment in Context confirmed it.
 - `apply(_ configuration:)` (signpost `PreviewModeChange`), when the configuration differs:
   - the mode differs: clear the source cache and the run cache, rebuild the fonts, then restyle the whole text inside `beginEditing()`/`endEditing()`, and set the typing attributes;
   - only the size or Colour by Font differs: sources and runs depend on the mode alone, so keep both. Rebuild the fonts through the renderer (its file-stamp check still catches a material file replaced or removed since the last change), then set the new attribute dictionaries over the cached runs of every paragraph without recomputing them, and set the typing attributes. A Colour by Font change without a mix (`.empty`, `.built`) draws nothing new and returns.
-- The styler caches the runs of every paragraph (UTF-16 length + `PreviewRuns.runs`). An edit replaces the entries of the paragraphs it restyled; when a line break splits a paragraph, the runs of the split-off rest are computed for the cache too. If the cache can't follow an edit (a CR LF pair split or joined at the edit), it is dropped and the next size or colour change restyles the whole text.
+- The styler caches each paragraph's UTF-16 length and runs. Extend character edits by one UTF-16 unit where possible before computing the paragraph range. When a line break splits a paragraph, this immediately restyles and caches both sides so leading spaces agree with the caret and accessibility readouts. If the cache can't follow an edit (a CR LF pair split or joined at the edit), it is dropped and the next size or colour change restyles the whole text.
 - Styling changes never register undo and never produce a text edit.
 - When the editor factory explicitly enables `recordHistory: true` for tests, the styler appends every range it restyles to `private(set) var restyledRanges: [NSRange]` (cleared by `resetRestyleLog()`). Recording defaults to off; the production editor retains no diagnostic history.
 

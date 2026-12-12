@@ -109,6 +109,30 @@ import Testing
         #expect(r.model.forgeSpec == builtSpec && r.build.isFresh)
     }
 
+    @Test func builtEditorAndDelayedMissingNoteReuseTheAnalyzedSpec() async throws {
+        let f = try PreviewFixtureFonts(), clock = ManualClock()
+        let model = f.model([f.a, f.b], text: "ab", clock: clock)
+        defer { model.prepareForTermination() }
+        model.builtFont = .init(url: URL(fileURLWithPath: f.a.path), displayName: "Built", spec: model.forgeSpec)
+        let editor = PreviewTextEditor.makeEditor(model: model)
+        let calls = AtomicCounter()
+        try await Recipe.$forgeSpecObserver.withValue({ calls.increment() }) {
+            for step in 0..<25 {
+                model.recipe.setSampleText("ab漢 \(step)")
+                model.previewPointSize = 20 + step
+                editor.coordinator.refresh()
+            }
+            #expect(editor.coordinator.styler.configuration.isBuilt)
+            try await pickerEventually { clock.waiting == [.milliseconds(400)] }
+            clock.advance(by: .milliseconds(400))
+            try await pickerEventually { model.announcements.pendingTasks[.missingGlyphs] == nil }
+            #expect(calls.count == 0)
+            model.recipe.setFamily("Changed")
+            editor.coordinator.refresh()
+            #expect(!editor.coordinator.styler.configuration.isBuilt && calls.count == 1)
+        }
+    }
+
     @Test func nameEditsUndoAndExternalDeletionPreserveImmediateFreshness() async throws {
         let r = try BuildTestRig(); defer { r.cleanup() }
         try await r.forge()

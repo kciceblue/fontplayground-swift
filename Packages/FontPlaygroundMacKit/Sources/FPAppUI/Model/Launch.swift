@@ -285,6 +285,7 @@ extension AppModel {
         picker.cancel()
         flushAutosave(); flushPreferences(); build.discardResultFiles()
         // After result cleanup: clearing `builtFont` must not leave speech scheduled past teardown.
+        previewController.textView?.cancelAttributionAnnouncement()
         announcements.cancelAll()
         Task { await stopCatalog() }
         if relaunchRequested { relaunchRequested = false; services.system.relaunchAfterExit() }

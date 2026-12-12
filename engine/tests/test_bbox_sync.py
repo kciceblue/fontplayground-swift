@@ -284,14 +284,28 @@ def test_prepare_recalc_flag_by_outline_modification(
     assert run_case("C.ttf", cps("a"), target_upem=2048) is False  # unmodified 2048-upem TrueType
 
 
-def test_merge_fonts_disables_recalc_bboxes(font_dir: Path, tmp_path: Path) -> None:
-    (a,) = read_faces(font_dir / "A.ttf")
-    pf = prepare(MaterialSpec(a), cps("ab"), target_upem=1000, weight=None, scale=1.0, workdir=tmp_path, index=0)
-    merged = M.merge_fonts([pf.path])
-    try:
-        assert merged.recalcBBoxes is False
-    finally:
-        merged.close()
+def test_forge_repairs_stale_glyph_headers_after_final_subset(tmp_path: Path) -> None:
+    # Like Hoefler Text's U+0123, the stored composite box stops short of its outline.
+    source = build_font(tmp_path / "source.ttf", "Bounds", "Regular", cps("ab"), composites={ord("c"): ord("a")})
+    stale = tmp_path / "stale.ttf"
+    with TTFont(source, recalcBBoxes=False) as font:
+        glyf = font["glyf"]
+        glyf[glyph_name(ord("c"))].yMax = 123
+        glyf[glyph_name(ord("b"))].xMin = 100
+        font["maxp"].maxPoints = 500
+        font.save(stale)
+    with TTFont(stale) as font:
+        assert font["glyf"][glyph_name(ord("c"))].yMax == 123
+
+    out = tmp_path / "forged.ttf"
+    forge(ForgeSpec(materials=[MaterialSpec(read_faces(stale)[0])]), out, stamp=FIXED_STAMP)
+    with TTFont(out) as font:
+        glyf = font["glyf"]
+        for cp in cps("bc"):
+            glyph = glyf[font.getBestCmap()[cp]]
+            assert (glyph.xMin, glyph.yMin, glyph.xMax, glyph.yMax) == glyph.getCoordinates(glyf)[0].calcIntBounds()
+        assert font["maxp"].maxPoints == 4
+    assert _metrics_snapshot(out) == _save_reference_with_recalc(out, tmp_path / "ref.ttf")
 
 
 @pytest.mark.parametrize(
@@ -349,7 +363,8 @@ def test_sync_bounds_from_headers_5699_glyph_fixture_speed_and_accuracy(tmp_path
     ]
     merged = M.merge_fonts([pf.path for pf in prepared])
     try:
-        assert merged.recalcBBoxes is False
+        # Isolate the intermediate header-only path from production's final outline pass.
+        merged.recalcBBoxes = False
         M.final_subset(merged, set(p.source))
         raw_before = sum(1 for g in merged["glyf"].glyphs.values() if hasattr(g, "data"))
         assert raw_before > 5000

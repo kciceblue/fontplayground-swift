@@ -1,0 +1,5 @@
+{"protocol":1,"type":"progress","stage":"validate","fraction":0.0}
+{"protocol":1,"type":"progress","stage":"plan","fraction":0.0}
+{"protocol":1,"type":"progress","stage":"prepare","fraction":0.05,"done":0,"total":3}
+{"protocol":1,"type":"progress","stage":"prepare","fraction":0.25,"done":1,"total":3}
+{"protocol":1,"type":"error","code":"prepare_failed","stage":"prepare","material_index":2,"message":"prepare worker exited unexpectedly (exit code 7)","detail":null}

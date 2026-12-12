@@ -28,10 +28,16 @@ class ForgeProgress:
         if engine_stage.startswith("prepare"):
             if self._next_prepare >= self.n:
                 logging.getLogger(__name__).warning("More prepare events than materials; clamping the index")
-            self.material_index = min(self._next_prepare, self.n - 1)
+            i = min(self._next_prepare, self.n - 1)
             self._next_prepare += 1
             stage = "prepare"
-            extra["material_index"] = self.material_index
+            if engine_stage == "prepare":
+                # Pool completions have no single current material. Keep the error fallback empty too.
+                self.material_index = None
+                extra = {"done": i, "total": self.n}
+            else:
+                self.material_index = i
+                extra["material_index"] = i
         elif engine_stage in ("plan", "merge", "finish", "verify"):
             stage, self.material_index = engine_stage, None
         elif engine_stage == "done":

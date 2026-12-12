@@ -42,6 +42,20 @@ def test_examples_validate(schemas, registry, validator):
         request_validator.validate(json.loads(path.read_text()))
 
 
+def test_prepare_progress_distinguishes_a_material_from_a_pool(validator):
+    event = {"protocol": 1, "type": "progress", "stage": "prepare", "fraction": 0.05}
+    validator.validate(event | {"material_index": 0})
+    validator.validate(event | {"done": 0, "total": 3})
+    for invalid in (
+        {},
+        {"done": 0},
+        {"total": 3},
+        {"done": 0, "total": 0},
+        {"material_index": 0, "done": 0, "total": 3},
+    ):
+        assert not validator.is_valid(event | invalid)
+
+
 def test_enums_match_schemas(schemas):
     defs = schemas["defs.schema.json"]["$defs"]
     for enum, key in ((ErrorCode, "error_code"), (FileErrorCode, "file_error_code"), (Stage, "stage")):

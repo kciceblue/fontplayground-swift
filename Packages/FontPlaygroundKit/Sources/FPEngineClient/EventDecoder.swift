@@ -57,7 +57,17 @@ struct EventDecoder {
             do {
                 switch type {
                 case "hello": event = .hello(try EngineHello(from: decoder))
-                case "progress": event = .progress(try EngineProgress(from: decoder))
+                case "progress":
+                    let progress = try EngineProgress(from: decoder)
+                    if progress.stage == .prepare {
+                        switch (progress.materialIndex, progress.done, progress.total) {
+                        case (let index?, nil, nil) where index >= 0: break
+                        case (nil, let done?, let total?) where done >= 0 && done < total: break
+                        default:
+                            throw EngineError.protocolViolation("invalid prepare progress", stderrTail: "")
+                        }
+                    }
+                    event = .progress(progress)
                 case "face": event = .face(try container.decode(FaceRecord.self, forKey: .face))
                 case "file_error": event = .fileError(try ScanFileError(from: decoder))
                 case "error": event = .error(try HelperFailure(from: decoder))

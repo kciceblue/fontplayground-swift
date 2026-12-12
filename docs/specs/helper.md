@@ -57,7 +57,7 @@
 |---|---|
 | `hello` | `hello`, then `result{command:"hello"}` |
 | `scan` | `progress{stage:"scan",done:0}` (only when total > 0). Then for each distinct path, in request order: its `face` events in face-index order, **or** exactly one `file_error`. Throttled `progress{stage:"scan"}` lines are interleaved. Then `progress{done:total}` (only when total > 0), then `result{command:"scan",summary}` |
-| `forge` | `progress` for `validate`, `plan`, `prepare`×n (with `material_index` 0…n−1), `merge`, `finish`, `verify` and `done`, then `result{command:"forge",report}` |
+| `forge` | `progress` for `validate`, `plan`, `prepare`×n (H4), `merge`, `finish`, `verify` and `done`, then `result{command:"forge",report}` |
 | failure | the events so far, then `error{code,stage,material_index,message,detail}` |
 
 | Exit code | Meaning | Terminal event |
@@ -77,7 +77,8 @@
 |---|---|---|---|
 | `validate` | 0.0 | CLI, before materials are read | new; the original had no validate event |
 | `plan` | 0.0 | engine (`reference/.../engine/forge.py:37`) | |
-| `prepare` | 0.05 + 0.6·i/n | engine (`forge.py:46`, `"prepare:<name>"`) | the CLI maps it to `stage:"prepare"` with `material_index: i` |
+| `prepare` (serial) | 0.05 + 0.6·i/n | engine (`"prepare:<name>"`) | `material_index: i`, the current material in recipe order |
+| `prepare` (parallel) | 0.05 + 0.6·i/n | engine (`"prepare"`) | `done: i`, `total: n`, no `material_index`. Emit at entry and after each completion with work remaining. At n completions advance to `merge` |
 | `merge` | 0.7 | engine (`forge.py:54`) | |
 | `finish` | 0.85 | engine (`forge.py:63`) | |
 | `verify` | 0.95 | engine (`forge.py:77`) | |
@@ -468,10 +469,12 @@ finally:
 `ForgeProgress.__call__(engine_stage: str, fraction: float)` implements H4:
 - It calls `cancel.checkpoint()` first.
 - `"plan"`, `"merge"`, `"finish"` and `"verify"` are emitted as they are.
-- `engine_stage.startswith("prepare")` → `material_index = self._next_prepare`, then increments. If that ever reaches `n`, it logs a warning and clamps to `n-1`.
+- For each prepare event, consume `self._next_prepare` then increment it. If it reaches `n`, log a warning and clamp the event count to `n-1`. Serial preparation uses this number as the current material index. Parallel preparation uses it as the completed count. The Swift decoder accepts either a nonnegative index alone or the pair `0 ≤ done < total`.
 - `"done"` is recorded, not emitted.
 - Anything else is logged at DEBUG and not emitted.
-- It keeps `self.stage` (the last protocol stage emitted, initially `"validate"`) and `self.material_index` (set during prepare, `None` otherwise).
+- It keeps `self.stage` (the last protocol stage emitted, initially `"validate"`) and `self.material_index` (set during serial preparation, `None` otherwise).
+
+Each pool worker has one outstanding assignment. On an unexpected worker exit the parent reports that assignment's recipe index. A structured worker failure retains its own index. Results are merged in recipe order regardless of dispatch or completion order.
 
 `map_forge_error(err, progress, faces) -> HelperError`:
 
@@ -488,7 +491,7 @@ finally:
 
 `material_index` comes from the first of these that applies:
 1. `getattr(err, "material_index", None)`.
-2. When the stage is `prepare`, `progress.material_index`.
+2. During serial preparation, `progress.material_index`.
 3. The single `i` with `faces[i].display_name == err.material`, if exactly one matches.
 4. Otherwise `None`.
 
@@ -553,6 +556,7 @@ Record them from real runs on synthetic fonts. Replace directories with `/fonts/
 | `hello.jsonl` | the two hello lines |
 | `scan.jsonl` | exactly 8 lines for the request `["/fonts/FixtureSans-Regular.ttf", "/fonts/FixtureSerif.ttc", "/fonts/NotAFont.ttf", "/fonts/Missing.ttf"]`: `progress` 0/4, `face` ×3, `file_error` `unreadable`, `file_error` `not_found`, `progress` 4/4, `result`. Drop any throttled intermediate `progress` line from the recording |
 | `forge-ok.jsonl` | FixtureSans-Regular + FixtureCJK-Regular, rules `{"han": 1, "kana": 1, "cjk_symbols": 1}`: 8 `progress` lines, then `result` (`total_codepoints` 3650) |
+| `forge-parallel-error.jsonl` | A three-material pool completes one part, then the worker assigned material 2 exits unexpectedly. Progress counts completed parts and the error identifies material 2 |
 | `forge-error.jsonl` | the same request with material 1's `expect.size` off by one: `progress` `validate`, then `error` `stale_material`, `stage` `validate`, `material_index` 1 |
 | `hello-request.json`, `scan-request.json`, `forge-request.json` | the requests of the `scan` and `forge-ok` runs (`{}` for hello) |
 
@@ -1556,7 +1560,7 @@ After the final resolution, print every ignored rule, duplicate material and out
    |---|---|
    | validate | `Checking the fonts…` |
    | plan | `Deciding which font supplies each character…` |
-   | prepare | `Preparing <material display name>…` |
+   | prepare | `Preparing <material display name>…` for a single current material, `Preparing the fonts…` for a pool |
    | merge | `Combining the fonts…` |
    | finish | `Finishing the font…` |
    | verify | `Checking the result…` |

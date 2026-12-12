@@ -44,5 +44,8 @@ struct OutputTests {
                 .init(stage: stage, fraction: fraction, materialIndex: 0), materialNames: ["A Regular"])
             #expect(output.err == expected)
         }
+        let pool = CapturedOutput()
+        pool.output.progress(.init(stage: .prepare, fraction: 0.25, done: 1, total: 3), materialNames: ["A", "B", "C"])
+        #expect(pool.err == "[ 25%] Preparing the fonts…")
     }
 }

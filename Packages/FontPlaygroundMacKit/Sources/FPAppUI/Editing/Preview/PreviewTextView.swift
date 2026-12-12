@@ -4,7 +4,15 @@ import FPCore
 final class PreviewTextView: NSTextView {
     var pointSize = PreviewZoom.defaultSize
     var onZoom: (Int) -> Void = { _ in }
-    var attributionConfiguration: PreviewConfiguration?
+    var attributionConfiguration: PreviewConfiguration? {
+        didSet {
+            // A new mix or built preview can replace the run without moving the caret.
+            if oldValue?.mode != attributionConfiguration?.mode {
+                cancelAttributionAnnouncement()
+                lastAnnouncedAttribution = nil
+            }
+        }
+    }
     var announcementDelay: Duration = .milliseconds(120)
     /// Speaks a caret readout when its delay ends. PreviewTextEditor routes it to `AppModel.announceCaretAttribution`;
     /// tests record it.
@@ -15,7 +23,7 @@ final class PreviewTextView: NSTextView {
     private var magnification = 0.0
     private var scrollCarry = 0.0
     private var lastAnnouncedAttribution: PreviewCaretAttribution?
-    private var announcementTask: Task<Void, Never>?
+    private(set) var announcementTask: Task<Void, Never>?
     /// Set by an edit and cleared on the next main-actor turn, so the selection changes the edit causes don't speak.
     private(set) var isEditingText = false
     // UI-6: Tab follows the window key-view loop; marked-text commands still belong to the input method.
@@ -94,6 +102,12 @@ final class PreviewTextView: NSTextView {
         announcementTask?.cancel()
         announcementTask = nil
     }
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        cancelAttributionAnnouncement()
+        lastAnnouncedAttribution = nil
+        return true
+    }
     func scheduleAttributionAnnouncement(for attribution: PreviewCaretAttribution?) {
         // Cancel first: after A → B → A within the delay, the pending B must not be spoken over A.
         cancelAttributionAnnouncement()
@@ -104,15 +118,21 @@ final class PreviewTextView: NSTextView {
         guard !attribution.announcesSameRun(as: lastAnnouncedAttribution) else { return }
         let delay = announcementDelay
         announcementScheduled?(delay)
-        let message = PreviewText.runAccessibilityLabel(
-            attribution, showsPattern: attributionConfiguration?.colourByFont ?? false)
         announcementTask = Task { @MainActor [weak self] in
             if delay > .zero {
                 try? await Task.sleep(for: delay)
             }
             guard !Task.isCancelled, let self else { return }
+            self.announcementTask = nil
+            // Stale speech would also suppress the new mix's pending missing-character note.
+            guard self.window?.firstResponder === self, !self.hasMarkedText(),
+                let configuration = self.attributionConfiguration,
+                PreviewAttribution.caretAttribution(
+                    in: self.string, selectedRange: self.selectedRange(), configuration: configuration) == attribution
+            else { return }
             self.lastAnnouncedAttribution = attribution
-            self.announcementHandler?(message)
+            self.announcementHandler?(
+                PreviewText.runAccessibilityLabel(attribution, showsPattern: configuration.colourByFont))
         }
     }
 }

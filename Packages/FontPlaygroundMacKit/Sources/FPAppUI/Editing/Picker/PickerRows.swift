@@ -85,8 +85,10 @@ enum PickerRows {
         }
         var suggested: [PickerRow] = [], all: [PickerRow] = [], unshapable: [PickerRow] = []
         var seen: Set<FaceKey> = [], count = 0, cannotShape = 0
-        for face in context.suggestions where suggested.count < 3 {
-            if eligible(face), Languages.coversWell(face, language), canShape(face, language: language),
+        for suggestion in context.suggestions where suggested.count < 3 {
+            // Suggestions were ranked when the picker opened. Resolve each against the live eligible faces.
+            if let face = index.families[suggestion.family]?.first(where: { $0.key == suggestion.key }),
+                Languages.coversWell(face, language), canShape(face, language: language),
                 matches(face.family), seen.insert(face.key).inserted
             {
                 suggested.append(row(face, styles: [face], section: .suggested))

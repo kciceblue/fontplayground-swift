@@ -19,7 +19,7 @@
   ],
   "$defs": {
     "progress": {
-      "description": "Non-terminal. Forge: stage in validate..done, with material_index during prepare. Scan: stage 'scan' with done/total files.",
+      "description": "Serial prepare names a material. Parallel prepare counts completed materials. Scan counts files.",
       "type": "object",
       "additionalProperties": false,
       "required": [ "protocol", "type", "stage", "fraction" ],
@@ -33,7 +33,15 @@
         "total": { "$ref": "defs.schema.json#/$defs/non_negative_int" }
       },
       "allOf": [
-        { "if": { "properties": { "stage": { "const": "prepare" } } }, "then": { "required": [ "material_index" ] } },
+        {
+          "if": { "properties": { "stage": { "const": "prepare" } } },
+          "then": {
+            "oneOf": [
+              { "required": [ "material_index" ], "properties": { "done": false, "total": false } },
+              { "required": [ "done", "total" ], "properties": { "material_index": false, "total": { "minimum": 1 } } }
+            ]
+          }
+        },
         { "if": { "properties": { "stage": { "const": "scan" } } }, "then": { "required": [ "done", "total" ] } }
       ]
     },

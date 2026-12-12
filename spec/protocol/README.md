@@ -45,8 +45,10 @@ exit    0 result sent · 2 bad_request · 3 any other error · 143 cancelled by 
 |---|---|
 | `hello` | `hello` → `result{command:"hello"}` |
 | `scan` | `progress{stage:"scan",done:0}` → for each distinct file, in request order: its `face` events (face index order) **or** one `file_error` · interleaved throttled `progress` → final `progress{done:total}` → `result{command:"scan", summary}` |
-| `forge` | `progress validate` → `plan` → `prepare` ×n (`material_index` 0…n−1) → `merge` → `finish` → `verify` → `done` → `result{command:"forge", report}` |
+| `forge` | `progress validate` → `plan` → `prepare` ×n → `merge` → `finish` → `verify` → `done` → `result{command:"forge", report}` |
 | any failure | the events so far → `error{code, stage, material_index, message, detail}` |
+
+Serial preparation sends `material_index` 0…n−1. Parallel preparation sends `done` 0…n−1 and `total` n, counting completed materials before the next completion. The next stage is `merge` once all n have completed. A failure identifies the assigned material independently of completion order (see `examples/forge-parallel-error.jsonl`).
 
 Cancellation: the client sends SIGTERM. The helper stops at the next Python bytecode boundary, even in the middle of a stage. It removes its temporary files and any partial output, and exits 143 with no terminal event. The client sends SIGKILL if the helper is still running 2 s later (ADR-0003).
 

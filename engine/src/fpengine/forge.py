@@ -236,7 +236,10 @@ def _prepare_parallel(
     worker_count = min(max(active, 1), max_workers, n)
     fn = prepare if prepare_fn is None else prepare_fn
     ctx = multiprocessing.get_context("spawn")
-    task_queue = ctx.Queue()
+    # One outstanding assignment per worker lets the parent attribute an abrupt exit
+    # even when no Python exception or result reached the shared result queue.
+    task_queues = [ctx.Queue() for _ in range(worker_count)]
+    assigned: dict[int, int] = {}
     result_queue = ctx.Queue()
     workers: list[BaseProcess] = []
     prepared: list[PreparedFont | None] = [None] * n
@@ -250,47 +253,56 @@ def _prepare_parallel(
             i,
         ),
     )
+    pending = iter(order)
+
+    def dispatch(slot: int) -> None:
+        i = next(pending, None)
+        if i is None:
+            task_queues[slot].put(None)
+            return
+        assigned[i] = slot
+        task_queues[slot].put(
+            _PrepareTask(
+                index=i,
+                material=spec.materials[i],
+                codepoints=p.assignments[i],
+                target_upem=target_upem,
+                weight=spec.resolved_weight(i),
+                scale=spec.resolved_scale(i),
+                workdir=workdir_str,
+            )
+        )
+
     cancelled_or_failed = False
     try:
-        for i in order:
-            m = spec.materials[i]
-            task_queue.put(
-                _PrepareTask(
-                    index=i,
-                    material=m,
-                    codepoints=p.assignments[i],
-                    target_upem=target_upem,
-                    weight=spec.resolved_weight(i),
-                    scale=spec.resolved_scale(i),
-                    workdir=workdir_str,
-                )
-            )
-        for _ in range(worker_count):
-            task_queue.put(None)
-        report_progress(f"prepare:{spec.materials[0].face.display_name}", 0.05)
-        next_progress = 1
-        for _ in range(worker_count):
+        report_progress("prepare", 0.05)
+        for slot, task_queue in enumerate(task_queues):
             cancel.checkpoint()
             worker = ctx.Process(target=_prepare_worker, args=(task_queue, result_queue, workdir_str, fn))
-            worker.start()
-            workers.append(worker)
+            with cancel.critical():
+                worker.start()
+                workers.append(worker)
+            dispatch(slot)
         completed = 0
         while completed < n:
             cancel.checkpoint()
             try:
                 res: _PrepareResult = result_queue.get(timeout=_PREPARE_POLL_INTERVAL)
             except queue.Empty:
-                crashed = [w for w in workers if w.exitcode is not None and w.exitcode != 0]
-                if crashed or all(not w.is_alive() for w in workers):
-                    try:
-                        res = result_queue.get_nowait()
-                    except queue.Empty:
-                        code = crashed[0].exitcode if crashed else 0
-                        raise ForgeError(
-                            "prepare", None, f"prepare worker exited unexpectedly (exit code {code})"
-                        ) from None
-                else:
+                lost = next((i for i, slot in assigned.items() if workers[slot].exitcode is not None), None)
+                if lost is None:
                     continue
+                # A worker can finish sending a structured failure just as the poll expires.
+                try:
+                    res = result_queue.get_nowait()
+                except queue.Empty:
+                    code = workers[assigned[lost]].exitcode
+                    raise ForgeError(
+                        "prepare",
+                        spec.materials[lost].face.display_name,
+                        f"prepare worker exited unexpectedly (exit code {code})",
+                        material_index=lost,
+                    ) from None
             if res.error is not None:
                 raise ForgeError(
                     res.error.stage,
@@ -301,19 +313,17 @@ def _prepare_parallel(
                 )
             assert res.prepared is not None
             prepared[res.index] = res.prepared
+            dispatch(assigned.pop(res.index))
             completed += 1
-            if next_progress < n:
-                report_progress(
-                    f"prepare:{spec.materials[next_progress].face.display_name}", 0.05 + 0.6 * next_progress / n
-                )
-                next_progress += 1
+            if completed < n:
+                report_progress("prepare", 0.05 + 0.6 * completed / n)
         _join_workers_interruptible(workers)
     except BaseException:
         cancelled_or_failed = True
         _stop_workers(workers)
         raise
     finally:
-        _close_queues(task_queue, result_queue, cancel_join=cancelled_or_failed)
+        _close_queues(*task_queues, result_queue, cancel_join=cancelled_or_failed)
     return [part for part in prepared if part is not None]
 
 

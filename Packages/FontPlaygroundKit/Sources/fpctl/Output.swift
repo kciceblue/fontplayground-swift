@@ -50,9 +50,11 @@ struct CommandOutput: Sendable {
         case .validate: text = "Checking the fonts…"
         case .plan: text = "Deciding which font supplies each character…"
         case .prepare:
-            let name =
-                value.materialIndex.flatMap { materialNames.indices.contains($0) ? materialNames[$0] : nil } ?? "font"
-            text = "Preparing \(name)…"
+            if let index = value.materialIndex, materialNames.indices.contains(index) {
+                text = "Preparing \(materialNames[index])…"
+            } else {
+                text = "Preparing the fonts…"
+            }
         case .merge: text = "Combining the fonts…"
         case .finish: text = "Finishing the font…"
         case .verify: text = "Checking the result…"

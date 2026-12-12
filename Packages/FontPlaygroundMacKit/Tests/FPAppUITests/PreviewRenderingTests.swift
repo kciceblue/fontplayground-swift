@@ -437,6 +437,28 @@ import Testing
         #expect(CTFontGetSize(previewFont(builtEditor.textView, at: 0)) == 64)
         #expect(previewURL(previewFont(builtEditor.textView, at: 0))?.path == f.a.path)
     }
+    @Test func splittingAParagraphImmediatelyRestylesItsLeadingSpace() throws {
+        let f = try PreviewFixtureFonts()
+        let model = f.model([f.a, f.b], text: "a 漢")
+        model.colourByFont = true
+        let editor = PreviewTextEditor.makeEditor(model: model)
+        let view = editor.textView
+        let storage = try #require(view.textStorage)
+        view.insertText("\n", replacementRange: NSRange(location: 1, length: 0))
+        #expect(view.string == "a\n 漢")
+        #expect(previewURL(previewFont(view, at: 1))?.path == f.a.path)
+        #expect(previewURL(previewFont(view, at: 2))?.path == f.b.path)
+        let ax = try #require(view.accessibilityAttributedString(for: NSRange(location: 2, length: 1)))
+        let tip = try #require(ax.attribute(.toolTip, at: 0, effectiveRange: nil) as? String)
+        #expect(storage.attribute(.toolTip, at: 2, effectiveRange: nil) as? String == tip)
+        let runs = editor.coordinator.styler.runComputeCount
+        model.previewPointSize += 1
+        editor.coordinator.refresh()
+        #expect(editor.coordinator.styler.runComputeCount == runs)
+        #expect(previewURL(previewFont(view, at: 2))?.path == f.b.path)
+        view.undoManager?.undo()
+        #expect(view.string == "a 漢" && previewURL(previewFont(view, at: 1))?.path == f.a.path)
+    }
     @Test func incrementalEditsKeepCachedRunsConsistentAcrossDisplayChanges() throws {
         let f = try PreviewFixtureFonts()
         let m = f.model([f.a, f.b], text: "a\n漢\nbc")

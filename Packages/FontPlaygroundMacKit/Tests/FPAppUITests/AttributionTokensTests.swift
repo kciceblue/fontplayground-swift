@@ -168,23 +168,28 @@ import Testing
         #expect(v.textLayoutManager != nil)
 
         // Rapid caret changes coalesce so only the final attribution is announced.
-        let a = PreviewCaretAttribution.attributed(
-            token: MixAttributionToken(materialIndex: 0), family: "Fixture A", style: "Regular")
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered,
+            defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = e.scrollView
+        #expect(window.makeFirstResponder(v))
         let b = PreviewCaretAttribution.attributed(
             token: MixAttributionToken(materialIndex: 1), family: "Fixture B", style: "Bold")
         var announced: [String] = []
         v.announcementDelay = .milliseconds(20)
         v.announcementHandler = { announced.append($0) }
-        v.scheduleAttributionAnnouncement(for: a)
-        v.scheduleAttributionAnnouncement(for: b)
+        v.setSelectedRange(NSRange(location: 0, length: 0))
+        v.setSelectedRange(NSRange(location: 1, length: 0))
         try await Self.waitUntil { announced.count == 1 }
         #expect(announced == ["Font #2, Fixture B Bold, double underline"])
 
         // B announced; C pending; back to B before the delay: C is cancelled, B is not repeated.
-        let c = PreviewCaretAttribution.missing(character: "한")
-        v.scheduleAttributionAnnouncement(for: c)
-        v.scheduleAttributionAnnouncement(for: b)
-        try await Task.sleep(for: .milliseconds(80))
+        v.setSelectedRange(NSRange(location: 2, length: 0))
+        let superseded = try #require(v.announcementTask)
+        v.setSelectedRange(NSRange(location: 1, length: 0))
+        await superseded.value
         #expect(announced == ["Font #2, Fixture B Bold, double underline"])
 
         // With Colour by Font off no underline is drawn, so neither VoiceOver path describes one.
@@ -194,12 +199,49 @@ import Testing
         #expect(
             plain.attribute(.accessibilityCustomText, at: 1, effectiveRange: nil) as? [String]
                 == ["Font #2, Fixture B Bold"])
-        v.scheduleAttributionAnnouncement(for: a)
+        v.setSelectedRange(NSRange(location: 0, length: 0))
         try await Self.waitUntil { announced.count == 2 }
         #expect(announced.last == "Font #1, Fixture A Regular")
         #expect(
             PreviewText.runAccessibilityLabel(b, showsPattern: false, locale: Locale(identifier: "en"))
                 == "Font #2, Fixture B Bold")
+    }
+
+    @Test func changingTheMixOrLeavingTheEditorDiscardsPendingSpeech() async throws {
+        let f = try PreviewFixtureFonts(), clock = ManualClock()
+        let model = f.model([f.a, f.b], text: "a漢a", clock: clock)
+        defer { model.prepareForTermination() }
+        let editor = PreviewTextEditor.makeEditor(model: model)
+        let view = editor.textView
+        let system = try #require(model.services.system as? ShellFakeSystemActions)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered,
+            defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = editor.scrollView
+        #expect(window.makeFirstResponder(view))
+        system.announcements.removeAll()
+        // The delayed task cannot run until this main-actor turn yields.
+        view.announcementDelay = .zero
+        view.setSelectedRange(NSRange(location: 1, length: 0))
+        let pending = try #require(view.announcementTask)
+        model.recipe.remove(f.b.key)
+        editor.coordinator.refresh()
+        await pending.value
+        #expect(model.previewCaretAttribution == .missing(character: "漢"))
+        #expect(system.announcements.isEmpty)
+        try await pickerEventually { clock.waiting == [.milliseconds(400)] }
+        clock.advance(by: .milliseconds(400))
+        try await pickerEventually { model.announcements.pendingTasks[.missingGlyphs] == nil }
+        let note = try #require(model.missingNote()?.text)
+        #expect(system.announcements.map(\.message) == [note])
+
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        let losingFocus = try #require(view.announcementTask)
+        #expect(window.makeFirstResponder(nil))
+        await losingFocus.value
+        #expect(system.announcements.count == 1)
     }
 
     @Test func voiceOverSpeaksOnNavigationButNotWhileTypingComposingOrUndoing() async throws {

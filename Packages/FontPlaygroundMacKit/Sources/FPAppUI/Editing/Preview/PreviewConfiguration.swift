@@ -15,13 +15,13 @@ public struct PreviewConfiguration: Equatable {
         self.mode = mode; self.pointSize = pointSize; self.colourByFont = colourByFont
     }
     public static func make(
-        recipe: Recipe, mix: Mix? = nil, trial: PreviewTrial?, built: BuiltFontPreview?,
+        recipe: Recipe, mix: Mix? = nil, forgeSpec: ForgeSpec? = nil, trial: PreviewTrial?, built: BuiltFontPreview?,
         builtCoverage: CharacterSet?, pointSize: Int, colourByFont: Bool
     ) -> PreviewConfiguration {
         let mode: PreviewMode
         if let trial {
             mode = .trial(trial)
-        } else if let built, !built.isStale(for: recipe), let coverage = builtCoverage {
+        } else if let built, let coverage = builtCoverage, built.spec == (forgeSpec ?? recipe.forgeSpec()) {
             mode = .built(built, coverage: coverage)
         } else if recipe.materials.isEmpty {
             mode = .empty

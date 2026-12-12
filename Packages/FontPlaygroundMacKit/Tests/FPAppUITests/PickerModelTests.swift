@@ -135,6 +135,34 @@ import Testing
         model.catalogChanged([F.l], status: status)
         #expect(model.indexBuildCount == 2)
     }
+    @Test func removedStyleCannotBeUsedDuringOrAfterAScan() {
+        let model = F.model("latin", catalog: [F.l, F.lb])
+        model.chosenStyle = F.lb
+        var status = CatalogStatus()
+        status.isScanning = true
+        model.catalogChanged([F.l], status: status)
+        // The list can lag the catalog until the throttle fires. Never accept the vanished style meanwhile.
+        #expect(model.currentFace != F.lb && model.use() == nil && model.isOpen)
+        model.statusChanged(.init())
+        #expect(model.currentRow?.styles == [F.l] && model.chosenStyle == nil)
+        #expect(model.use() == F.l)
+    }
+    @Test func selectedStyleAndSuggestionsResolveAgainstTheLatestCatalog() {
+        let model = F.model("latin", catalog: [F.l, F.lb])
+        model.chosenStyle = F.lb
+        var revised = F.lb
+        revised.mtime += 10
+        model.catalogChanged([F.l, revised], status: .init())
+        #expect(model.chosenStyle == revised && model.use() == revised)
+
+        model.open(F.context("latin", suggestions: [F.lb]), catalog: [F.lb, F.l], status: .init())
+        #expect(model.currentRowID?.section == .suggested)
+        model.catalogChanged([F.l, revised], status: .init())
+        #expect(model.currentFace == revised)
+        model.catalogChanged([F.l], status: .init())
+        #expect(model.rows.allSatisfy { $0.id.section != .suggested })
+        #expect(model.use() == F.l)
+    }
     @Test func styleMenuChoosesAnotherStyle() async throws {
         let model = F.model("latin"); var candidates: [FaceRecord?] = []; model.onCandidate = { candidates.append($0) }
         #expect(model.currentRow?.styles == [F.l, F.lb])

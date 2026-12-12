@@ -11,6 +11,29 @@ from fpengine.face import read_faces
 from fpengine.protocol.report import INTERIM_REPORT_FIELDS, OutputNames, forge_report
 from fpengine.protocol.requests import parse_forge
 from fpengine.spec import ForgeError
+from fpengine.testing.make_fonts import make_fonts
+
+
+def test_parallel_prepare_reports_completed_count_without_a_material(run_helper, tmp_path):
+    fonts = tmp_path / "fonts"
+    make_fonts(fonts)
+    names = ("FixtureSans-Regular.ttf", "FixtureCJK-Regular.otf", "FixtureHangul-Regular.ttf")
+    request = {
+        "spec": {
+            "materials": [{"path": str(fonts / name), "index": 0} for name in names],
+            "script_rules": {"han": 1, "kana": 1, "cjk_symbols": 1, "hangul": 2},
+            "default_weight": 700,
+            "family_name": "Parallel",
+            "style_name": "Bold",
+        },
+        "output_path": str(tmp_path / "out.ttf"),
+    }
+    events, code, stderr, _ = run_helper("forge", request)
+    assert code == 0, stderr
+    prepare = [event for event in events if event.get("stage") == "prepare"]
+    assert all("material_index" not in event for event in prepare)
+    assert [(e["done"], e["total"], e["fraction"]) for e in prepare] == [(0, 3, 0.05), (1, 3, 0.25), (2, 3, 0.45)]
+    assert [Path(m["path"]).name for m in events[-1]["report"]["materials"]] == list(names)
 
 
 def test_native_3_forge_round_trip(run_helper, forge_request):

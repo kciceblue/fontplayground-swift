@@ -82,7 +82,10 @@ import os
             // Clamp location and length separately: NSIntersectionRange turns an empty range at the very end into
             // {0, 0}, so deleting the last characters would restyle and re-cache the first paragraph instead.
             let length = textStorage.length, location = min(editedRange.location, length)
-            let edited = NSRange(location: location, length: min(editedRange.length, length - location))
+            var edited = NSRange(location: location, length: min(editedRange.length, length - location))
+            // Include the start of the suffix. After inserting a paragraph break, leading spaces
+            // there take their font from the next visible scalar, even though their text didn't change.
+            if editedMask.contains(.editedCharacters), NSMaxRange(edited) < length { edited.length += 1 }
             let range = (textStorage.string as NSString).paragraphRange(for: edited)
             restyle(range, delta: editedMask.contains(.editedCharacters) ? delta : 0)
         }
@@ -270,22 +273,8 @@ import os
             offset += paragraphs[index].length
             index += 1
         }
-        guard offset >= oldEnd else { return }
-        // A line break typed inside a paragraph ends the restyled range part-way through an old paragraph. The rest
-        // of that paragraph is unchanged text that now forms paragraphs of its own, so cache their runs as well.
-        var replacement = restyledRuns
-        var start = NSMaxRange(range)
-        let end = offset + delta
-        while start < end {
-            let paragraphRange = string.paragraphRange(for: NSRange(location: start, length: 0))
-            let text = string.substring(with: paragraphRange)
-            replacement.append(
-                ParagraphRuns(length: paragraphRange.length, runs: PreviewRuns.runs(text[...], source: source)))
-            runComputeCount += 1
-            start = NSMaxRange(paragraphRange)
-        }
-        guard start == end else { return }
-        paragraphs.replaceSubrange(first..<index, with: replacement)
+        guard offset == oldEnd else { return }
+        paragraphs.replaceSubrange(first..<index, with: restyledRuns)
         cachedParagraphs = paragraphs
         cachedLength = string.length
     }

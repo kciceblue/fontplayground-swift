@@ -9,6 +9,7 @@ struct PreviewTextEditor: NSViewRepresentable {
     }
     func updateNSView(_ nsView: NSScrollView, context: Context) { context.coordinator.refresh() }
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.textView?.cancelAttributionAnnouncement()
         if coordinator.model.previewController.textView === coordinator.textView {
             coordinator.model.previewController.textView = nil
         }

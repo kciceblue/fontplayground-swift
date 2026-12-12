@@ -75,6 +75,12 @@ def _runtime_error_worker_prepare(
     return prepare(material, codepoints, target_upem, weight, scale, workdir, index)
 
 
+def _abrupt_exit_prepare(material, codepoints, target_upem, weight, scale, workdir, index):
+    if index == 1:
+        os._exit(7)
+    return _blocking_worker_prepare(material, codepoints, target_upem, weight, scale, workdir, index)
+
+
 def _blocking_worker_prepare(
     material: MaterialSpec, codepoints, target_upem: int, weight: int | None, scale: float, workdir: Path, index: int
 ) -> PreparedFont:
@@ -150,10 +156,27 @@ def test_parallel_prepare_deterministic_order_when_workers_finish_out_of_order(f
     for i, pf in enumerate(prepared):
         assert Path(pf.path) == tmp_path / f"{i}.ttf"
         assert f"prepared-index-{i}" in pf.warnings
-    assert [stage for stage, _ in events] == [f"prepare:{m.face.display_name}" for m in spec.materials]
+    assert [stage for stage, _ in events] == ["prepare"] * len(spec.materials)
     fractions = [fraction for _, fraction in events]
     assert fractions == sorted(fractions)
     assert all(0.05 <= fraction <= 0.65 for fraction in fractions)
+
+
+def test_parallel_worker_exit_identifies_the_assigned_material(font_dir, tmp_path):
+    faces = [read_faces(font_dir / name)[0] for name in ("A.ttf", "B.otf")]
+    spec = ForgeSpec(materials=[MaterialSpec(face) for face in faces], script_rules={"han": 1})
+    events = []
+
+    class Output:
+        def emit(self, event, **fields):
+            events.append(fields)
+
+    progress = ForgeProgress(Output(), len(faces))
+    with pytest.raises(ForgeError, match="exit code 7") as failure:
+        _prepare_parallel(spec, plan(spec), faces[0].upem, tmp_path, progress, prepare_fn=_abrupt_exit_prepare)
+    assert map_forge_error(failure.value, progress, faces).material_index == 1
+    assert events == [{"stage": "prepare", "fraction": 0.05, "done": 0, "total": 2}]
+    assert all(not _pid_alive(int(path.read_text())) for path in tmp_path.glob("worker-*.pid"))
 
 
 def test_parallel_prepare_error_attribution_and_sibling_termination(font_dir, tmp_path):
@@ -288,8 +311,8 @@ def test_parallel_forge_sfnt_parity_with_serial(fixture_fonts, tmp_path, monkeyp
     serial_stages: list[tuple[str, float]] = []
     report_serial = forge(spec, out_serial, progress=lambda s, f: serial_stages.append((s, f)), stamp=stamp)
 
-    # Progress events match serial order and fractions
-    assert parallel_stages == serial_stages
+    # The pool reports completed counts instead of naming a material in serial order.
+    assert parallel_stages == [(stage.split(":")[0], fraction) for stage, fraction in serial_stages]
 
     # Reports match identically (modulo output_path)
     report_parallel.output_path = ""
