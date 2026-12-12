@@ -665,6 +665,57 @@ struct CatalogStoreTests {
         #expect(await store.refreshCount == 2)
     }
 
+    @Test func native7ShutdownCancelsAndJoinsInstallerScansAndRejectsQueuedNotes() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let installing = Task { try await store.noteInstalled(a) }
+        try await eventually { await f.engine.calls == [[a.path]] }
+        let queued = Task { try await store.noteInstalled(b) }
+        let catalog: any FontCataloging = store
+        await catalog.shutdown()
+        await #expect(throws: CancellationError.self) { try await installing.value }
+        await #expect(throws: CancellationError.self) { try await queued.value }
+        await #expect(throws: CancellationError.self) { try await catalog.refresh(.full) }
+        try await eventually { await f.engine.cancelled == [0] }
+        #expect(await f.engine.calls == [[a.path]])
+        #expect(await store.retainedPaths.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: f.cache.appendingPathComponent("catalog-v1.json").path))
+    }
+
+    @Test func unsupportedAliasGroupSurvivesRemovalOfFirstSpelling() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf", bytes: Data("unsupported".utf8)), b = f.fonts.appendingPathComponent("B.ttf")
+        try FileManager.default.linkItem(at: a, to: b)
+        let store = await f.store()
+        #expect(try await store.refresh(.full).counts.skippedFiles == 1)
+        try FileManager.default.removeItem(at: a)
+        let result = await store.noteRemoved(a)
+        #expect(result.counts.skippedFiles == 1 && result.counts.files == 0)
+        #expect(result.issues == [.skipped(path: b.path, reason: .unsupportedFormat)])
+        #expect(await f.engine.calls.isEmpty)
+    }
+
+    @Test func cancelledDiscoveryDropsIssuesFromRemovedExtraFolders() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf")
+        let store = await f.store()
+        await store.setStatPath { path in
+            path == a.path ? .failed(status: -1, errno: ENOENT) : FolderWalker.defaultStat(path)
+        }
+        #expect(try await store.refresh(.full).counts.unreadableFiles == 1)
+        let other = f.root.appendingPathComponent("Other")
+        _ = try f.stub("B.ttf", in: other)
+        await store.setExtraFolders([other])
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        #expect(await store.currentSnapshot().counts.unreadableFiles == 0)
+    }
+
     @Test func cancellingRefreshDoesNotCancelAnInstallationScan() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let file = try f.stub("A.ttf")

@@ -8,15 +8,21 @@ public actor CatalogStore: FontCataloging {
         var faces: [String: [FaceRecord]] = [:]
         var errors: [String: CatalogCache.Failure] = [:]
         var skipped: [(path: String, reason: SkipReason)] = []
-        var unsupportedStamps: [Data: DiscoveredFileStamp] = [:]
-        mutating func setUnsupported(_ path: String, stamp: DiscoveredFileStamp?) {
-            let key = Data(path.utf8)
-            if stamp == nil {
-                skipped.removeAll { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(key) }
-            } else if !skipped.contains(where: { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(key) }) {
-                skipped.append((path, .unsupportedFormat))
+        // Format skips have alias groups too. Keep them out of the face count,
+        // but include them when a winner disappears or is replaced.
+        var unsupported: [Data: DiscoveredFile] = [:]
+        var records: [DiscoveredFile] { unsupported.isEmpty ? files : files + unsupported.values }
+        mutating func skipUnsupported(_ file: DiscoveredFile) {
+            let key = Data(file.path.utf8)
+            if !skipped.contains(where: { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(key) }) {
+                skipped.append((file.path, .unsupportedFormat))
             }
-            unsupportedStamps[key] = stamp
+            unsupported[key] = file
+        }
+        mutating func clearUnsupported(_ path: String) {
+            let key = Data(path.utf8)
+            skipped.removeAll { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(key) }
+            unsupported.removeValue(forKey: key)
         }
         var folderIssues: [CatalogIssue] = []
         var menuVisible: Set<String> = []
@@ -58,11 +64,11 @@ public actor CatalogStore: FontCataloging {
             }
         }
         mutating func refreshIdentities(using statPath: (String) -> PathStatResult, removing: String? = nil) {
-            for (key, stamp) in unsupportedStamps {
-                let path = String(decoding: key, as: UTF8.self)
+            for file in unsupported.values {
+                let path = file.path
                 let outcome = statPath(path)
-                if case .regular(let live) = outcome, live == stamp { continue }
-                setUnsupported(path, stamp: nil)
+                if case .regular(let live) = outcome, live == file.stamp { continue }
+                clearUnsupported(path)
                 reportChange(path, outcome: outcome)
             }
             // A registry alias can retarget independently of the edited file. Reconcile once
@@ -119,7 +125,7 @@ public actor CatalogStore: FontCataloging {
                 let identities = Set(represented.map(\.identity))
                 func unresolved(_ key: Data) -> Bool {
                     let path = String(decoding: key, as: UTF8.self)
-                    if unsupportedStamps[key] != nil { return false }
+                    if unsupported[key] != nil { return false }
                     if let registered = registryIdentities[path] {
                         guard let identity = registered.identity else { return true }
                         return !identities.contains(identity)
@@ -217,6 +223,7 @@ public actor CatalogStore: FontCataloging {
     private var subscribers: [UUID: AsyncStream<CatalogSnapshot>.Continuation] = [:]
     private var active: Task<Void, Never>?
     private var applyingNote = false
+    private var shuttingDown = false
     private var activeWaiters: [UUID: CheckedContinuation<CatalogSnapshot, any Error>] = [:]
     private var queuedWaiters: [UUID: CheckedContinuation<CatalogSnapshot, any Error>] = [:]
     private var queuedMode: RefreshMode?
@@ -275,6 +282,7 @@ public actor CatalogStore: FontCataloging {
         try await refresh(mode, prefetched: nil)
     }
     private func refresh(_ mode: RefreshMode, prefetched: PrefetchedDiscovery?) async throws -> CatalogSnapshot {
+        guard !shuttingDown else { throw CancellationError() }
         let id = UUID()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -318,11 +326,19 @@ public actor CatalogStore: FontCataloging {
     public func cancelRefresh() async {
         guard let running = active else { return }
         // A note owns the same serialization slot, but is an independent installation.
-        if !applyingNote { running.cancel() }
+        let cancelActive = !applyingNote || shuttingDown
+        if cancelActive { running.cancel() }
         for waiter in activeWaiters.values { waiter.resume(throwing: CancellationError()) }
         for waiter in queuedWaiters.values { waiter.resume(throwing: CancellationError()) }
         activeWaiters = [:]; queuedWaiters = [:]; queuedMode = nil
-        if !applyingNote { await running.value }
+        if cancelActive { await running.value }
+    }
+    /// Quit is terminal. A regular scan cancellation leaves installer work alone,
+    /// but shutdown must also join any helper started by an installation note.
+    public func shutdown() async {
+        shuttingDown = true
+        stopObservingSystemChanges()
+        await cancelRefresh()
     }
     func setBeforeCacheRename(_ hook: (@Sendable (URL) throws -> Void)?) {
         beforeCacheRename = hook
@@ -384,7 +400,7 @@ public actor CatalogStore: FontCataloging {
                 case .sfnt:
                     working.files.append(file); misses.append(file)
                 case .other:
-                    working.setUnsupported(file.path, stamp: file.stamp)
+                    working.skipUnsupported(file)
                 case .unreadable(let code):
                     working.folderIssues.append(FontDiscovery.discoveryFailure(file.path, status: -1, errno: code))
                 }
@@ -463,13 +479,13 @@ public actor CatalogStore: FontCataloging {
             let partial = working
             working = oldWorking
             working.skipped = partial.skipped; working.folderIssues = partial.folderIssues
-            working.unsupportedStamps = partial.unsupportedStamps
+            working.unsupported = partial.unsupported
             working.menuVisible = partial.menuVisible; working.registeredFaces = partial.registeredFaces
             working.registeredFiles = partial.registeredFiles
             working.registryIdentities = partial.registryIdentities
             working.pathRanks = partial.pathRanks
             working.registryIssues = partial.registryIssues
-            working.transientIssues.merge(partial.transientIssues) { _, latest in latest }
+            working.transientIssues = partial.transientIssues
             // A file can change while a batch is blocked. Compare retained records to the current
             // target of each registry path, including aliases of the path chosen by discovery.
             let probes = PathStatCache(statPath: statPath)
@@ -577,12 +593,13 @@ public actor CatalogStore: FontCataloging {
             guard case .regular(let stamp) = probes.stat(file.path) else { return true }
             return stamp != file.stamp
         }
-        let displaced = working.files.filter { changed($0) }
+        let displaced = working.records.filter { changed($0) }
         guard !displaced.isEmpty else { return }
         // Remove invalidated results before suspending. Cancellation can preserve
         // completed batches, but must never resurrect a rejected winner.
         let invalid = Set(displaced.map(\.path))
         working.discard(invalid)
+        for file in displaced { working.clearUnsupported(file.path) }
         cache?.removeValues(forKeys: invalid)
         _ = try await removeRecords(displaced, replacing: nil, identity: nil, using: probes, scan: scan)
         let unstable = working.files.filter { changed($0) }
@@ -591,7 +608,7 @@ public actor CatalogStore: FontCataloging {
             working.discard(paths)
             cache?.removeValues(forKeys: paths)
         }
-        let represented = Set(working.files.map(\.stamp.identity))
+        let represented = Set(working.records.map(\.stamp.identity))
         for file in displaced + unstable {
             let outcome = probes.stat(file.path)
             if case .regular(let stamp) = outcome, represented.contains(stamp.identity) { continue }
@@ -615,7 +632,7 @@ public actor CatalogStore: FontCataloging {
         // path may now resolve to an existing file, even before its next metadata update.
         var ranked = working.pathRanks
         let known = Set(removed.flatMap(\.orderedPaths).map { Data($0.utf8) })
-        let represented = Set(working.files.map(\.stamp.identity))
+        let represented = Set(working.records.map(\.stamp.identity))
         for file in removed {
             for spelling in file.orderedPaths where ranked[Data(spelling.utf8)] == nil {
                 ranked[Data(spelling.utf8)] = ranked.count
@@ -640,6 +657,7 @@ public actor CatalogStore: FontCataloging {
         var reserved = Set(working.files.map(\.path)).subtracting(paths)
         if identity != nil, let path { reserved.insert(path) }
         var result = BatchResult(files: [])
+        var unsupported: [DiscoveredFile] = []
         recovery: for old in removed where old.stamp.identity != identity {
             let choices = groups[old.stamp.identity] ?? []
             for (offset, spelling) in choices.enumerated() {
@@ -653,17 +671,6 @@ public actor CatalogStore: FontCataloging {
                         FontDiscovery.discoveryFailure(spelling, status: -1, errno: EEXIST)
                     continue
                 }
-                // Even an unchanged inode can now contain an unsupported format.
-                switch FontDiscovery.probeFormat(spelling) {
-                case .sfnt:
-                    working.setUnsupported(spelling, stamp: nil)
-                case .other:
-                    working.setUnsupported(spelling, stamp: stamp)
-                    continue recovery
-                case .unreadable(let code):
-                    working.reportChange(spelling, outcome: .failed(status: -1, errno: code))
-                    continue
-                }
                 let survivor = DiscoveredFile(
                     path: spelling,
                     origin: .classify(
@@ -671,6 +678,16 @@ public actor CatalogStore: FontCataloging {
                         isInsideUserFolder: DiscoveredFileStamp.inside(
                             URL(fileURLWithPath: spelling), folder: configuration.userFontsFolder), isRegistered: false),
                     stamp: stamp, registeredPostscriptNames: [], spellings: Array(choices[offset...]))
+                // Even an unchanged inode can now contain an unsupported format.
+                switch FontDiscovery.probeFormat(spelling) {
+                case .sfnt: break
+                case .other:
+                    unsupported.append(survivor)
+                    continue recovery
+                case .unreadable(let code):
+                    working.reportChange(spelling, outcome: .failed(status: -1, errno: code))
+                    continue
+                }
                 let scanned = try await scan(survivor)
                 probes.invalidate()
                 let live = probes.stat(spelling)
@@ -703,8 +720,10 @@ public actor CatalogStore: FontCataloging {
                 guard case .regular(let live) = probes.stat(path), live == installation else { return [] }
             }
             working.discard(paths)
+            for old in removed { working.clearUnsupported(old.path) }
             cache?.removeValues(forKeys: paths.filter { $0 != path })
         }
+        for file in unsupported { working.skipUnsupported(file) }
         working.files.append(contentsOf: result.files)
         merge(result)
         return identity.flatMap { groups[$0] } ?? []
@@ -714,28 +733,35 @@ public actor CatalogStore: FontCataloging {
     // so observations queue a fresh enumeration instead of publishing across that gap.
     private func serializedNote<Value: Sendable>(
         _ update: @escaping @Sendable (isolated CatalogStore) async -> Value
-    ) async -> Value {
+    ) async -> Value? {
         while let active { await active.value }
+        guard !shuttingDown else { return nil }
         return await withCheckedContinuation { continuation in
             applyingNote = true
             active = Task {
-                let result = await update(self)
+                let previous = working, previousCache = cache
+                let result = shuttingDown ? nil : await update(self)
+                if shuttingDown { working = previous; cache = previousCache }
                 applyingNote = false
                 finish(.success(snapshot))
-                continuation.resume(returning: result)
+                continuation.resume(returning: shuttingDown ? nil : result)
             }
         }
     }
     public func noteInstalled(_ fileURL: URL) async throws -> CatalogSnapshot {
-        let result: Result<CatalogSnapshot, any Error> = await serializedNote { store in
+        let result: Result<CatalogSnapshot, any Error>? = await serializedNote { store in
             do { return .success(try await store.applyInstall(fileURL)) } catch { return .failure(error) }
         }
+        guard let result else { throw CancellationError() }
         return try result.get()
     }
     // Notes report a failed helper as a file issue. Full refreshes instead pass
     // the throwing scanner so a fatal failure restores the previous snapshot.
     private func scanForNote(_ file: DiscoveredFile) async -> BatchResult {
-        do { return try await Self.scan([file], engine: engine, maxWorkers: 1) } catch {
+        do {
+            try Task.checkCancellation()
+            return try await Self.scan([file], engine: engine, maxWorkers: 1)
+        } catch {
             return BatchResult(
                 files: [file], errors: [file.path: .init(code: "helper_failed", message: String(describing: error))])
         }
@@ -771,7 +797,7 @@ public actor CatalogStore: FontCataloging {
         }
         // Discovery may retain a registry symlink instead of this path. Follow it again: a
         // symlink follows a replacement, whereas a hard link can still name the old file.
-        let replaced = working.files.filter { old in
+        let replaced = working.records.filter { old in
             old.stamp.identity == stamp.identity || old.path == path || probes.stat(old.path).stamp != old.stamp
         }
         if case .regular(let current) = probes.stat(path), current == stamp {
@@ -784,7 +810,7 @@ public actor CatalogStore: FontCataloging {
         if !file.spellings.contains(where: { $0.utf8.elementsEqual(path.utf8) }) { file.spellings.append(path) }
         let live = probes.stat(path)
         if case .regular(let current) = live, current == stamp {
-            working.setUnsupported(path, stamp: nil)
+            working.clearUnsupported(path)
             working.files.append(file); merge(result)
             working.menuVisible.formUnion((result.faces[path] ?? []).compactMap(\.postscriptName))
         } else {
@@ -792,6 +818,7 @@ public actor CatalogStore: FontCataloging {
             working.reportChange(path, outcome: live)
         }
         await revalidateWinners(using: probes, scan: scanForNote)
+        try Task.checkCancellation()
         working.refreshIdentities(using: probes.stat)
         working.reconcileRegistrations(using: probes)
         publish(buildSnapshot(complete: true, activity: .idle))
@@ -799,14 +826,14 @@ public actor CatalogStore: FontCataloging {
         return snapshot
     }
     public func noteRemoved(_ fileURL: URL) async -> CatalogSnapshot {
-        await serializedNote { store in await store.applyRemoval(fileURL) }
+        await serializedNote { store in await store.applyRemoval(fileURL) } ?? snapshot
     }
     private func applyRemoval(_ fileURL: URL) async -> CatalogSnapshot {
         let probes = PathStatCache(statPath: statPath)
         let path = fileURL.standardized.path(percentEncoded: false), identity = probes.stat(path).stamp?.identity
         // A rename can displace another winner at the same time. Recover all
         // affected identities together so a stale path never reserves a live one.
-        let removed = working.files.filter { old in
+        let removed = working.records.filter { old in
             old.path.utf8.elementsEqual(path.utf8) || old.stamp.identity == identity
                 || probes.stat(old.path).stamp != old.stamp
         }
@@ -814,10 +841,14 @@ public actor CatalogStore: FontCataloging {
         for index in working.files.indices {
             working.files[index].spellings.removeAll { $0.utf8.elementsEqual(path.utf8) }
         }
-        working.setUnsupported(path, stamp: nil)
+        for key in working.unsupported.keys {
+            working.unsupported[key]?.spellings.removeAll { $0.utf8.elementsEqual(path.utf8) }
+        }
+        working.clearUnsupported(path)
         working.transientIssues.removeValue(forKey: Data(path.utf8))
         if !working.files.contains(where: { $0.path == path }) { cache?.removeValues(forKeys: [path]) }
         await revalidateWinners(using: probes, scan: scanForNote)
+        guard !shuttingDown else { return snapshot }
         working.refreshIdentities(using: probes.stat, removing: path)
         working.reconcileRegistrations(using: probes)
         publish(buildSnapshot(complete: snapshot.isComplete, activity: .idle))
@@ -825,13 +856,14 @@ public actor CatalogStore: FontCataloging {
         return snapshot
     }
     public func startObservingSystemChanges() {
-        guard observer == nil else { return }
+        guard !shuttingDown, observer == nil else { return }
         observer = FontChangeObserver(centers: centers) { [weak self] in Task { await self?.systemFontsChanged() } }
     }
     public func stopObservingSystemChanges() {
         observer?.stop(); observer = nil; debounce?.cancel(); debounce = nil; changeGeneration += 1
     }
     func systemFontsChanged() {
+        guard !shuttingDown else { return }
         changeGeneration += 1
         let generation = changeGeneration, delay = configuration.changeDebounce
         debounce?.cancel()
