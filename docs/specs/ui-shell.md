@@ -840,10 +840,10 @@ The live `QuitCoordinator` closures: `isBuilding = { model.isBuilding }`, `stopB
 ```
 
 - `shouldTerminate()`:
-  - If nothing is building, it calls `flush()` and returns `.terminateLater`. Then it runs `await stopCatalog()` (`model.stopCatalog()`: `await catalog.cancelRefresh()`, which returns once the refresh and its helper have stopped, then `stopObservingSystemChanges()`), then `reply(true)`. So a scan helper never outlives the app; an unstructured task in `applicationWillTerminate` could be dropped before it ran. While this is pending, `shouldTerminate()` returns `.terminateCancel`.
+  - If nothing is building, it calls `flush()` and returns `.terminateLater`. It awaits `model.stopCatalog()` before calling `reply(true)`. The model rejects new build commands, rescans and late folder changes immediately. Pending conflict checks and save panels may no longer launch any work. Autosave and preview preferences still accept changes until the final termination flush. It cancels the launch probe and initial refresh, joins the launch task, stops observation, and drains the catalog again after the independent hello probe exits. While this is pending, `shouldTerminate()` returns `.terminateCancel`.
   - Otherwise it presents the quit alert and returns `.terminateLater`. **Quit** runs `await stopBuilding()`, then `flush()`, then `await stopCatalog()`, then `reply(true)`. **Keep Building** runs `reply(false)`.
 - `windowShouldClose()`:
-  - If nothing is building, it returns true.
+  - If nothing is building, it returns true without starting termination. Settings may still be open.
   - Otherwise it presents the same alert and returns false. **Quit** runs `await stopBuilding()`, sets an internal `allowClose` flag (so the next `windowShouldClose()` returns true), then calls `closeWindow()`. The app then terminates, and `shouldTerminate()` finds nothing building. **Keep Building** does nothing.
   - While the quit alert is already shown, a second `shouldTerminate()` returns `.terminateCancel` and a second `windowShouldClose()` returns false; neither presents another alert.
 - The quit alert (UI-10):
@@ -892,7 +892,7 @@ The live `QuitCoordinator` closures: `isBuilding = { model.isBuilding }`, `stopB
    - **(b)** Otherwise, if `!settings.value.legacyImportDone` and a folder exists at `paths.legacyFolder`:
      - Read `settings.json` from it, if present, and import it right away with `LegacyImport.settings(from:probe:)`. Apply the result with `settings.update` (appearance, extra folders, preview size, colour by font), call `system.applyAppearance`, and copy `previewPointSize` and `colourByFont` into the model. Post a `settingsIssues` notice naming `report.droppedFolders`, if any.
      - Read `forge_last.json`, if present, and keep its bytes as the pending legacy recipe.
-     - Set `legacyImportDone = true` right away, whatever happens (core.md WP-305 §4).
+     - Set `legacyImportDone = true` right away, whatever happens (core.md WP-305 §4). When the recipe bytes were read, record `legacyRecipePending` in preferences until the first native autosave succeeds or import reports an error. If quit interrupts the initial scan, reopen the original legacy recipe on the next launch without reapplying settings. An existing native recipe takes precedence.
      - If `settings.json` exists but could not be read, or its report says `readable == false`, post `importFailed`.
    - **(c)** Otherwise there is nothing to restore.
 3. **Loading fonts.** Set `launchPhase = .loadingFonts`.

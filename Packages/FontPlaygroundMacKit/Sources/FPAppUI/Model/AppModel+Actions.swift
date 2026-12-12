@@ -78,6 +78,7 @@ extension AppModel {
         }
     }
     public func addFontFolders(_ urls: [URL]) {
+        guard !terminated else { return }
         var folders = settings.value.extraFolders, rejected: [String] = []
         for url in urls {
             switch FolderCheck.check(url.path, using: services.fileProbe) {
@@ -90,6 +91,7 @@ extension AppModel {
         settings.update { $0.extraFolders = folders }; refreshFolders(folders)
     }
     public func removeFontFolder(_ folder: String) {
+        guard !terminated else { return }
         let folders = settings.value.extraFolders.filter { $0 != folder }
         guard folders != settings.value.extraFolders else { return }
         settings.update { $0.extraFolders = folders }; refreshFolders(folders)
@@ -97,14 +99,19 @@ extension AppModel {
     public func removeFontFolder(_ folder: URL) { removeFontFolder(folder.path) }
     private func refreshFolders(_ folders: [String]) {
         Task {
+            guard !terminated else { return }
             await services.catalog.setExtraFolders(folders.map { URL(fileURLWithPath: $0) });
             await refreshCatalog(.incremental)
         }
     }
     public func rescanFonts() { Task { await refreshCatalog(.full) } }
     private func refreshCatalog(_ mode: RefreshMode) async {
-        do { let snapshot = try await services.catalog.refresh(mode); receiveSnapshot(snapshot) } catch {
-            if !Task.isCancelled { postEngineUnavailable(EngineErrorText.reason(error)) }
+        guard !terminated else { return }
+        do {
+            let snapshot = try await services.catalog.refresh(mode)
+            if !terminated { receiveSnapshot(snapshot) }
+        } catch {
+            if !terminated && !Task.isCancelled { postEngineUnavailable(EngineErrorText.reason(error)) }
         }
     }
     public func setAppearance(_ appearance: AppSettings.Appearance) {

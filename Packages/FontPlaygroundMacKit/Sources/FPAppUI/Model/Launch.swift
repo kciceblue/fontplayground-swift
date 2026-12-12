@@ -18,12 +18,12 @@ extension AppModel {
         readRestore()
         setLaunchPhase(.loadingFonts)
         helloTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !terminated, !Task.isCancelled else { return }
             do {
-                let hello = try await services.engine.hello(); guard !Task.isCancelled else { return };
+                let hello = try await services.engine.hello(); guard !Task.isCancelled, !terminated else { return };
                 setEngineStatus(.available(hello))
             } catch {
-                guard !Task.isCancelled else { return }; let reason = EngineErrorText.reason(error);
+                guard !Task.isCancelled, !terminated else { return }; let reason = EngineErrorText.reason(error);
                 setEngineStatus(.unavailable(reason)); postLaunchEngineUnavailable(reason)
             }
         }
@@ -35,17 +35,17 @@ extension AppModel {
             }
         }
         launchTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !terminated, !Task.isCancelled else { return }
             await services.catalog.setExtraFolders(settings.value.extraFolders.map { URL(fileURLWithPath: $0) })
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !terminated else { return }
             let snapshot: CatalogSnapshot
             var failed = false
             do { snapshot = try await services.catalog.refresh(.incremental) } catch {
-                guard !Task.isCancelled else { return }; failed = true;
+                guard !Task.isCancelled, !terminated else { return }; failed = true;
                 postLaunchEngineUnavailable(EngineErrorText.reason(error));
                 snapshot = await services.catalog.currentSnapshot()
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !terminated else { return }
             firstRefreshFinished(snapshot, refreshFailed: failed)
             await services.catalog.startObservingSystemChanges()
         }
@@ -77,6 +77,7 @@ extension AppModel {
     private func readRestore() {
         let path = services.paths.lastRecipe
         if FileManager.default.fileExists(atPath: path.path) {
+            if settings.legacyRecipePending { settings.legacyRecipePending = false }
             do { pendingDocument = try RecipeDocument.decode(Data(contentsOf: path)) } catch {
                 let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX");
                 formatter.dateFormat = "yyyyMMdd-HHmmss"
@@ -96,6 +97,13 @@ extension AppModel {
                         kind: .damagedRecipe, text: ShellText.damaged(name: preserved.lastPathComponent),
                         revealURL: preserved))
             }
+            return
+        }
+        let recipeURL = services.paths.legacyFolder.appending(path: LegacyImport.recipeFileName)
+        if settings.legacyRecipePending {
+            // The preceding launch stopped before its first catalog was ready.
+            // Retry just the pending recipe, leaving the user's preferences alone.
+            readLegacyRecipe(at: recipeURL)
             return
         }
         guard !settings.value.legacyImportDone,
@@ -123,13 +131,19 @@ extension AppModel {
                 postNotice(AppNotice(kind: .importFailed, text: ShellText.importFailed))
             }
         }
-        let recipeURL = services.paths.legacyFolder.appending(path: LegacyImport.recipeFileName)
         if FileManager.default.fileExists(atPath: recipeURL.path) {
-            do { pendingLegacy = try Data(contentsOf: recipeURL) } catch {
-                postNotice(AppNotice(kind: .importFailed, text: ShellText.importFailed))
-            }
+            readLegacyRecipe(at: recipeURL)
         }
         settings.update { $0.legacyImportDone = true }
+    }
+    private func readLegacyRecipe(at url: URL) {
+        do {
+            pendingLegacy = (try Data(contentsOf: url), settings.legacyRecipePending)
+            settings.legacyRecipePending = true
+        } catch {
+            settings.legacyRecipePending = false
+            postNotice(AppNotice(kind: .importFailed, text: ShellText.importFailed))
+        }
     }
     func firstRefreshFinished(_ snapshot: CatalogSnapshot, refreshFailed: Bool) {
         receiveSnapshot(snapshot)
@@ -138,18 +152,21 @@ extension AppModel {
         var report: LoadReport?
         if let document = pendingDocument {
             let restored = document.makeRecipe(catalog: catalog); recipe = restored.recipe; report = restored.report
-        } else if let data = pendingLegacy {
-            let imported = LegacyImport.recipe(fromForgeLast: data, catalog: catalog, probe: services.fileProbe)
+        } else if let pending = pendingLegacy {
+            let imported = LegacyImport.recipe(fromForgeLast: pending.data, catalog: catalog, probe: services.fileProbe)
             if imported.report.readable {
                 recipe = imported.recipe; report = imported.report.load
                 if let path = imported.report.ignoredOutputPath {
                     recordRestorationWarnings([ShellText.ignoredOutputPath(path)])
                 }
-                if let directory = imported.report.lastSaveDirectory {
+                if let directory = imported.report.lastSaveDirectory,
+                    !pending.resuming || settings.value.lastSaveDirectory == nil
+                {
                     settings.update { $0.lastSaveDirectory = directory }
                 }
                 postNotice(AppNotice(kind: .imported, text: ShellText.imported))
             } else {
+                settings.legacyRecipePending = false
                 postNotice(AppNotice(kind: .importFailed, text: ShellText.importFailed))
             }
         } else if legacySettingsImported {
@@ -239,7 +256,9 @@ extension AppModel {
         }
     }
     func scheduleAutosave() {
-        guard !terminated, launchPhase == .ready else { return }
+        // AppKit can deliver edits after the quit decision while helpers drain.
+        // Keep them pending until prepareForTermination performs the final flush.
+        guard !finalFlushStarted, launchPhase == .ready else { return }
         autosavePending = true; autosaveTask?.cancel()
         autosaveTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(500)); self?.flushAutosave() } catch {}
@@ -249,7 +268,10 @@ extension AppModel {
         autosaveTask?.cancel(); autosaveTask = nil
         guard autosavePending, launchPhase == .ready else { return }
         autosavePending = false
-        do { try services.writeFile(RecipeDocument(recipe: recipe).encoded(), services.paths.lastRecipe) } catch {
+        do {
+            try services.writeFile(RecipeDocument(recipe: recipe).encoded(), services.paths.lastRecipe)
+            if settings.legacyRecipePending { settings.legacyRecipePending = false }
+        } catch {
             AppLog.app.error("Couldn't save recipe: \(error.localizedDescription, privacy: .public)")
             if !autosaveFailureReported {
                 autosaveFailureReported = true;
@@ -260,7 +282,7 @@ extension AppModel {
         }
     }
     func schedulePreferenceSave() {
-        guard !terminated else { return }
+        guard !finalFlushStarted else { return }
         preferencesPending = true; preferenceTask?.cancel()
         preferenceTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(300)); self?.flushPreferences() } catch {}
@@ -273,15 +295,38 @@ extension AppModel {
             $0.previewPointSize = previewPointSize; $0.colourByFont = colourByFont
         }
     }
+    func beginTermination() {
+        guard !terminated else { return }
+        terminated = true
+        build.beginTermination()
+    }
     /// Stops a running scan and its helper, and system-change observation. Quitting awaits this before AppKit's
     /// reply (QuitCoordinator); the unstructured call in `prepareForTermination` is only a fallback.
     public func stopCatalog() async {
+        // Quit has been confirmed. Fence folder-panel completions and rescan
+        // commands before the first suspension, including while hello drains.
+        beginTermination()
+        if build.isBusy { await build.cancelAndWait() }
+        // The launch probe owns a separate hello process. AppKit must not exit during its grace period.
+        let probe = helloTask, launch = launchTask
+        // Task.cancel invokes handlers synchronously. A launch handler can still be inside Process.run.
+        await Task.detached(priority: .userInitiated) {
+            launch?.cancel()
+            probe?.cancel()
+        }.value
+        await services.catalog.cancelRefresh()
+        await launch?.value
+        await services.catalog.stopObservingSystemChanges()
+        await probe?.value
+        // The launch task may have reached startObservingSystemChanges just
+        // before cancellation. Join any refresh admitted before observation stopped.
         let catalog = services.catalog
         await catalog.shutdown()
     }
     public func prepareForTermination() {
-        terminated = true
-        observationTask?.cancel(); launchTask?.cancel(); helloTask?.cancel(); systemTask?.cancel()
+        beginTermination()
+        finalFlushStarted = true
+        observationTask?.cancel(); systemTask?.cancel()
         picker.cancel()
         flushAutosave(); flushPreferences(); build.discardResultFiles()
         // After result cleanup: clearing `builtFont` must not leave speech scheduled past teardown.

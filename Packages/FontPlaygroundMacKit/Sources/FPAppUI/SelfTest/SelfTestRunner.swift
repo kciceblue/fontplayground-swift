@@ -50,6 +50,25 @@ private actor SelfTestState {
     var recipe: Recipe?
     var report: ForgeReport?
     var failed: [String] = []
+    private var cancelHelper: (@Sendable () async -> Void)?
+
+    // Keep ownership across the watchdog race, including during a synchronous operation factory.
+    private func start<Event: Sendable>(
+        _ launch: @escaping @Sendable () -> EngineOperation<Event>
+    ) async throws -> EngineOperation<Event> {
+        try checkActive()
+        let starting = Task.detached {
+            try Task.checkCancellation()
+            return launch()
+        }
+        cancelHelper = {
+            starting.cancel()
+            if let operation = try? await starting.value { await operation.cancelAndWait() }
+        }
+        let operation = try await starting.value
+        try checkActive()
+        return operation
+    }
 
     init(options: SelfTestOptions, dependencies: SelfTestDependencies, output: SelfTestOutput) {
         self.options = options; self.dependencies = dependencies; self.output = output
@@ -107,12 +126,17 @@ private actor SelfTestState {
             self.activeStep = nil
         }
         guard let root else { return }
+        let stop = cancelHelper
+        cancelHelper = nil
         let started = ContinuousClock.now, options = options, dependencies = dependencies
         do {
             // Keep the ten-second watchdog's total return time below twelve seconds, even if cleanup blocks.
             let budget: Duration = exitCode == 4 ? .milliseconds(1500) : .seconds(SelfTestStep.cleanup.budget)
             let detail: [String: String] = try await selfTestDeadline(budget) {
-                try await selfTestDetached {
+                await stop?()
+                // A timed-out cleanup still owns its root. Complete removal after a late drain, without
+                // publishing another step or summary.
+                return try await selfTestDetached {
                     if dependencies.injectedFailure == "cleanup" { throw SelfTestFailure("injected") }
                     if options.keepTemporaryFiles { return ["root": root.path] }
                     try dependencies.removeTemporaryRoot(root)
@@ -137,6 +161,7 @@ private actor SelfTestState {
             let detail = try await selfTestDeadline(.seconds(step.budget)) { try await self.perform(step) }
             guard !finalized else { return 4 }
             activeStep = nil
+            cancelHelper = nil
             output.step(
                 step, ok: true, milliseconds: selfTestMilliseconds(started.duration(to: .now)), detail: detail,
                 error: nil)
@@ -182,7 +207,10 @@ private actor SelfTestState {
                 throw SelfTestFailure("an embedded font engine is required", exitCode: 3)
             }
             guard let engine else { throw SelfTestFailure("font engine not found", exitCode: 3) }
-            let hello = try await engine.hello()
+            let probe = try await start { engine.startHello() }
+            var response: EngineHello?
+            try await probe.consume { response = $0 }
+            guard let hello = response else { throw SelfTestFailure("engine check stopped without a result") }
             try checkActive(); engineVersion = hello.fpengineVersion
             return ["kind": kind?.rawValue ?? "none", "version": engineVersion]
         case .recipe:
@@ -205,8 +233,10 @@ private actor SelfTestState {
         case .scan:
             guard let engine, let document else { throw SelfTestFailure("engine or recipe missing") }
             var faces: [FaceRecord] = [], finished = false
-            let stream = try await selfTestDetached { engine.scan(files: document.materials.map(\.face.path)) }
-            for try await event in stream {
+            let operation = try await start {
+                engine.startScan(files: document.materials.map(\.face.path), maxWorkers: nil)
+            }
+            try await operation.consume { event in
                 try checkActive()
                 switch event {
                 case .face(let face): faces.append(face)
@@ -228,8 +258,8 @@ private actor SelfTestState {
                 throw SelfTestFailure("recipe cannot be built")
             }
             let path = root.appendingPathComponent("out/self-test.ttf").path
-            let stream = try await selfTestDetached { engine.forge(recipe.forgeRequest(outputPath: path)) }
-            for try await event in stream {
+            let operation = try await start { engine.startForge(recipe.forgeRequest(outputPath: path)) }
+            try await operation.consume { event in
                 try checkActive()
                 if case .finished(let report) = event { self.report = report }
             }
@@ -267,9 +297,10 @@ private actor SelfTestState {
         let before = try await selfTestDetached { helperProcessIDs() }
         try checkActive()
         let probe = SelfTestCancelProbe()
+        let operation = try await start { engine.startForge(request) }
         let worker = Task.detached {
             defer { probe.finish() }
-            for try await event in engine.forge(request) {
+            try await operation.consume { event in
                 if case .progress = event { probe.progress() }
                 try Task.checkCancellation()
             }

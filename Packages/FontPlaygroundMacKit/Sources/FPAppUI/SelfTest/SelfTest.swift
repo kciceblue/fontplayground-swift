@@ -3,6 +3,7 @@ import Darwin
 import FPCore
 import FPEngineClient
 import Foundation
+import os
 
 public enum SelfTest {
     public static func run(arguments: [String], environment: [String: String]) async -> Int32 {
@@ -12,7 +13,9 @@ public enum SelfTest {
             return 2
         }
         let lines = SelfTestLines()
-        let runner = SelfTestRunner(options: options, dependencies: live(environment: environment)) { line in
+        let runner = SelfTestRunner(
+            options: options, dependencies: live(environment: environment, keep: options.keepTemporaryFiles)
+        ) { line in
             lines.append(line)
             FileHandle.standardOutput.write(Data((line + "\n").utf8))
         }
@@ -31,7 +34,8 @@ public enum SelfTest {
         return result.exitCode
     }
 
-    private static func live(environment: [String: String]) -> SelfTestDependencies {
+    private static func live(environment: [String: String], keep: Bool) -> SelfTestDependencies {
+        let roots = SelfTestRoots()
         var injected: String?
         #if DEBUG
             injected = environment["FP_SELF_TEST_INJECT_FAILURE"]
@@ -47,7 +51,11 @@ public enum SelfTest {
             engine: { temporary in
                 let launch = try EngineLaunch.resolve(environment: environment)
                 return (
-                    EngineClient(configuration: .init(launch: launch, temporaryDirectory: temporary)),
+                    // The headless budget covers terminal linger, SIGTERM grace and a 1 s inherited-pipe wait.
+                    EngineClient(
+                        configuration: .init(
+                            launch: launch, temporaryDirectory: temporary,
+                            timeouts: .init(terminationGrace: .milliseconds(150)))),
                     launch.source == .bundled ? .embedded : .dev
                 )
             },
@@ -59,8 +67,8 @@ public enum SelfTest {
                 }
                 return try Data(contentsOf: url)
             },
-            temporaryRoot: { FileManager.default.temporaryDirectory.appendingPathComponent("fp-self-test-\(UUID())") },
-            helperProcessIDs: childProcessIDs, injectedFailure: injected)
+            temporaryRoot: { try roots.make(in: FileManager.default.temporaryDirectory, keep: keep) },
+            helperProcessIDs: childProcessIDs, removeTemporaryRoot: { try roots.remove($0) }, injectedFailure: injected)
     }
 
     private static func childProcessIDs() -> Set<Int32> {
@@ -74,6 +82,95 @@ public enum SelfTest {
                 var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
                 return proc_pidpath(pid, &path, UInt32(path.count)) > 0
             })
+    }
+}
+
+/// The launcher exits as soon as the watchdog returns. Only disposable live runs own a
+/// locked marker. The next self-test can reclaim them even if that exit cut cleanup short.
+final class SelfTestRoots: Sendable {
+    private let lease = OSAllocatedUnfairLock<FileHandle?>(initialState: nil)
+    private let prefix = "fp-self-test-"
+    private let marker = ".font-playground-cleanup"
+
+    func make(in parent: URL, keep: Bool) throws -> URL {
+        sweep(in: parent)
+        try Task.checkCancellation()
+        let root = parent.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        if !keep {
+            let flags = O_CREAT | O_EXCL | O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW
+            let descriptor = open(root.appendingPathComponent(marker).path, flags, 0o600)
+            guard descriptor >= 0 else {
+                let error = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                do {
+                    try FileManager.default.removeItem(at: root)
+                } catch {
+                    AppLog.selfTest.error(
+                        "Couldn't remove an unmarked self-test directory: \(error.localizedDescription, privacy: .public)"
+                    )
+                }
+                throw error
+            }
+            lease.withLock { $0 = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true) }
+        }
+        return root
+    }
+
+    func remove(_ root: URL, removeChild: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }) throws
+    {
+        // Retain the lease marker until all payloads are gone, including nested output.
+        // A failed or interrupted removal can then be resumed by the next self-test.
+        let manager = FileManager.default
+        for name in try manager.contentsOfDirectory(atPath: root.path) where name != marker {
+            try removeChild(root.appendingPathComponent(name))
+        }
+        try manager.removeItem(at: root)
+    }
+
+    private func owned(_ path: String, type: mode_t) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0 else {
+            let code = errno
+            if code != ENOENT {
+                let reason = String(cString: strerror(code))
+                AppLog.selfTest.error("Couldn't inspect a self-test cleanup path: \(reason, privacy: .public)")
+            }
+            return false
+        }
+        return info.st_mode & S_IFMT == type && info.st_uid == geteuid()
+    }
+
+    private func sweep(in parent: URL) {
+        do {
+            let names = try FileManager.default.contentsOfDirectory(atPath: parent.path)
+            for name in names
+            where name.hasPrefix(prefix) && UUID(uuidString: String(name.dropFirst(prefix.count))) != nil {
+                if Task.isCancelled { return }
+                let root = parent.appendingPathComponent(name, isDirectory: true)
+                guard owned(root.path, type: S_IFDIR) else { continue }
+                let path = root.appendingPathComponent(marker).path
+                guard owned(path, type: S_IFREG) else { continue }
+                let descriptor = open(path, O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+                guard descriptor >= 0 else {
+                    let code = errno
+                    if code != EWOULDBLOCK && code != ENOENT {
+                        let reason = String(cString: strerror(code))
+                        AppLog.selfTest.error("Couldn't open self-test cleanup marker: \(reason, privacy: .public)")
+                    }
+                    continue
+                }
+                defer { close(descriptor) }
+                do { try remove(root) } catch {
+                    AppLog.selfTest.error(
+                        "Couldn't remove an abandoned self-test folder: \(error.localizedDescription, privacy: .public)"
+                    )
+                }
+            }
+        } catch {
+            AppLog.selfTest.error(
+                "Couldn't check abandoned self-test folders: \(error.localizedDescription, privacy: .public)")
+        }
     }
 }
 

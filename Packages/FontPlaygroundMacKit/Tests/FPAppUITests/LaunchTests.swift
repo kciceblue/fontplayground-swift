@@ -7,6 +7,49 @@ import Testing
 @testable import FPAppUI
 
 @MainActor struct LaunchTests {
+    @Test func native7ShutdownWaitsForLaunchHello() async throws {
+        let rig = try ShellRig()
+        let model = AppModel(services: rig.services)
+        defer { model.prepareForTermination() }
+        var ready = false, drained = false
+        model.helloTask = Task {
+            await withTaskCancellationHandler {
+                ready = true
+                while !Task.isCancelled { await Task.yield() }
+            } onCancel: {
+                #expect(!Thread.isMainThread)
+            }
+            await Task.yield()
+            drained = true
+        }
+        while !ready { await Task.yield() }
+        await model.stopCatalog()
+        #expect(drained)
+    }
+    @Test func native7ShutdownRejectsRescanAndLateFolderSelectionDuringHelloDrain() async throws {
+        let rig = try ShellRig(), model = AppModel(services: rig.services)
+        defer { model.prepareForTermination() }
+        let folder = rig.temp.url.appending(path: "late")
+        rig.probe.set(folder, .directory)
+        var started = false
+        var release: CheckedContinuation<Void, Never>?
+        model.helloTask = Task {
+            started = true
+            while !Task.isCancelled { await Task.yield() }
+            await withCheckedContinuation { release = $0 }
+        }
+        while !started { await Task.yield() }
+        let stopping = Task { await model.stopCatalog() }
+        while release == nil { await Task.yield() }
+        model.rescanFonts()
+        model.addFontFolders([folder])
+        release?.resume()
+        await stopping.value
+        #expect(model.settings.value.extraFolders.isEmpty)
+        #expect(await rig.catalog.folderCalls.isEmpty)
+        #expect(await rig.catalog.refreshModes.isEmpty)
+    }
+
     @Test func startReturnsBeforeScanFinishes() async throws {
         let rig = try ShellRig(), m = AppModel(services: rig.services); defer { m.prepareForTermination() }
         await m.start();

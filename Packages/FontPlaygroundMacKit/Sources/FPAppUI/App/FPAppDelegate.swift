@@ -19,7 +19,7 @@ import FPMacServices
             reply: { NSApp.reply(toApplicationShouldTerminate: $0) },
             closeWindow: { [weak self] in
                 self?.controller?.window.close(); NSApp.terminate(nil)
-            }, cancelled: { [model] in model.quitWasCancelled() })
+            }, cancelled: { [model] in model.quitWasCancelled() }, beginQuit: { [model] in model.beginTermination() })
     }
     public func applicationDidFinishLaunching(_ notification: Notification) {
         controller = MainWindowController(model: model, quit: quit)

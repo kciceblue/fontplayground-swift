@@ -6,6 +6,46 @@ import Testing
 @testable import FPAppUI
 
 struct SelfTestTests {
+    @Test func interruptedRootRemovalRetainsTheMarkerForTheNextRun() throws {
+        let test = try SelfTestFixture(); defer { test.remove() }
+        let abandoned: URL
+        do {
+            let roots = SelfTestRoots()
+            abandoned = try roots.make(in: test.root, keep: false)
+            let file = abandoned.appendingPathComponent("payload")
+            try Data([1]).write(to: file, options: .atomic)
+            #expect(throws: CocoaError.self) {
+                try roots.remove(abandoned) { _ in throw CocoaError(.fileWriteNoPermission) }
+            }
+            #expect(FileManager.default.fileExists(atPath: file.path))
+        }
+        _ = try SelfTestRoots().make(in: test.root, keep: false)
+        #expect(!FileManager.default.fileExists(atPath: abandoned.path))
+    }
+
+    @Test func nextSelfTestOnlyReclaimsAbandonedDisposableRoots() throws {
+        let test = try SelfTestFixture(); defer { test.remove() }
+        let active = SelfTestRoots()
+        let running = try active.make(in: test.root, keep: false)
+        defer { withExtendedLifetime(active) {} }
+        let kept = try SelfTestRoots().make(in: test.root, keep: true)
+        let abandoned = try SelfTestRoots().make(in: test.root, keep: false)
+        // A kept target would also pass the marker check. Use an unlocked
+        // marked root outside the sweep to isolate the symlink exclusion.
+        let other = try SelfTestFixture(); defer { other.remove() }
+        let target = try SelfTestRoots().make(in: other.root, keep: false)
+        let payload = target.appendingPathComponent("payload")
+        try Data([1, 2, 3]).write(to: payload, options: .atomic)
+        let alias = test.root.appendingPathComponent("fp-self-test-\(UUID())")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: target)
+        let next = try SelfTestRoots().make(in: test.root, keep: false)
+        for root in [running, kept, next, alias] { #expect(FileManager.default.fileExists(atPath: root.path)) }
+        #expect(try Data(contentsOf: payload) == Data([1, 2, 3]))
+        _ = try SelfTestRoots().make(in: other.root, keep: false)
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+        #expect(!FileManager.default.fileExists(atPath: abandoned.path))
+    }
+
     @Test func passesWithAHealthyFakeEngine() async throws {
         let test = try SelfTestFixture(); defer { test.remove() }
         let result = await test.run()
@@ -115,9 +155,13 @@ struct SelfTestTests {
         let result = await test.run()
         #expect(result.exitCode == 1)
         #expect(result.summary.failedSteps == ["engine"])
-        #expect(test.engine.helloCancelled)
         #expect(start.duration(to: .now) >= .seconds(20))
         #expect(start.duration(to: .now) < .seconds(22))
+        let acknowledgement = ContinuousClock.now.advanced(by: .seconds(1))
+        while !test.engine.helloCancelled && ContinuousClock.now < acknowledgement {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(test.engine.helloCancelled)
         #expect(test.output.lines.contains { $0.contains("step budget of 20 s exceeded") })
         #expect(!FileManager.default.fileExists(atPath: test.runRoot.path))
     }
@@ -183,6 +227,39 @@ struct SelfTestTests {
         }
         #expect(!FileManager.default.fileExists(atPath: test.runRoot.path))
         #expect(test.output.lines == lines && test.engine.forgeCount == 0)
+    }
+
+    @Test func native7OverallDeadlineAwaitsHelperBeforeRemovingRoot() async throws {
+        let test = try SelfTestFixture(mode: .hang); defer { test.remove() }
+        let engine = DelayedCleanupEngine(base: test.engine)
+        var dependencies = test.dependencies
+        dependencies.engine = { _ in (engine, .embedded) }
+        dependencies.removeTemporaryRoot = { root in
+            #expect(engine.drained)
+            try FileManager.default.removeItem(at: root)
+        }
+        let result = await test.run(options: .init(timeout: .milliseconds(500)), dependencies: dependencies)
+        #expect(result.exitCode == 4 && engine.drained)
+        #expect(!FileManager.default.fileExists(atPath: test.runRoot.path))
+    }
+
+    @Test func lateHelperDrainStillRemovesTheRootWithoutLateOutput() async throws {
+        let test = try SelfTestFixture(mode: .hang); defer { test.remove() }
+        let gate = SelfTestHeldDependency(); defer { gate.release() }
+        let engine = DelayedCleanupEngine(base: test.engine, gate: gate)
+        var dependencies = test.dependencies
+        dependencies.engine = { _ in (engine, .embedded) }
+        let result = await test.run(options: .init(timeout: .milliseconds(500)), dependencies: dependencies)
+        #expect(result.exitCode == 4 && gate.entered)
+        #expect(FileManager.default.fileExists(atPath: test.runRoot.path))
+        let lines = test.output.lines
+        gate.release()
+        let end = ContinuousClock.now.advanced(by: .seconds(3))
+        while FileManager.default.fileExists(atPath: test.runRoot.path) && ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!FileManager.default.fileExists(atPath: test.runRoot.path))
+        #expect(test.output.lines == lines)
     }
 
     @Test func cleanupCannotExtendAnOverallTimeoutByFiveSeconds() async throws {
@@ -315,6 +392,35 @@ struct SelfTestTests {
             let cleanup = try #require(try test.output.objects().first { $0["step"] as? String == "cleanup" })
             #expect(cleanup["ok"] as? Bool == keep)
             if keep { #expect((cleanup["detail"] as? [String: String])?["root"] == test.runRoot.path) }
+        }
+    }
+}
+
+private final class DelayedCleanupEngine: EngineRunning, @unchecked Sendable {
+    let base: SelfTestFakeEngine
+    private let lock = NSLock()
+    private var done = false
+    var drained: Bool { lock.withLock { done } }
+    let gate: SelfTestHeldDependency?
+    init(base: SelfTestFakeEngine, gate: SelfTestHeldDependency? = nil) {
+        self.base = base
+        self.gate = gate
+    }
+    func hello() async throws -> EngineHello { try await base.hello() }
+    func scan(files: [String]) -> AsyncThrowingStream<ScanEvent, any Error> { base.scan(files: files) }
+    func forge(_ request: ForgeRequest) -> AsyncThrowingStream<ForgeEvent, any Error> { base.forge(request) }
+    func startForge(_ request: ForgeRequest) -> EngineOperation<ForgeEvent> {
+        let run = base.startForge(request)
+        return EngineOperation(events: run.events) { [self] in
+            await run.cancelAndWait()
+            if let gate {
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global().async { gate.hold { continuation.resume() } }
+                }
+            } else {
+                await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
+            }
+            lock.withLock { done = true }
         }
     }
 }

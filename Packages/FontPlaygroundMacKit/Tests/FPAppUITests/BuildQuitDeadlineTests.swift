@@ -7,6 +7,28 @@ import Testing
 
 extension BuildFlowIntegration {
     @MainActor struct BuildQuitDeadlineTests {
+        @Test func native7LateConflictResultCannotStartABuildDuringQuit() async throws {
+            let rig = try ShellRig(), installer = BuildSuspendedInstaller()
+            var services = rig.services
+            services.installer = installer
+            let model = AppModel(services: services)
+            defer { model.prepareForTermination() }
+            model.edit { $0.add(ShellFaces.make()) }
+            model.build.install()
+            await shellEventually { await installer.waiting }
+            #expect(!model.isBuilding)
+            let coordinator = QuitCoordinator(
+                isBuilding: { model.isBuilding }, stopBuilding: {}, flush: {},
+                stopCatalog: { await model.stopCatalog() },
+                present: { _ in }, reply: { _ in }, closeWindow: {}, beginQuit: { model.beginTermination() })
+            _ = coordinator.shouldTerminate()
+            #expect(model.terminated)
+            await installer.resume()
+            await shellEventually { await installer.returned }
+            model.build.build()
+            await Task.yield()
+            #expect(rig.engine.forgeRequests.isEmpty && !model.isBuilding)
+        }
         @Test func quitDeadlineAlsoBoundsAnUncooperativePreflight() async throws {
             let root = try ShellTempDirectory(), installer = BuildSuspendedInstaller()
             var services = AppServices.testing(root: root.url, defaults: root.defaults); services.installer = installer
@@ -34,10 +56,13 @@ extension BuildFlowIntegration {
     }
 }
 private actor BuildSuspendedInstaller: FontInstalling {
+    private(set) var returned = false
     private var continuation: CheckedContinuation<InstallConflict, Never>?
     var waiting: Bool { continuation != nil }
     func conflict(for query: InstallQuery) async throws -> InstallConflict {
-        await withCheckedContinuation { continuation = $0 }
+        let result: InstallConflict = await withCheckedContinuation { continuation = $0 }
+        returned = true
+        return result
     }
     func resume() { continuation?.resume(returning: .noConflict); continuation = nil }
     func install(_ source: URL, expecting query: InstallQuery, confirmed: InstallConflict?) throws -> InstalledFont {

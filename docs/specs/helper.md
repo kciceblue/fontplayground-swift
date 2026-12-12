@@ -1275,16 +1275,20 @@ The embedded runtime wins over `FP_ENGINE_PYTHON` (architecture §3: "debug buil
      - remove `TMPDIR/fpengine-<pid>-*`, if `temporaryDirectory` is set;
      - for `forge`, remove `<dir of output_path>/.fpengine-<pid>-*.partial.ttf`.
    - Never remove `output_path` itself.
-9. **Cancellation.** `continuation.onTermination = { if case .cancelled = $0 { run.cancel() } }`. The stream is `.cancelled` both when the consuming `Task` is cancelled and when the iterator or stream is dropped early. `hello()` uses `withTaskCancellationHandler` the same way. `run.cancel()` returns only once the child has exited and its leftovers are gone, and Swift runs `onTermination` on the thread that cancels the consuming `Task`. That thread therefore waits too: for a helper that ignores SIGTERM, `terminationGrace` plus SIGKILL and reaping. Main-actor callers cancel from another thread (review 2026-10-05 M1; ui-shell.md WP-505 D2).
+9. **Cancellation.** `HelperRun.cancel()` requests termination and returns immediately. After exit, the cleanup queue removes partial files and signals `waitUntilFinished()` and stream completion. An unfolding iterator waiting for an event requests cancellation through a task cancellation handler and drains to completion. Dropping the stream requests cancellation asynchronously. During hello verification a cancelled caller withdraws from the shared gate.
+   - The existing `scan` and `forge` streams remain available. Resource owners use the `EngineRunning.startHello`, `startScan` and `startForge` requirements and `EngineOperation.consume`. Cancellation submits the process stop request directly to Dispatch even while a synchronous event callback is blocked. One shared task joins cleanup after that request. Early failure and cancellation both join that task through `cancelAndWait()`. The forwarding adapter cancels its source on a separate queue so a slow termination handler cannot block the watchdog. The catalog, build controller, self-test and CLI await cleanup before returning or releasing output files.
+   - Stream-only engines use the default forwarding task. Wrappers of a process-backed engine forward its operation and cleanup handle.
 10. **Timeouts.**
-    - `hello` and `forge`: one child `Task` sleeps for the whole-run limit.
-    - `scan`: the idle deadline is reset on every stdout line.
-    - On expiry: mark the run timed out, then run the termination sequence.
+    - Each helper owns a serial Dispatch queue for its deadline, termination and EOF grace timers. A blocked observer on one run cannot delay other runs' deadlines.
+    - A monotonic Dispatch source keeps each timer independent of wall-clock changes and executor load. A continuous sleep wakes the same timer across system sleep. An early wake rearms the Dispatch source for the remaining interval. The first due wake claims the action. This applies to deadlines and all termination and EOF grace periods. Each scan line updates its timestamp without allocating timers or tasks.
+    - `hello` and `forge` use a whole-run deadline. A line arriving after the previous deadline cannot advance it, even if the watchdog has yet to run. Each timely scan line updates the last activity instant under the run lock. The watchdog reschedules itself for the remaining idle interval when it fires early.
+    - On expiry the client marks the run timed out and starts the termination sequence.
+
 11. **Hello gate.** `scan` and `forge` first `await gate.verify(self)`. `gate` is an internal actor that runs `hello()` once per `EngineClient` and caches the outcome:
     - Cached: a success, `.incompatibleHelper`, and a hello without the capabilities `scan` and `forge`, which becomes `.protocolViolation("helper lacks capability 'scan'", stderrTail: "")` (or `'forge'`).
     - Not cached (the next call runs `hello` again): every other error, for example `.timedOut`, `.crashed`, `.interrupted`, `.launchFailed`, `.helperFailed` or a decoding `.protocolViolation`.
     - Concurrent callers share one in-flight hello: the actor keeps the running `Task` and every caller awaits it.
-    - A cancelled caller withdraws from the in-flight hello. Once no callers remain, the gate cancels that hello; cancelling one caller does not terminate a hello still needed by another.
+    - A cancelled caller withdraws from the in-flight hello. The last caller waits for helper exit and cleanup. Other callers withdraw immediately while the shared hello continues.
     - A successful direct `hello()` call also fills the cache.
 
     A gate failure is thrown by the stream before any process for the command starts.
