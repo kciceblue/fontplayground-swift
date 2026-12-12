@@ -1,22 +1,34 @@
+import array
 import struct
 
 import pytest
+from fontTools.cffLib import FDArrayIndex, FDSelect, FontDict, PrivateDict, SubrsIndex
+from fontTools.cffLib import transforms as cff_transforms
 from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 from fontTools.fontBuilder import FontBuilder
-from fontTools.ttLib import TTFont
+from fontTools.misc.psCharStrings import T2CharString
+from fontTools.subset import Subsetter
+from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables.DefaultTable import DefaultTable
+from fontTools.ttLib.tables.ttProgram import Program
 from fontTools.varLib.instancer import instantiateVariableFont
 
 from fpengine import prepare as prepare_module
 from fpengine.face import read_faces
+from fpengine.merge import final_subset
 from fpengine.prepare import (
     KEEP_TABLES,
     PREPARE_TABLES,
     VARIATION_TABLES,
+    cff_to_glyf,
     drop_unused_tables,
+    kept_features,
+    normalize_cmap,
     prepare,
     scale_font,
+    strip_tables,
     subset_font,
+    subset_options,
 )
 from fpengine.spec import ForgeError, MaterialSpec
 from tests.fixtures import build_font, cps
@@ -333,6 +345,366 @@ def test_variable_feature_variations_preserves_diverging_feature_and_prunes_inac
         assert "uni0063" not in reg_out.getGlyphOrder()
         assert "uni0062" not in reg_out.getGlyphOrder()
         assert reg_out.getGlyphOrder() == [".notdef", "uni0061"]
+
+
+def test_cff_to_glyf_skips_eager_table_compiles(font_dir, monkeypatch):
+    from fontTools.ttLib.tables._g_l_y_f import table__g_l_y_f
+    from fontTools.ttLib.tables._m_a_x_p import table__m_a_x_p
+    from fontTools.ttLib.tables._p_o_s_t import table__p_o_s_t
+
+    def fail_compile(table_name: str):
+        def _fail(self, ttFont):
+            raise AssertionError(f"{table_name}.compile must not run inside cff_to_glyf")
+
+        return _fail
+
+    monkeypatch.setattr(table__g_l_y_f, "compile", fail_compile("glyf"))
+    monkeypatch.setattr(table__m_a_x_p, "compile", fail_compile("maxp"))
+    monkeypatch.setattr(table__p_o_s_t, "compile", fail_compile("post"))
+
+    with TTFont(font_dir / "B.otf") as font:
+        cff_to_glyf(font)
+        assert "glyf" in font and "CFF " not in font
+        assert font.sfntVersion == "\x00\x01\x00\x00"
+        assert font["post"].formatType == 2.0
+
+
+def test_cff_to_glyf_updates_non_empty_lsb_and_preserves_empty_glyph_lsb(tmp_path):
+    from fontTools.pens.t2CharStringPen import T2CharStringPen
+
+    fb = FontBuilder(1000, isTTF=False)
+    fb.setupGlyphOrder([".notdef", "space", "A"])
+    fb.setupCharacterMap({0x20: "space", 0x41: "A"})
+
+    charstrings = {}
+    empty_pen = T2CharStringPen(500, None)
+    charstrings[".notdef"] = empty_pen.getCharString()
+
+    space_pen = T2CharStringPen(250, None)
+    charstrings["space"] = space_pen.getCharString()
+
+    a_pen = T2CharStringPen(600, None)
+    a_pen.moveTo((75, 0))
+    a_pen.lineTo((75, 700))
+    a_pen.lineTo((525, 700))
+    a_pen.lineTo((525, 0))
+    a_pen.closePath()
+    charstrings["A"] = a_pen.getCharString()
+
+    fb.setupCFF("TestCFF", {}, charstrings, {})
+    fb.setupHorizontalMetrics({".notdef": (500, 0), "space": (250, 42), "A": (600, 10)})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "TestCFF", "styleName": "Regular"})
+    fb.setupOS2()
+    fb.setupPost()
+
+    otf_path = tmp_path / "empty_and_non_empty.otf"
+    fb.save(otf_path)
+
+    with TTFont(otf_path) as font:
+        cff_to_glyf(font)
+        assert font["glyf"]["A"].numberOfContours > 0
+        assert font["glyf"]["A"].xMin == 75
+        assert font["hmtx"]["A"] == (600, 75)
+
+        assert font["glyf"]["space"].numberOfContours == 0
+        assert not hasattr(font["glyf"]["space"], "xMin")
+        assert font["hmtx"]["space"] == (250, 42)
+
+
+def test_cff_to_glyf_sets_true_maxp_limits_for_saves_without_recalc(font_dir, tmp_path):
+    """maxp and head's bbox must describe the converted outlines even if a caller saves with recalcBBoxes=False."""
+    no_recalc_path = tmp_path / "no_recalc.ttf"
+    recalc_path = tmp_path / "recalc.ttf"
+    with TTFont(font_dir / "B.otf") as font:
+        expected_glyphs = len(font.getGlyphOrder())
+        cff_to_glyf(font)
+        maxp = font["maxp"]
+        assert maxp.tableVersion == 0x00010000
+        assert maxp.numGlyphs == expected_glyphs
+        assert maxp.maxPoints > 0 and maxp.maxContours > 0
+        font.recalcBBoxes = False
+        font.save(no_recalc_path)
+        font.recalcBBoxes = True
+        font.save(recalc_path)
+    with TTFont(no_recalc_path) as saved_no_recalc, TTFont(recalc_path) as saved_recalc:
+        assert saved_no_recalc["maxp"].numGlyphs == expected_glyphs
+        assert saved_no_recalc.getTableData("maxp") == saved_recalc.getTableData("maxp")
+        bbox = ("xMin", "yMin", "xMax", "yMax", "flags")
+        assert [getattr(saved_no_recalc["head"], k) for k in bbox] == [getattr(saved_recalc["head"], k) for k in bbox]
+
+
+@pytest.mark.parametrize(
+    ("extra_count", "include_standard", "expected_format"),
+    [
+        (65278, False, 2.0),
+        (65279, False, 3),
+        (65278, True, 2.0),
+    ],
+)
+def test_cff_to_glyf_post_format_overflow_threshold(extra_count, include_standard, expected_format):
+    from fontTools.ttLib import newTable
+
+    class _EmptyGlyph:
+        def draw(self, pen):
+            pass
+
+    class _MinimalCFFFont(dict):
+        def __init__(self, order: list[str]):
+            super().__init__()
+            self._order = order
+            self.sfntVersion = "OTTO"
+            head = newTable("head")
+            head.unitsPerEm = 1000
+            head.flags = 0
+            self["head"] = head
+            self["CFF "] = object()
+            self["hmtx"] = dict.fromkeys(order, (500, 0))
+            self["post"] = newTable("post")
+            empty = _EmptyGlyph()
+            self._glyph_set = dict.fromkeys(order, empty)
+
+        def getGlyphSet(self):
+            return self._glyph_set
+
+        def getGlyphOrder(self):
+            return self._order
+
+    order = [f"g{i}" for i in range(extra_count)]
+    if include_standard:
+        order = [".notdef", "space", "A", *order]
+    font = _MinimalCFFFont(order)
+    cff_to_glyf(font)
+    assert font["post"].formatType == expected_format
+    assert font["maxp"].numGlyphs == len(order)
+    # The threshold must match where fontTools' own format 2.0 compile overflows.
+    font["post"].formatType = 2.0
+    if expected_format == 3:
+        with pytest.raises(OverflowError):
+            font["post"].encode_format_2_0(font)
+    else:
+        font["post"].encode_format_2_0(font)
+
+
+def _build_subroutinized_cff(path, codepoints) -> None:
+    build_font(path, "SubrCFF", "Regular", codepoints, cff=True)
+    with TTFont(path) as font:
+        top = font["CFF "].cff.topDictIndex[0]
+        priv = top.Private
+        subrs = SubrsIndex()
+        subrs.append(
+            T2CharString(program=[50, 0, "rmoveto", 100, "hlineto", 700, "vlineto", -100, "hlineto", "return"])
+        )
+        # Unused subroutine that remove_unused_subroutines() would prune.
+        subrs.append(T2CharString(program=[10, 0, "rmoveto", 20, "hlineto", 20, "vlineto", -20, "hlineto", "return"]))
+        priv.Subrs = subrs
+        for gname in font.getGlyphOrder():
+            top.CharStrings[gname] = T2CharString(
+                program=[200, 0, 700, "hstem", -107, "callsubr", "endchar"],
+                private=priv,
+                globalSubrs=top.GlobalSubrs,
+            )
+        font.save(path)
+
+
+def _build_endchar_cff(path) -> None:
+    """Glyphs whose operators continue after endchar, which a Type 2 interpreter must ignore."""
+    build_font(path, "EndcharCFF", "Regular", cps("abc"), cff=True)
+    with TTFont(path) as font:
+        top = font["CFF "].cff.topDictIndex[0]
+        priv = top.Private
+        subrs = SubrsIndex()
+        # The subroutine ends the glyph, so the caller's square after the call must not be drawn.
+        subrs.append(
+            T2CharString(program=[50, 0, "rmoveto", 100, "hlineto", 700, "vlineto", -100, "hlineto", "endchar"])
+        )
+        priv.Subrs = subrs
+        square = [300, 0, "rmoveto", 50, "hlineto", 50, "vlineto", -50, "hlineto"]
+        for gname in font.getGlyphOrder():
+            if gname == "uni0061":
+                program = [200, -107, "callsubr", *square, "endchar"]
+            else:
+                program = [200, 50, 0, "rmoveto", 100, "hlineto", 700, "vlineto", -100, "hlineto", "endchar", *square]
+            top.CharStrings[gname] = T2CharString(program=program, private=priv, globalSubrs=top.GlobalSubrs)
+        font.save(path)
+
+
+def _build_cid_fdselect_cff(path) -> None:
+    build_font(path, "CidCFF", "Regular", cps("abc"), cff=True)
+    with TTFont(path) as font:
+        cff = font["CFF "].cff
+        top = cff.topDictIndex[0]
+        order = font.getGlyphOrder()
+        top.ROS = ("Adobe", "Identity", 0)
+        top.CIDCount = 64  # the charset stores uni0061..uni0063 as CIDs 61..63
+        fd_array = FDArrayIndex()
+        for idx, (width_x, height) in enumerate(((200, 600), (220, 650), (240, 700))):
+            fd = FontDict(strings=cff.strings)
+            fd.FontName = f"CidCFF-FD{idx}"
+            fd.Private = PrivateDict(strings=cff.strings)
+            fd.Private.defaultWidthX = width_x
+            fd.Private.nominalWidthX = width_x
+            subrs = SubrsIndex()
+            subrs.append(
+                T2CharString(program=[50, 0, "rmoveto", 100, "hlineto", height, "vlineto", -100, "hlineto", "return"])
+            )
+            fd.Private.Subrs = subrs
+            fd_array.append(fd)
+        top.FDArray = fd_array
+        if hasattr(top, "Private"):
+            del top.Private
+        # Map .notdef->FD0, 'a'->FD0, 'b'->FD1 (dropped by subset), 'c'->FD2.
+        fd_select = FDSelect(format=3)
+        fd_select.gidArray = [0, 0, 1, 2]
+        top.FDSelect = fd_select
+        top.CharStrings.charStringsAreIndexed = True
+        top.CharStrings.fdSelect = fd_select
+        top.CharStrings.fdArray = fd_array
+        for gid, gname in enumerate(order):
+            fd = fd_array[fd_select.gidArray[gid]]
+            top.CharStrings[gname] = T2CharString(
+                program=[200, -107, "callsubr", "endchar"],
+                private=fd.Private,
+                globalSubrs=top.GlobalSubrs,
+            )
+        font.save(path)
+
+
+def test_cff_prepare_skips_discarded_cff_passes(tmp_path, monkeypatch):
+    path = tmp_path / "subr.otf"
+    _build_subroutinized_cff(path, cps("abc"))
+    (face,) = read_faces(path)
+
+    for name in ("remove_hints", "remove_unused_subroutines"):
+
+        def _fail(*_args, _name=name, **_kwargs):
+            raise AssertionError(f"fontTools.cffLib.transforms.{_name} should not be called during prepare()")
+
+        monkeypatch.setattr(cff_transforms, name, _fail)
+    # Desubroutinizing stays: it is what stops each glyph at its first endchar (see the subr_endchar parity case).
+    desubroutinized = []
+    real_desubroutinize = cff_transforms.desubroutinize
+
+    def _desubroutinize(cff):
+        desubroutinized.append(cff)
+        real_desubroutinize(cff)
+
+    monkeypatch.setattr(cff_transforms, "desubroutinize", _desubroutinize)
+
+    pf = prepare(MaterialSpec(face), cps("ac"), target_upem=1000, weight=None, scale=1.0, workdir=tmp_path, index=0)
+    with TTFont(pf.path) as out:
+        assert "glyf" in out and "CFF " not in out
+        assert set(out.getBestCmap()) == cps("ac")
+    assert len(desubroutinized) == 1
+
+    # Verify temporary prune_post_subset override is cleaned up on normal return and on error.
+    with TTFont(path) as font:
+        subset_font(font, cps("a"))
+        assert "prune_post_subset" not in font["CFF "].__dict__
+
+    with TTFont(path) as font:
+
+        def _boom(self, _font):
+            raise RuntimeError("subset failure")
+
+        monkeypatch.setattr(Subsetter, "subset", _boom)
+        with pytest.raises(RuntimeError, match="subset failure"):
+            subset_font(font, cps("a"))
+        assert "prune_post_subset" not in font["CFF "].__dict__
+
+
+@pytest.mark.parametrize("kind", ["standard", "subroutinized", "cid_fdselect", "subr_endchar"])
+def test_cff_prepare_matches_baseline_subset_output(tmp_path, kind):
+    src = tmp_path / f"{kind}.otf"
+    if kind == "standard":
+        build_font(src, "StdCFF", "Regular", cps("abc"), cff=True)
+    elif kind == "subroutinized":
+        _build_subroutinized_cff(src, cps("abc"))
+    elif kind == "cid_fdselect":
+        _build_cid_fdselect_cff(src)
+    else:
+        _build_endchar_cff(src)
+
+    (face,) = read_faces(src)
+    assigned = cps("ac")
+
+    pf = prepare(MaterialSpec(face), assigned, target_upem=1000, weight=None, scale=1.0, workdir=tmp_path, index=0)
+
+    # Baseline pipeline: hinting=False, desubroutinize=True, full CFF prune_post_subset, then cff_to_glyf.
+    ref_path = tmp_path / f"{kind}_ref.ttf"
+    with TTFont(src) as ref:
+        drop_unused_tables(ref)
+        options = subset_options()
+        options.hinting = False
+        options.desubroutinize = True
+        options.layout_features = kept_features(ref)
+        subsetter = Subsetter(options)
+        subsetter.populate(unicodes=sorted(assigned))
+        subsetter.subset(ref)
+        normalize_cmap(ref)
+        cff_to_glyf(ref)
+        strip_tables(ref)
+        ref.save(ref_path)
+
+    with TTFont(pf.path) as actual, TTFont(ref_path) as expected:
+        assert actual.getGlyphOrder() == expected.getGlyphOrder()
+        assert actual.getBestCmap() == expected.getBestCmap()
+        assert actual["hmtx"].metrics == expected["hmtx"].metrics
+        assert actual.getTableData("glyf") == expected.getTableData("glyf")
+        assert actual.getTableData("maxp") == expected.getTableData("maxp")
+        assert actual.getTableData("post") == expected.getTableData("post")
+        if kind == "subr_endchar":
+            # Type 2 ignores everything after endchar, so each glyph keeps only its first rectangle.
+            assert {actual["glyf"][g].numberOfContours for g in actual.getGlyphOrder()} == {1}
+
+
+def test_cff_prepare_still_prunes_gpos_device_tables(tmp_path):
+    src = build_font(tmp_path / "dev.otf", "DevCFF", "Regular", cps("ab"), cff=True)
+    with TTFont(src) as font:
+        addOpenTypeFeaturesFromString(
+            font,
+            "languagesystem DFLT dflt;\n"
+            "feature kern { pos uni0061 <0 0 -10 0 <device NULL> <device NULL> "
+            "<device 12 -1, 13 -2> <device NULL>> uni0062 <0 0 0 0>; } kern;\n",
+        )
+        font.save(src)
+    (face,) = read_faces(src)
+    pf = prepare(MaterialSpec(face), cps("ab"), target_upem=1000, weight=None, scale=1.0, workdir=tmp_path, index=0)
+    with TTFont(pf.path) as out:
+        pair = out["GPOS"].table.LookupList.Lookup[0].SubTable[0].PairSet[0].PairValueRecord[0]
+        assert pair.Value1.XAdvance == -10
+        assert getattr(pair.Value1, "XAdvDevice", None) is None
+
+
+def test_truetype_hint_stripping_in_prepare_and_final_subset(tmp_path):
+    src = build_font(tmp_path / "hinted.ttf", "HintedTTF", "Regular", cps("ab"))
+    with TTFont(src) as font:
+        for tag in ("fpgm", "prep"):
+            table = font[tag] = newTable(tag)
+            table.program = Program()
+            table.program.fromBytecode(b"\xb0\x00")
+        font["cvt "] = newTable("cvt ")
+        font["cvt "].values = array.array("h", [16])
+        font["glyf"]["uni0061"].program = Program()
+        font["glyf"]["uni0061"].program.fromBytecode(b"\xb0\x00\x21")
+        font.save(src)
+
+    # 1. prepare() strips hinting tables and glyf instructions.
+    (face,) = read_faces(src)
+    pf = prepare(MaterialSpec(face), cps("a"), target_upem=1000, weight=None, scale=1.0, workdir=tmp_path, index=0)
+    with TTFont(pf.path) as out:
+        assert not (set(out.keys()) & {"fpgm", "prep", "cvt "})
+        for gname in out.getGlyphOrder():
+            program = getattr(out["glyf"][gname], "program", None)
+            assert program is None or program.getBytecode() == b""
+
+    # 2. final_subset() strips hinting tables and glyf instructions.
+    with TTFont(src) as font:
+        final_subset(font, cps("a"))
+        assert not (set(font.keys()) & {"fpgm", "prep", "cvt "})
+        for gname in font.getGlyphOrder():
+            program = getattr(font["glyf"][gname], "program", None)
+            assert program is None or program.getBytecode() == b""
 
 
 def _build_rich_ttf(path, *, upem: int = 2048, os2_version: int = 4, with_gpos_gdef: bool = True) -> None:
