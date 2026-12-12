@@ -384,3 +384,182 @@ def test_sync_bounds_from_headers_5699_glyph_fixture_speed_and_accuracy(tmp_path
     ref_snap = _save_reference_with_recalc(fast_out, tmp_path / "merged_ref.ttf")
     assert fast_snap["num_glyphs"] == 5699
     assert fast_snap == ref_snap
+
+
+def test_finish_drops_duplicate_notdefs_from_tables_and_gdef(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+
+    primary_path = _build_custom_rect_font(
+        tmp_path / "primary_gdef.ttf",
+        "PrimaryGdef",
+        {".notdef": (50, 0, 150, 700), "uni0061": (50, 0, 150, 700)},
+        {ord("a"): "uni0061"},
+        {".notdef": (200, 50), "uni0061": (200, 50)},
+    )
+    secondary_path = _build_custom_rect_font(
+        tmp_path / "secondary_gdef.ttf",
+        "SecondaryGdef",
+        {".notdef": (-400, -300, 1800, 1600), "uni6F22": (60, -20, 220, 760)},
+        {ord("漢"): "uni6F22"},
+        {".notdef": (2000, -400), "uni6F22": (300, 60)},
+    )
+    with TTFont(str(secondary_path)) as sec:
+        addOpenTypeFeaturesFromString(sec, "table GDEF { GlyphClassDef [.notdef uni6F22], [], [], []; } GDEF;")
+        sec.save(str(secondary_path))
+
+    p_face = read_faces(primary_path)[0]
+    s_face = read_faces(secondary_path)[0]
+    spec = ForgeSpec(materials=[MaterialSpec(p_face), MaterialSpec(s_face)], family_name="PrunedNotdef")
+    p = plan(spec)
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    prepared = [prepare(m, p.assignments[i], p_face.upem, None, 1.0, workdir, i) for i, m in enumerate(spec.materials)]
+
+    merged = M.merge_fonts([pf.path for pf in prepared])
+    base_font = TTFont(prepared[0].path)
+    out = tmp_path / "finished.ttf"
+    try:
+        assert ".notdef.1" in merged.getGlyphOrder()
+        assert ".notdef.1" in merged["glyf"].glyphs
+        assert ".notdef.1" in merged["hmtx"].metrics
+        assert ".notdef.1" in merged["GDEF"].table.GlyphClassDef.classDefs
+
+        def fail_final_subset(*_args, **_kwargs):
+            raise AssertionError("final_subset should not be called when cmap matches codepoints")
+
+        monkeypatch.setattr(M, "final_subset", fail_final_subset)
+        merged.recalcBBoxes = False
+        M.finish(
+            merged,
+            spec,
+            base_font,
+            set(p.source),
+            400,
+            stamp=FIXED_STAMP,
+            fs_type=0,
+            licence_description=None,
+        )
+        assert ".notdef.1" not in merged.getGlyphOrder()
+        assert ".notdef.1" not in merged["glyf"].glyphs
+        assert ".notdef.1" not in merged["hmtx"].metrics
+        assert ".notdef.1" not in merged["GDEF"].table.GlyphClassDef.classDefs
+        assert merged["maxp"].numGlyphs == len(merged.getGlyphOrder())
+
+        sync_bounds_from_headers(merged)
+        merged.save(str(out))
+    finally:
+        base_font.close()
+        merged.close()
+
+    snap = _metrics_snapshot(out)
+    assert snap["head_bbox"] == (50, -20, 220, 760)
+    assert snap["hhea_extents"] == (300, 50, 50, 220)
+    assert snap == _save_reference_with_recalc(out, tmp_path / "finished_ref.ttf")
+
+
+def test_drop_duplicate_notdefs_preserves_referenced_notdefs(tmp_path: Path) -> None:
+    from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+
+    font_path = tmp_path / "ref_notdefs.ttf"
+    fb = FontBuilder(1000, isTTF=True)
+    order = [".notdef", "uni0061", "uni0062", ".notdef.1", ".notdef.2", ".notdef.3", ".notdef.4"]
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap({ord("a"): "uni0061", ord("b"): "uni0062", ord("c"): ".notdef.1"})
+
+    glyph_set = dict.fromkeys(order)
+    glyphs = {}
+    for gname in order:
+        pen = TTGlyphPen(glyph_set)
+        if gname == "uni0062":
+            pen.addComponent(".notdef.4", (1, 0, 0, 1, 0, 0))
+        else:
+            _rect(pen, 50, 0, 150, 700)
+        glyphs[gname] = pen.glyph()
+
+    fb.setupGlyf(glyphs)
+    fb.setupHorizontalMetrics({g: (200, 50) for g in order})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "RefNotdef", "styleName": "Regular"})
+    fb.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800, usWinDescent=200)
+    fb.setupPost()
+    fb.save(str(font_path))
+
+    with TTFont(str(font_path)) as font:
+        uvs = CmapSubtable.newSubtable(14)
+        uvs.platformID, uvs.platEncID, uvs.language = 0, 5, 0
+        uvs.cmap = {}
+        uvs.uvsDict = {0xFE00: [(ord("a"), ".notdef.3")]}
+        font["cmap"].tables.append(uvs)
+
+        M.drop_duplicate_notdefs(font)
+
+        surviving = font.getGlyphOrder()
+        assert ".notdef" in surviving
+        assert ".notdef.1" in surviving  # referenced by regular cmap
+        assert ".notdef.2" not in surviving  # unreferenced duplicate dropped
+        assert ".notdef.3" in surviving  # referenced by format 14 UVS cmap
+        assert ".notdef.4" in surviving  # referenced by composite glyph uni0062
+        assert font["maxp"].numGlyphs == len(surviving)
+        font.save(str(tmp_path / "ref_notdefs_out.ttf"))
+
+
+def test_pruning_keeps_substitution_outputs_and_removes_orphan_outlines(tmp_path: Path) -> None:
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+
+    order = [".notdef", "uni0061", ".notdef.alt", "missing", "orphan"]
+    path = _build_custom_rect_font(
+        tmp_path / "reachable.ttf",
+        "Reachable",
+        dict.fromkeys(order, (50, 0, 150, 700)),
+        {ord("a"): "uni0061"},
+        {g: (5000 if g == "orphan" else 200, 50) for g in order},
+    )
+    with TTFont(path) as font:
+        addOpenTypeFeaturesFromString(font, "feature liga { sub uni0061 by .notdef.alt; } liga;")
+        M.drop_duplicate_notdefs(font)
+        assert font.getGlyphOrder() == order[:3]
+        assert font["GSUB"].table.LookupList.Lookup[0].SubTable[0].mapping == {"uni0061": ".notdef.alt"}
+    with TTFont(path) as font:
+        M.drop_duplicate_notdefs(font)
+        assert font.getGlyphOrder() == order[:2]
+        assert set(font["hmtx"].metrics) == set(order[:2])
+        sync_bounds_from_headers(font)
+        assert font["hhea"].advanceWidthMax == 200
+
+
+def test_pruning_drops_empty_gdef_class_after_removing_missing_glyph(tmp_path: Path) -> None:
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+
+    order = [".notdef", "acutecomb", ".notdef.1"]
+    src = _build_custom_rect_font(
+        tmp_path / "mark.ttf",
+        "Mark",
+        dict.fromkeys(order, (50, 0, 150, 700)),
+        {0x301: "acutecomb"},
+        dict.fromkeys(order, (200, 50)),
+    )
+    with TTFont(src) as font:
+        addOpenTypeFeaturesFromString(font, "table GDEF { GlyphClassDef [.notdef.1], [], [], []; } GDEF;")
+        assert "GDEF" in font
+        M.drop_duplicate_notdefs(font)
+        assert "GDEF" not in font
+        assert font.getGlyphOrder() == order[:2]
+
+
+def test_finish_falls_back_to_final_subset_on_narrower_codepoints(tmp_path: Path) -> None:
+    src = build_font(tmp_path / "narrow.ttf", "Narrow", "Regular", cps("ab"))
+    (face,) = read_faces(src)
+    spec = ForgeSpec(materials=[MaterialSpec(face)], family_name="NarrowOut")
+    with TTFont(str(src)) as font, TTFont(str(src)) as base_font:
+        M.finish(
+            font,
+            spec,
+            base_font,
+            iter(cps("a")),
+            400,
+            stamp=FIXED_STAMP,
+            fs_type=0,
+            licence_description=None,
+        )
+        assert set(font.getBestCmap() or {}) == cps("a")
+        assert glyph_name(ord("b")) not in font.getGlyphOrder()

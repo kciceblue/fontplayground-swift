@@ -338,6 +338,11 @@ def _desubroutinize_cff_only(font: TTFont, _options) -> bool:
     return True
 
 
+def _keep_name_table(_font: TTFont, _options) -> bool:
+    """Skip NameRecordVisitor during subsetting: notices are read beforehand and set_names() rebuilds 'name'."""
+    return True
+
+
 def subset_font(font: TTFont, codepoints, *, layout_features: Sequence[str] | None = None) -> None:
     options = subset_options()
     options.layout_features = kept_features(font) if layout_features is None else list(layout_features)
@@ -346,11 +351,18 @@ def subset_font(font: TTFont, codepoints, *, layout_features: Sequence[str] | No
     cff = font["CFF "] if "CFF " in font else None
     if cff is not None:
         cff.prune_post_subset = _desubroutinize_cff_only
+    name = font["name"] if "name" in font else None
+    # The normal visitor drops unreferenced custom records, which can otherwise overflow the
+    # prepared part's 16-bit name offsets when overlapping source strings are serialized.
+    if name is not None and all(record.nameID < 256 for record in name.names):
+        name.prune_post_subset = _keep_name_table
     try:
         s.subset(font)
     finally:
         if cff is not None and "prune_post_subset" in cff.__dict__:
             del cff.prune_post_subset
+        if name is not None and "prune_post_subset" in name.__dict__:
+            del name.prune_post_subset
 
 
 def _subset_and_instance_variable(font: TTFont, codepoints, weight: int | None) -> TTFont:
