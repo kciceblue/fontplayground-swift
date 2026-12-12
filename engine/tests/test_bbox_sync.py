@@ -527,6 +527,25 @@ def test_pruning_keeps_substitution_outputs_and_removes_orphan_outlines(tmp_path
         assert font["hhea"].advanceWidthMax == 200
 
 
+def test_pruning_drops_empty_gdef_class_after_removing_missing_glyph(tmp_path: Path) -> None:
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+
+    order = [".notdef", "acutecomb", ".notdef.1"]
+    src = _build_custom_rect_font(
+        tmp_path / "mark.ttf",
+        "Mark",
+        dict.fromkeys(order, (50, 0, 150, 700)),
+        {0x301: "acutecomb"},
+        dict.fromkeys(order, (200, 50)),
+    )
+    with TTFont(src) as font:
+        addOpenTypeFeaturesFromString(font, "table GDEF { GlyphClassDef [.notdef.1], [], [], []; } GDEF;")
+        assert "GDEF" in font
+        M.drop_duplicate_notdefs(font)
+        assert "GDEF" not in font
+        assert font.getGlyphOrder() == order[:2]
+
+
 def test_finish_falls_back_to_final_subset_on_narrower_codepoints(tmp_path: Path) -> None:
     src = build_font(tmp_path / "narrow.ttf", "Narrow", "Regular", cps("ab"))
     (face,) = read_faces(src)
@@ -536,7 +555,7 @@ def test_finish_falls_back_to_final_subset_on_narrower_codepoints(tmp_path: Path
             font,
             spec,
             base_font,
-            cps("a"),
+            iter(cps("a")),
             400,
             stamp=FIXED_STAMP,
             fs_type=0,

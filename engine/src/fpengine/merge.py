@@ -62,6 +62,15 @@ def drop_duplicate_notdefs(font: TTFont) -> None:
         else:
             reachable.update(table.cmap.values())
 
+    # GDEF uses the shaped glyph set before component closure. An empty class definition can
+    # suppress a shaper's automatic mark classification, so apply both fontTools pruning steps.
+    if "GDEF" in font:
+        subsetter = Subsetter(subset_options())
+        subsetter.glyphs_gsubed = reachable
+        gdef = font["GDEF"]
+        if not gdef.subset_glyphs(subsetter) or not gdef.prune_post_subset(font, subsetter.options):
+            del font["GDEF"]
+
     # An emboldened composite can lose its last reference to a component after preparation.
     glyf = font["glyf"]
     pending = list(reachable)
@@ -75,19 +84,15 @@ def drop_duplicate_notdefs(font: TTFont) -> None:
         return
 
     new_order = [g for g in order if g not in drop]
-    surviving = set(new_order)
-
-    if "glyf" in font:
-        glyf = font["glyf"]
-        old_order = getattr(glyf, "glyphOrder", order)
-        indices = [i for i, g in enumerate(old_order) if g not in drop]
-        glyphmap = {old_id: new_id for new_id, old_id in enumerate(indices)}
-        for g in drop:
-            glyf.glyphs.pop(g, None)
-        for glyph in glyf.glyphs.values():
-            if hasattr(glyph, "data"):
-                glyph.remapComponentsFast(glyphmap)
-        glyf.glyphOrder = [g for g in old_order if g not in drop]
+    old_order = getattr(glyf, "glyphOrder", order)
+    indices = [i for i, g in enumerate(old_order) if g not in drop]
+    glyphmap = {old_id: new_id for new_id, old_id in enumerate(indices)}
+    for g in drop:
+        glyf.glyphs.pop(g, None)
+    for glyph in glyf.glyphs.values():
+        if hasattr(glyph, "data"):
+            glyph.remapComponentsFast(glyphmap)
+    glyf.glyphOrder = [g for g in old_order if g not in drop]
 
     if "hmtx" in font:
         metrics = font["hmtx"].metrics
@@ -103,13 +108,6 @@ def drop_duplicate_notdefs(font: TTFont) -> None:
                 post.mapping.pop(g, None)
         if hasattr(post, "extraNames") and post.extraNames is not None:
             post.extraNames = [g for g in post.extraNames if g not in drop]
-
-    if "GDEF" in font:
-        s = Subsetter(subset_options())
-        s.glyphs_gsubed = s.glyphs_retained = s.glyphs = surviving
-        s.used_mark_sets = []
-        if not font["GDEF"].subset_glyphs(s):
-            del font["GDEF"]
 
     font.setGlyphOrder(new_order)
     if "maxp" in font:
@@ -255,7 +253,8 @@ def finish(
     notices: Mapping[int, Sequence[str]] | None = None,
 ) -> None:
     notices = notices or {}
-    if set(font.getBestCmap() or {}) == set(codepoints):
+    codepoints = set(codepoints)
+    if set(font.getBestCmap() or {}) == codepoints:
         drop_duplicate_notdefs(font)
     else:
         final_subset(font, codepoints)
