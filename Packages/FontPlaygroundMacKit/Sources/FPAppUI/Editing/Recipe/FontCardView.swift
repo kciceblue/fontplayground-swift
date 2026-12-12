@@ -123,7 +123,6 @@ import SwiftUI
                     title: RecipeText.size,
                     value: state.sizePercent,
                     step: 5,
-                    percentSuffix: RecipeText.percent,
                     accessibilityLabel: RecipeText.sizeAccessibilityLabel(family: state.face.family),
                     onCommit: { onAction(.setSizePercent(state.id, $0)) }
                 ).help(RecipeText.sizeHelp)

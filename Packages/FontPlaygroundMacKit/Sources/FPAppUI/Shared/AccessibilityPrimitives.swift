@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @MainActor public struct SectionHeading: View {
@@ -39,58 +40,90 @@ import SwiftUI
     }
 }
 
+/// The shared size field: the recipe card's Size and the Advanced inspector's Default size. A text field, a "%"
+/// suffix hidden from VoiceOver, a stepper, and the allowed range in caption text below. Only a whole number from
+/// 10 to 1000 is committed (`SizePercentValidation`); anything else stays as typed, and an inline error replaces
+/// the caption and is announced, instead of being clamped or reverted without a word (AGENTS.md rule 7).
 @MainActor public struct PercentStepperField: View {
     let title: String
     let value: Int
     let step: Int
-    let percentSuffix: String
     let accessibilityLabel: String
+    let alignment: HorizontalAlignment
+    let announce: @MainActor (String) -> Void
     let onCommit: (Int) -> Void
-    @State private var draft: Int
+    @State private var fieldState: PercentStepperFieldState
     @State private var fieldIdentity = 0
     @FocusState private var isFocused: Bool
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.locale) private var locale
 
+    /// `announce` defaults to a VoiceOver announcement; tests pass their own to observe it.
     public init(
         title: String,
         value: Int,
         step: Int = 1,
-        percentSuffix: String = AdvancedText.percentSuffix,
         accessibilityLabel: String,
+        alignment: HorizontalAlignment = .leading,
+        announce: (@MainActor (String) -> Void)? = nil,
         onCommit: @escaping (Int) -> Void
     ) {
         self.title = title
         self.value = value
         self.step = step
-        self.percentSuffix = percentSuffix
         self.accessibilityLabel = accessibilityLabel
+        self.alignment = alignment
+        self.announce = announce ?? Self.postAnnouncement
         self.onCommit = onCommit
-        _draft = State(initialValue: value)
+        _fieldState = State(initialValue: PercentStepperFieldState(committed: value))
     }
 
     public var body: some View {
-        HStack(spacing: 4) {
-            TextField(title, value: $draft, format: .number)
+        VStack(alignment: alignment, spacing: 4) {
+            HStack(spacing: 4) {
+                TextField(title, text: $fieldState.draft)
+                    .labelsHidden()
+                    .frame(width: 52)
+                    .id(fieldIdentity)
+                    .focused($isFocused)
+                    .onSubmit { commit() }
+                    .onExitCommand { fieldState.revert() }
+                    .onChange(of: isFocused) { _, focused in if !focused { commit() } }
+                    .accessibilityLabel(accessibilityLabel)
+                    .accessibilityHint(SizePercentText.rangeAccessibilityHint)
+                Text(SizePercentText.percentSuffix).accessibilityHidden(true)
+                Stepper(
+                    title,
+                    value: Binding(
+                        // A restored recipe can hold a size outside the range (scalePercent); show it without
+                        // trapping the stepper.
+                        get: { min(SizePercentValidation.maximum, max(SizePercentValidation.minimum, value)) },
+                        set: { newValue in
+                            fieldState.syncFromExternal(newValue)
+                            onCommit(newValue)
+                        }),
+                    in: SizePercentValidation.range,
+                    step: step
+                )
                 .labelsHidden()
-                .frame(width: 52)
-                .id(fieldIdentity)
-                .focused($isFocused)
-                .onSubmit { commit() }
-                .onChange(of: isFocused) { _, focused in if !focused { commit() } }
                 .accessibilityLabel(accessibilityLabel)
-            Text(percentSuffix).accessibilityHidden(true)
-            Stepper(
-                title,
-                value: Binding(get: { value }, set: { onCommit($0) }),
-                in: 10...1000,
-                step: step
-            )
-            .labelsHidden()
-            .accessibilityLabel(accessibilityLabel)
-            // The committed size, not the draft: the stepper acts on the model value.
-            .accessibilityValue(AdvancedText.percent(value))
+                .accessibilityHint(SizePercentText.rangeAccessibilityHint)
+                // The committed size, not the draft: the stepper acts on the model value.
+                .accessibilityValue(AdvancedText.percent(value))
+            }
+            if let error = fieldState.error {
+                Label(error.message, systemImage: "exclamationmark.circle")
+                    .font(.caption)
+                    .foregroundStyle(Color(nsColor: MixPalette.errorText))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(SizePercentText.rangeInstruction)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
-        .onChange(of: value) { _, newValue in draft = newValue }
+        .onChange(of: value) { _, newValue in fieldState.syncFromExternal(newValue) }
         // A build disables the field and the model refuses edits meanwhile, so `value` never changes and the line
         // above can't drop a refused draft. Show the kept value when the field is disabled and again when enabled.
         .onChange(of: isEnabled) { _, _ in showValue() }
@@ -98,16 +131,26 @@ import SwiftUI
 
     private func commit() {
         guard isEnabled else { return showValue() }
-        let clamped = min(1000, max(10, draft))
-        draft = clamped
-        onCommit(clamped)
-        // Recreate only the editor so an invalid numeric draft returns to the committed value.
-        fieldIdentity += 1
+        let result = fieldState.commit(locale: locale)
+        if let newValue = result.committedValue { onCommit(newValue) }
+        if let announcement = result.announcement { announce(announcement) }
     }
 
     private func showValue() {
-        draft = value
+        fieldState.syncFromExternal(value)
+        // Recreate only the editor, so a field that still has focus shows the kept value too.
         fieldIdentity += 1
+    }
+
+    static func postAnnouncement(_ message: String) {
+        NSAccessibility.post(
+            element: NSApplication.shared,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: message,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue,
+            ]
+        )
     }
 }
 

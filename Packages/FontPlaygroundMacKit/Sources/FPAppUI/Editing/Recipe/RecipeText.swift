@@ -34,10 +34,10 @@ enum RecipeText {
     static let styleHelp = String(
         localized: "Another style of the same family", bundle: .module, comment: "recipe.style.help")
     static let size = String(localized: "Size", bundle: .module, comment: "recipe.size")
-    static let percent = String(localized: "%", bundle: .module, comment: "recipe.size.unit")
     static let sizeHelp = String(
-        localized: "Draw this font's characters larger or smaller (100 % keeps them as they are)", bundle: .module,
-        comment: "recipe.size.help")
+        localized:
+            "Draw this font's characters larger or smaller, from \(SizePercentText.minimum)% to \(SizePercentText.maximum)% (100% keeps them as they are)",
+        bundle: .module, comment: "recipe.size.help")
     static let weight = String(localized: "Weight", bundle: .module, comment: "recipe.weight")
     static let weightHelp = String(
         localized: "Make this font bolder or lighter (“As is” keeps it unchanged)", bundle: .module,

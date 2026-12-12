@@ -347,12 +347,12 @@ New strings. The `zh-Hans` column is part of the spec, so the maintainer reviews
   - The `zh-Hans` values of `weight.light`, "Regular", "Medium", "Semibold", "Bold" and "Heavy" equal their English.
   - When an `en` value contains one of OpenType, TrueType, PostScript, AAT, Unicode, fontTools, Python, fpengine, `.fontrecipe`, `.ttf`, Return, Esc, ⌘, ⌥, ⇧ or ⌃, its `zh-Hans` value contains that token too.
 - **AC-508-5** `LocalizationCatalogTests.sharedKeysAreReviewed`:
-  - **Shared keys.** The keys used under more than one comment id, normalised as in AC-507-1, are exactly: "Cancel", "Style", "Latin", "%@ isn't on this Mac. Use %@ instead?", "Main font", "%", "Undo", "Install", "Save a Copy…", "Show in Finder", "Open in Font Book", "Regular", "Colour by Font", "Sample Text", "Use %@", "Size" and "%@: %@" (a name and a detail, in recipe problems and catalog issues).
+  - **Shared keys.** The keys used under more than one comment id, normalised as in AC-507-1, are exactly: "Cancel", "Style", "Latin", "%@ isn't on this Mac. Use %@ instead?", "Main font", "Undo", "Install", "Save a Copy…", "Show in Finder", "Open in Font Book", "Regular", "Colour by Font", "Sample Text", "Use %@", "Size" and "%@: %@" (a name and a detail, in recipe problems and catalog issues).
   - **Context keys.** The only catalog keys matching `^[a-z]+(\.[A-Za-z]+)+$` are those of §L2 (`weight.light`).
   - **Resolution** (§L7). With locale `zh-Hans`, "Light" resolves to 浅色 and `weight.light` to "Light". With locale `en`, both are "Light", and `ShellText.weightLight == "Light"`.
 - **AC-508-6** `LocalizationCatalogTests.listSeparatorsAreLocalized`:
   - The `zh-Hans` values of ", ", " and " and " & " are "、", "和" and "和".
-  - F7: through §L7, `"\(80) %"` resolves to "80%" in `zh-Hans` and "80 %" in `en`. `runtimeKey` maps `"\(value) %"` to `%lld %%` and leaves the plain literal "100 % keeps" alone. The plain help string with "100 %" resolves to its Chinese value unchanged.
+  - F7: through §L7, `"\(80) %"` resolves to "80%" in `zh-Hans` and "80 %" in `en`. `runtimeKey` maps `"\(value) %"` to `%lld %%` and leaves the plain literal "100 % keeps" alone. The size help strings, interpolated as `"\(minimum)% to \(maximum)%"` so that their keys spell "%%" (a plain "10% to" would read as a "% to" specifier), resolve to their Chinese values.
   - `SourceLintTests` passes L10 (D2) and detects its positive snippet but not its negative one.
   - The existing English text tests pass unchanged: ModelTextTests, ReportTextTests, RecipeColumnTextTests, PreviewPaneTests and AccessibilityTextTests.
 - **AC-508-7** `LocalizationCatalogTests.testsResolveEnglish` (D6).

@@ -1668,7 +1668,7 @@
       }
     },
     "%": {
-      "comment": "recipe.size.unit",
+      "comment": "sizePercent.suffix",
       "extractionState": "manual",
       "generatesSymbol": false,
       "localizations": {
@@ -1948,25 +1948,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "把已安装的字体合并成一个所有应用都能使用的字体。"
-          }
-        }
-      }
-    },
-    "Draw this font's characters larger or smaller (100 % keeps them as they are)": {
-      "comment": "recipe.size.help",
-      "extractionState": "manual",
-      "generatesSymbol": false,
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Draw this font's characters larger or smaller (100 % keeps them as they are)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "把这个字体的字符放大或缩小（100 % 表示保持原样）"
           }
         }
       }
@@ -4702,25 +4683,6 @@
         }
       }
     },
-    "Size of every font that has no Size of its own": {
-      "comment": "advanced.defaultSizeHelp",
-      "extractionState": "manual",
-      "generatesSymbol": false,
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Size of every font that has no Size of its own"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "所有未单独设置“大小”的字体的大小"
-          }
-        }
-      }
-    },
     "Last build": {
       "comment": "advanced.lastBuild",
       "extractionState": "manual",
@@ -6809,6 +6771,158 @@
           "stringUnit": {
             "state": "translated",
             "value": "默认大小，百分比"
+          }
+        }
+      }
+    },
+    "Draw this font's characters larger or smaller, from %@%% to %@%% (100%% keeps them as they are)": {
+      "comment": "recipe.size.help",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Draw this font's characters larger or smaller, from %@%% to %@%% (100%% keeps them as they are)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "把这个字体的字符放大或缩小，范围为 %@%% 至 %@%%（100%% 表示保持原样）"
+          }
+        }
+      }
+    },
+    "Size of every font that has no Size of its own, from %@%% to %@%%": {
+      "comment": "advanced.defaultSizeHelp",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Size of every font that has no Size of its own, from %@%% to %@%%"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所有未单独设置“大小”的字体的大小，范围为 %@%% 至 %@%%"
+          }
+        }
+      }
+    },
+    "%@%% to %@%%": {
+      "comment": "sizePercent.range",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@%% to %@%%"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@%% 至 %@%%"
+          }
+        }
+      }
+    },
+    "Allowed range: %@%% to %@%%.": {
+      "comment": "sizePercent.range.hint",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allowed range: %@%% to %@%%."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "允许范围：%@%% 至 %@%%。"
+          }
+        }
+      }
+    },
+    "Type a size from %@%% to %@%%.": {
+      "comment": "sizePercent.error.empty",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type a size from %@%% to %@%%."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请填写 %@%% 至 %@%% 之间的大小。"
+          }
+        }
+      }
+    },
+    "Use a whole number from %@%% to %@%%.": {
+      "comment": "sizePercent.error.nonNumeric",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use a whole number from %@%% to %@%%."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请使用 %@%% 至 %@%% 之间的整数。"
+          }
+        }
+      }
+    },
+    "Size must be at least 10%.": {
+      "comment": "sizePercent.error.belowMinimum",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Size must be at least 10%."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大小不能小于 10%。"
+          }
+        }
+      }
+    },
+    "Size must be at most 1000%.": {
+      "comment": "sizePercent.error.aboveMaximum",
+      "extractionState": "manual",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Size must be at most 1000%."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "大小不能大于 1000%。"
           }
         }
       }
