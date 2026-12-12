@@ -34,10 +34,10 @@ enum RecipeText {
     static let styleHelp = String(
         localized: "Another style of the same family", bundle: .module, comment: "recipe.style.help")
     static let size = String(localized: "Size", bundle: .module, comment: "recipe.size")
-    static let percent = String(localized: "%", bundle: .module, comment: "recipe.size.unit")
     static let sizeHelp = String(
-        localized: "Draw this font's characters larger or smaller (100 % keeps them as they are)", bundle: .module,
-        comment: "recipe.size.help")
+        localized:
+            "Draw this font's characters larger or smaller, from \(SizePercentText.minimum)% to \(SizePercentText.maximum)% (100% keeps them as they are)",
+        bundle: .module, comment: "recipe.size.help")
     static let weight = String(localized: "Weight", bundle: .module, comment: "recipe.weight")
     static let weightHelp = String(
         localized: "Make this font bolder or lighter (“As is” keeps it unchanged)", bundle: .module,
@@ -97,6 +97,12 @@ enum RecipeText {
         let number = (index + 1).formatted(.number.locale(locale))
         return String(
             localized: "Colour \(number) in Colour by Font", bundle: .module, comment: "recipe.dot.accessibility")
+    }
+    static func changeAccessibilityLabel(family: String) -> String {
+        String(localized: "Change \(family)", bundle: .module, comment: "recipe.change.accessibility")
+    }
+    static func styleAccessibilityLabel(family: String) -> String {
+        String(localized: "Style of \(family)", bundle: .module, comment: "recipe.style.accessibility")
     }
     static func moreActionsAccessibilityLabel(family: String) -> String {
         String(localized: "More actions for \(family)", bundle: .module, comment: "recipe.actions.accessibility")

@@ -66,6 +66,7 @@ public struct CatalogProgress: Hashable, Sendable {
 public enum CatalogActivity: Hashable, Sendable { case idle, refreshing(CatalogProgress) }
 public struct CatalogSnapshot: Sendable {
     public var generation: Int
+    public var facesRevision: Int
     public var faces: [FaceRecord]
     public var annotations: [FaceKey: FaceAnnotation]
     public var counts: CatalogCounts
@@ -73,15 +74,16 @@ public struct CatalogSnapshot: Sendable {
     public var isComplete: Bool
     public var activity: CatalogActivity
     public init(
-        generation: Int, faces: [FaceRecord], annotations: [FaceKey: FaceAnnotation], counts: CatalogCounts,
-        issues: [CatalogIssue], isComplete: Bool, activity: CatalogActivity
+        generation: Int, facesRevision: Int = 0, faces: [FaceRecord], annotations: [FaceKey: FaceAnnotation],
+        counts: CatalogCounts, issues: [CatalogIssue], isComplete: Bool, activity: CatalogActivity
     ) {
-        self.generation = generation; self.faces = faces; self.annotations = annotations; self.counts = counts
-        self.issues = issues; self.isComplete = isComplete; self.activity = activity
+        self.generation = generation; self.facesRevision = facesRevision; self.faces = faces
+        self.annotations = annotations; self.counts = counts; self.issues = issues
+        self.isComplete = isComplete; self.activity = activity
     }
     public func face(postscriptName: String) -> FaceRecord? { faces.first { $0.postscriptName == postscriptName } }
     public static let empty = CatalogSnapshot(
-        generation: 0, faces: [], annotations: [:], counts: .init(), issues: [],
+        generation: 0, facesRevision: 0, faces: [], annotations: [:], counts: .init(), issues: [],
         isComplete: false, activity: .idle)
 }
 public enum CatalogError: Error, Equatable, LocalizedError {

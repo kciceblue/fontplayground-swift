@@ -110,7 +110,21 @@ public struct CodepointSet: Hashable, Codable, Sendable {
         return CodepointSet(normalized: result)
     }
 
-    public func intersectionCount(_ other: CodepointSet) -> Int { intersection(other).count }
+    public func intersectionCount(_ other: CodepointSet) -> Int {
+        if isEmpty || other.isEmpty { return 0 }
+        var total = 0
+        var left = 0
+        var right = 0
+        while left < ranges.count && right < other.ranges.count {
+            let a = ranges[left]
+            let b = other.ranges[right]
+            let lower = max(a.lowerBound, b.lowerBound)
+            let upper = min(a.upperBound, b.upperBound)
+            if lower <= upper { total += Int(upper - lower) + 1 }
+            if a.upperBound < b.upperBound { left += 1 } else { right += 1 }
+        }
+        return total
+    }
 
     public func union(_ other: CodepointSet) -> CodepointSet {
         var result: [ClosedRange<UInt32>] = []

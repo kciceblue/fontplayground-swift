@@ -411,6 +411,83 @@ struct CatalogStoreTests {
         #expect(afterStamp.inode == beforeStamp.inode)
         #expect(afterStamp.mtime == beforeStamp.mtime)
     }
+    @Test func progressTicksCarryCompletedBatchesAndRevisionsFollowTheFaces() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        for i in 0..<100 { _ = try f.stub(String(format: "%03d.ttf", i)) }
+        await f.engine.setDelay(.milliseconds(60))
+        var config = f.configuration
+        config.maxConcurrentScans = 1
+        let store = await f.store(config: config), log = SnapshotLog(), stream = await store.snapshots()
+        let reader = Task { for await snapshot in stream { await log.record(snapshot) } }; defer { reader.cancel() }
+
+        let first = try await store.refresh(.incremental)
+        try await eventually { await log.values.last?.1.generation == first.generation }
+        #expect(first.faces.count == 100 && first.isComplete)
+        // Rows follow a running scan: a tick shows the batches done so far, not the empty catalog it started from.
+        let ticks = await log.values.map(\.1).filter {
+            if case .refreshing(let progress) = $0.activity { return progress.filesDone > 0 }; return false
+        }
+        #expect(ticks.contains { !$0.faces.isEmpty && $0.faces.count < 100 })
+        #expect(zip(ticks, ticks.dropFirst()).allSatisfy { $0.faces.count <= $1.faces.count })
+
+        // A rescan that finds nothing new publishes the same faces under the same revision, so AppModel skips them.
+        await f.engine.setDelay(.zero)
+        let builds = await store.snapshotBuildCount
+        let second = try await store.refresh(.incremental)
+        try await eventually { await log.values.last?.1.generation == second.generation }
+        #expect(await store.snapshotBuildCount == builds + 1)
+        #expect(second.faces == first.faces && second.facesRevision == first.facesRevision)
+
+        _ = try f.stub("extra.ttf")
+        let third = try await store.refresh(.incremental)
+        try await eventually { await log.values.last?.1.generation == third.generation }
+        #expect(third.faces.count == 101 && third.facesRevision > second.facesRevision)
+
+        // One revision always means one face list, and a new list always gets a new revision.
+        let published = await log.values.map(\.1)
+        for (a, b) in zip(published, published.dropFirst()) {
+            #expect(a.facesRevision <= b.facesRevision)
+            #expect((a.faces == b.faces) == (a.facesRevision == b.facesRevision))
+        }
+    }
+    @Test func failedRefreshRestoresThePreviousFacesUnderANewRevision() async throws {
+        // Codex review of #33: the restored faces once reused the revision of a tick published during the refresh,
+        // so AppModel kept showing the tick's faces.
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        _ = try f.stub("A.ttf"); _ = try f.stub("B.ttf")
+        var config = f.configuration
+        config.batchMaxFiles = 1; config.maxConcurrentScans = 1; config.publishInterval = .zero
+        await f.engine.blockScan(1)
+        let store = await f.store(config: config), log = SnapshotLog(), stream = await store.snapshots()
+        let reader = Task { for await snapshot in stream { await log.record(snapshot) } }; defer { reader.cancel() }
+        let task = Task { try await store.refresh(.incremental) }
+        try await eventually { await log.values.contains { $0.1.faces.count == 1 } }
+        let lastTick = await log.values.last { $0.1.faces.count == 1 }?.1
+        let tick = try #require(lastTick)
+        await f.engine.setThrowAtStart(EngineError.launchFailed("x"))
+        await f.engine.release()
+        await #expect(throws: CatalogError.self) { try await task.value }
+        let restored = await store.currentSnapshot()
+        #expect(restored.faces.isEmpty && restored.activity == .idle)
+        #expect(restored.facesRevision > tick.facesRevision)
+    }
+    @Test func cancelledRefreshPublishesCompletedBatchesUnderANewRevision() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        _ = try f.stub("A.ttf"); _ = try f.stub("B.ttf"); _ = try f.stub("C.ttf")
+        var config = f.configuration
+        config.batchMaxFiles = 1; config.maxConcurrentScans = 1; config.publishInterval = .seconds(60)
+        await f.engine.blockScan(2)
+        let store = await f.store(config: config)
+        let task = Task { try await store.refresh(.incremental) }
+        try await eventually { await f.engine.calls.count == 3 }
+        // No tick is due within 60 s, so the faces are published first by the cancellation's build.
+        #expect(await store.currentSnapshot().faces.isEmpty)
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        let snapshot = await store.currentSnapshot()
+        #expect(!snapshot.isComplete && snapshot.activity == .idle)
+        #expect(snapshot.faces.count == 2 && snapshot.facesRevision == 1)
+    }
 }
 
 private final class RenameCounter: @unchecked Sendable {

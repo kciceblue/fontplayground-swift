@@ -32,7 +32,7 @@ public struct SettingsView: View {
                         if let issue = model.folderIssues[folder] {
                             HStack {
                                 DecorativeSymbol("exclamationmark.triangle"); Text(issue)
-                            }.foregroundStyle(.red).font(.caption)
+                            }.foregroundStyle(Color(nsColor: MixPalette.errorText)).font(.caption)
                         } else {
                             Text(ShellText.shortPath(folder)).foregroundStyle(.secondary).font(.caption)
                         }

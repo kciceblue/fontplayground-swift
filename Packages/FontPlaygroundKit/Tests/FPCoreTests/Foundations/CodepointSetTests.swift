@@ -120,5 +120,53 @@ struct CodepointSetTests {
         #expect(coverage.intersection(.empty).isEmpty)
         #expect(CodepointSet.empty.intersection(coverage).isEmpty)
         #expect(CodepointSet.empty.intersection(.empty).isEmpty)
+        #expect(coverage.intersectionCount(.empty) == 0)
+        #expect(CodepointSet.empty.intersectionCount(coverage) == 0)
+        #expect(CodepointSet.empty.intersectionCount(.empty) == 0)
+    }
+
+    @Test func intersectionCountMatchesIntersectionAcrossEdgeAndRandomSets() {
+        let fullUnicode = CodepointSet(ranges: [0...0x10FFFF])
+        let fixedSets: [CodepointSet] = [
+            .empty,
+            CodepointSet(ranges: [0...0]),
+            CodepointSet(ranges: [0x10FFFF...0x10FFFF]),
+            CodepointSet(ranges: [0...0, 0x10FFFF...0x10FFFF]),
+            CodepointSet(ranges: [0...10, 20...30, 40...40]),
+            CodepointSet(ranges: [11...19, 31...39, 41...50]),
+            CodepointSet(ranges: [5...25, 30...40, 0x10FFFE...0x10FFFF]),
+            CodepointSet(ranges: [0...10, 15...25, 30...40]),
+            fullUnicode,
+        ]
+        for left in fixedSets {
+            for right in fixedSets {
+                #expect(left.intersectionCount(right) == left.intersection(right).count)
+            }
+        }
+        #expect(fullUnicode.intersectionCount(fullUnicode) == 0x110000)
+
+        var seed: UInt64 = 0x5EED_C0DE_1234
+        func nextUInt32() -> UInt32 {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return UInt32(truncatingIfNeeded: seed >> 32)
+        }
+        func randomUnicodeSet(rangeCount: Int) -> CodepointSet {
+            var ranges: [ClosedRange<UInt32>] = []
+            ranges.reserveCapacity(rangeCount)
+            for _ in 0..<rangeCount {
+                let start = nextUInt32() % 0x110000
+                let span = nextUInt32() % 4096
+                let end = min(UInt32(0x10FFFF), start + span)
+                ranges.append(start...end)
+            }
+            return CodepointSet(ranges: ranges)
+        }
+
+        for _ in 0..<100 {
+            let a = randomUnicodeSet(rangeCount: Int(nextUInt32() % 40))
+            let b = randomUnicodeSet(rangeCount: Int(nextUInt32() % 40))
+            #expect(a.intersectionCount(b) == a.intersection(b).count)
+            #expect(b.intersectionCount(a) == a.intersectionCount(b))
+        }
     }
 }
