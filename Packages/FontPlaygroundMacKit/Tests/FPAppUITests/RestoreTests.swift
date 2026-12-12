@@ -88,6 +88,30 @@ import Testing
         m.edit { $0.setFamily("Four") }; m.flushAutosave()
         #expect(m.notices.filter { $0.kind == .autosaveFailed }.count == 1)
     }
+    @Test func native7EditsAcceptedDuringQuitReachTheFinalFlush() async throws {
+        let rig = try ShellRig(), model = AppModel(services: rig.services)
+        await rig.ready(model)
+        model.flushAutosave()
+        model.flushPreferences()
+        var started = false
+        var release: CheckedContinuation<Void, Never>?
+        model.helloTask = Task {
+            started = true
+            while !Task.isCancelled { await Task.yield() }
+            await withCheckedContinuation { release = $0 }
+        }
+        while !started { await Task.yield() }
+        let stop = Task { await model.stopCatalog() }
+        while release == nil { await Task.yield() }
+        model.recipe.setSampleText("Edited while stopping")
+        model.previewPointSize = 36
+        release?.resume()
+        await stop.value
+        model.prepareForTermination()
+        let saved = try RecipeDocument.decode(Data(contentsOf: rig.services.paths.lastRecipe))
+        #expect(saved == RecipeDocument(recipe: model.recipe))
+        #expect(rig.temp.defaults.integer(forKey: "previewPointSize") == 36)
+    }
     @Test func native7QuitDuringInitialScanRetriesOnlyThePendingRecipe() async throws {
         let rig = try ShellRig(), paths = rig.services.paths
         rig.probe.set(paths.legacyFolder, .directory)

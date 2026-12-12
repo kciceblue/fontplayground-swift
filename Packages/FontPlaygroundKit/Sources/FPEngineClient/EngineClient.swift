@@ -5,15 +5,30 @@ import Foundation
 /// cleanup once, and let the consumer or another owner join the same task.
 private final class OperationCleanup: @unchecked Sendable {
     private let lock = NSLock()
+    private let signal: (@Sendable () -> Void)?
     private let cleanup: @Sendable () async -> Void
     private var task: Task<Void, Never>?
 
-    init(_ cleanup: @escaping @Sendable () async -> Void) { self.cleanup = cleanup }
+    init(signal: (@Sendable () -> Void)? = nil, cleanup: @escaping @Sendable () async -> Void) {
+        self.signal = signal
+        self.cleanup = cleanup
+    }
 
     func start() -> Task<Void, Never> {
         lock.withLock {
             if let task { return task }
-            let started = Task.detached(priority: .userInitiated, operation: cleanup)
+            // All cooperative threads may be inside synchronous callbacks. Submit
+            // the stop request directly to Dispatch before scheduling the join.
+            let sent = DispatchGroup()
+            if let signal {
+                DispatchQueue.global(qos: .userInitiated).async(group: sent, execute: signal)
+            }
+            let started = Task.detached(priority: .userInitiated) { [cleanup] in
+                await withCheckedContinuation { done in
+                    sent.notify(queue: .global(qos: .userInitiated)) { done.resume() }
+                }
+                await cleanup()
+            }
             task = started
             return started
         }
@@ -27,8 +42,12 @@ public struct EngineOperation<Event: Sendable>: Sendable {
     public let cancelAndWait: @Sendable () async -> Void
     private let cleanup: OperationCleanup
 
-    public init(events: AsyncThrowingStream<Event, any Error>, cancelAndWait: @escaping @Sendable () async -> Void) {
-        self.init(events: events, cleanup: OperationCleanup(cancelAndWait))
+    public init(
+        events: AsyncThrowingStream<Event, any Error>,
+        requestCancellation: (@Sendable () -> Void)? = nil,
+        cancelAndWait: @escaping @Sendable () async -> Void
+    ) {
+        self.init(events: events, cleanup: OperationCleanup(signal: requestCancellation, cleanup: cancelAndWait))
     }
 
     private init(events: AsyncThrowingStream<Event, any Error>, cleanup: OperationCleanup) {
@@ -49,15 +68,7 @@ public struct EngineOperation<Event: Sendable>: Sendable {
         }
         // Cancelling the pump can synchronously invoke a source's termination
         // handler. Keep that work off both the watchdog and cooperative executor.
-        let stop = OperationCleanup {
-            await withCheckedContinuation { done in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    pump.cancel()
-                    done.resume()
-                }
-            }
-            await pump.value
-        }
+        let stop = OperationCleanup(signal: { pump.cancel() }) { await pump.value }
         continuation.onTermination = { reason in
             if case .cancelled = reason { _ = stop.start() }
         }
@@ -107,8 +118,7 @@ extension EngineRunning {
         continuation.onTermination = { reason in
             if case .cancelled = reason { requestCancellation() }
         }
-        return EngineOperation(events: events) {
-            requestCancellation()
+        return EngineOperation(events: events, requestCancellation: { worker.cancel() }) {
             if waitForExit { await worker.value }
         }
     }
@@ -268,7 +278,9 @@ public final class EngineClient: EngineRunning {
                 handle.session.cancel()
             }
         })
-        return EngineOperation(events: events, cancelAndWait: { await session.cancelAndWait() })
+        return EngineOperation(events: events, requestCancellation: { session.cancel() }) {
+            await session.cancelAndWait()
+        }
     }
 
     @discardableResult

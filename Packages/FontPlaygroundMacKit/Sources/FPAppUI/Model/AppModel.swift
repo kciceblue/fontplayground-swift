@@ -137,6 +137,7 @@ private struct MissingNoteCacheKey: Equatable {
     @ObservationIgnored var applyingSnapshotFaces = false
     @ObservationIgnored var deferredSnapshot: CatalogSnapshot?
     @ObservationIgnored var terminated = false
+    @ObservationIgnored var finalFlushStarted = false
     @ObservationIgnored var faceCatalogBuildCount = 0
     @ObservationIgnored var analysisRunCount = 0
     @ObservationIgnored var fullPlanCount = 0

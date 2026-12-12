@@ -256,7 +256,9 @@ extension AppModel {
         }
     }
     func scheduleAutosave() {
-        guard !terminated, launchPhase == .ready else { return }
+        // AppKit can deliver edits after the quit decision while helpers drain.
+        // Keep them pending until prepareForTermination performs the final flush.
+        guard !finalFlushStarted, launchPhase == .ready else { return }
         autosavePending = true; autosaveTask?.cancel()
         autosaveTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(500)); self?.flushAutosave() } catch {}
@@ -280,7 +282,7 @@ extension AppModel {
         }
     }
     func schedulePreferenceSave() {
-        guard !terminated else { return }
+        guard !finalFlushStarted else { return }
         preferencesPending = true; preferenceTask?.cancel()
         preferenceTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(300)); self?.flushPreferences() } catch {}
@@ -318,6 +320,7 @@ extension AppModel {
     }
     public func prepareForTermination() {
         terminated = true
+        finalFlushStarted = true
         observationTask?.cancel(); systemTask?.cancel()
         picker.cancel()
         flushAutosave(); flushPreferences(); build.discardResultFiles()

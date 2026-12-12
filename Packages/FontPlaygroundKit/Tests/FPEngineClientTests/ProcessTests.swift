@@ -539,6 +539,34 @@ struct ProcessTests {
         #expect(exited.read())
     }
 
+    @Test func native7StopRequestRunsOnceBeforeCleanupJoin() async throws {
+        let calls = Locked(0)
+        let receipt = DispatchSemaphore(value: 0)
+        let stream = AsyncThrowingStream<Int, any Error>.makeStream()
+        let operation = EngineOperation(
+            events: stream.stream,
+            requestCancellation: {
+                calls.update { $0 += 1 }
+                receipt.signal()
+            }
+        ) {
+            #expect(calls.read() == 1)
+        }
+        let started = Locked(false)
+        let consumer = Task.detached {
+            try await operation.consume { _ in
+                started.update { $0 = true }
+                #expect(receipt.wait(timeout: .now() + 2) == .success)
+            }
+        }
+        stream.continuation.yield(1)
+        try await eventually { started.read() }
+        consumer.cancel()
+        await #expect(throws: CancellationError.self) { try await consumer.value }
+        await operation.cancelAndWait()
+        #expect(calls.read() == 1)
+    }
+
     @Test func native7BlockedCallbackRequestsTerminationBeforeReturning() async throws {
         let area = try TestArea()
         defer { area.remove() }
