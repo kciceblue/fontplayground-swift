@@ -517,6 +517,61 @@ extension InstallationIntegration {
             #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
         }
 
+        @Test func temporaryRedirectDuringParsingCannotPoisonRegisteredNames() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let original = try f.source()
+            let other = try f.source(
+                query: .init(family: "Alternate", style: "Regular", postscriptName: f.query.postscriptName),
+                file: "other.ttf")
+            let alias = f.root.appendingPathComponent("Registered.ttf")
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: original)
+            let registry = FakeRegistry()
+            registry.files = [.init(path: alias.path, postscriptNames: [f.query.postscriptName])]
+            let source = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                do {
+                    try FileManager.default.removeItem(at: alias)
+                    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: other)
+                    let result = SystemFontNameSource.extractEntries(at: url, domain: domain)
+                    try FileManager.default.removeItem(at: alias)
+                    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: original)
+                    return result
+                } catch {
+                    Issue.record(error)
+                    return ([], false)
+                }
+            }
+            let index = FontNameIndex(source: source)
+            for _ in 0..<2 {
+                let entry = try #require(try index.entries().first)
+                #expect(entry.path == alias.path)
+                #expect(entry.familyKeys.contains(SystemFontNameSource.fold(f.family)))
+                #expect(!entry.familyKeys.contains("alternate"))
+                index.invalidate()
+            }
+        }
+
+        @Test func cacheReuseRestoresExactUnicodePathSpelling() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = try f.source(file: "Café.ttf")
+            let registry = FakeRegistry()
+            registry.files = [.init(path: file.path, postscriptNames: [f.query.postscriptName])]
+            let source = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts)
+            let snapshot = source.buildSnapshot(reusing: [:])
+            let cached = try #require(snapshot.fileCache.values.first)
+            let prior =
+                cached.path.utf8.elementsEqual(cached.path.precomposedStringWithCanonicalMapping.utf8)
+                ? cached.path.decomposedStringWithCanonicalMapping : cached.path.precomposedStringWithCanonicalMapping
+            #expect(prior == cached.path && !prior.utf8.elementsEqual(cached.path.utf8))
+            var entries = cached.entries
+            for index in entries.indices { entries[index].path = prior }
+            let reused = source.buildSnapshot(reusing: [
+                cached.stat.identity: .init(stat: cached.stat, path: prior, domain: cached.domain, entries: entries)
+            ])
+            let path = try #require(reused.entries.first?.path)
+            #expect(path.utf8.elementsEqual(file.path.utf8))
+        }
+
         @Test func linkedRootMustStillNameTheCapturedFolderWhenTraversalBegins() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let alias = f.root.appendingPathComponent("linked-fonts")

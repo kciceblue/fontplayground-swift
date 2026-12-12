@@ -122,6 +122,20 @@ public struct SystemFontNameSource: FontNameSource {
         return resolved
     }
 
+    // A registered link can point elsewhere just for the duration of a CoreText
+    // call. Parse its verified destination, keeping the observed spelling for
+    // conflict decisions and file existence checks.
+    private func parse(_ candidate: FontFileCandidate) -> ParsedNames {
+        let target = candidate.url.resolvingSymlinksInPath()
+        guard InstallerFileStat(target.path) == candidate.stat else { return ([], false) }
+        var parsed = parseFile(target, candidate.domain)
+        guard InstallerFileStat(target.path) == candidate.stat else { return ([], false) }
+        for index in parsed.entries.indices {
+            parsed.entries[index].path = candidate.url.path
+        }
+        return parsed
+    }
+
     func buildSnapshot(
         reusing previousCache: [InstallerFileStat.Identity: CachedFontFile]
     ) -> (
@@ -174,7 +188,7 @@ public struct SystemFontNameSource: FontNameSource {
         var expectedNames: [InstallerFileStat.Identity: Set<String>] = [:]
         var nonFonts = 0, unavailable = 0
         // All faces in one directory share identity-based containment; cache only for this snapshot.
-        var containment: [String: (user: Bool, injected: FontDomain?)] = [:]
+        var containment: [Data: (user: Bool, injected: FontDomain?)] = [:]
         var candidates: [FontFileCandidate] = []
         candidates.reserveCapacity(paths.count)
         var visited: Set<Data> = []
@@ -202,7 +216,7 @@ public struct SystemFontNameSource: FontNameSource {
             }
             guard seen.insert(stat.identity).inserted else { continue }
             guard stat.isRegular else { nonFonts += 1; continue }
-            let parent = url.deletingLastPathComponent().path
+            let parent = Data(url.deletingLastPathComponent().path.utf8)
             let location: (user: Bool, injected: FontDomain?)
             if let cached = containment[parent] {
                 location = cached
@@ -225,7 +239,7 @@ public struct SystemFontNameSource: FontNameSource {
         var toParse: [(index: Int, candidate: FontFileCandidate)] = []
         for (index, candidate) in candidates.enumerated() {
             if let cached = previousCache[candidate.stat.identity], cached.stat == candidate.stat {
-                if cached.path == candidate.url.path && cached.domain == candidate.domain {
+                if cached.path.utf8.elementsEqual(candidate.url.path.utf8) && cached.domain == candidate.domain {
                     entriesByCandidate[index] = (cached.entries, true)
                 } else {
                     entriesByCandidate[index] = (
@@ -244,13 +258,12 @@ public struct SystemFontNameSource: FontNameSource {
 
         if toParse.count == 1 {
             let item = toParse[0]
-            entriesByCandidate[item.index] = parseFile(item.candidate.url, item.candidate.domain)
+            entriesByCandidate[item.index] = parse(item.candidate)
         } else if toParse.count > 1 {
             let workItems = toParse
             let workerCount = max(1, min(ProcessInfo.processInfo.activeProcessorCount, workItems.count))
             let nextWorkIndex = OSAllocatedUnfairLock(initialState: 0)
             let parsedBatches = OSAllocatedUnfairLock(initialState: [(Int, ParsedNames)]())
-            let parseFile = self.parseFile
             DispatchQueue.concurrentPerform(iterations: workerCount) { _ in
                 var localBatch: [(Int, ParsedNames)] = []
                 while true {
@@ -261,7 +274,7 @@ public struct SystemFontNameSource: FontNameSource {
                     }
                     guard current < workItems.count else { break }
                     let item = workItems[current]
-                    localBatch.append((item.index, parseFile(item.candidate.url, item.candidate.domain)))
+                    localBatch.append((item.index, self.parse(item.candidate)))
                 }
                 if !localBatch.isEmpty {
                     parsedBatches.withLock { [localBatch] in $0.append(contentsOf: localBatch) }
