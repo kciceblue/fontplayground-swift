@@ -279,18 +279,23 @@ extension InstallationIntegration {
         @Test func supplementalReadFailureIncludesPathAndSystemError() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let file = f.fonts.appendingPathComponent("locked.ttf")
-            try FileManager.default.copyItem(at: f.source(), to: file)
+            let other = try f.source(file: file.lastPathComponent)
+            try FileManager.default.copyItem(at: other, to: file)
             try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
             defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
-            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
-                _, _ in ([], false)
+            let source = SystemFontNameSource(
+                registry: EmptyRegistry(), folders: [(other.deletingLastPathComponent(), .local)],
+                userFontsFolder: f.fonts
+            ) { url, domain in
+                if domain == .local { return SystemFontNameSource.extractEntries(at: url, domain: domain) }
+                return ([], false)
             }
             do {
                 _ = try source.nameEntries()
                 Issue.record("Unreadable font did not fail")
             } catch InstallError.fileSystem(let operation, let message) {
                 #expect(operation == "read")
-                #expect(message.contains(file.lastPathComponent))
+                #expect(message.contains(file.path) && !message.contains(other.path))
                 #expect(message.contains(String(cString: strerror(EACCES))))
             }
         }

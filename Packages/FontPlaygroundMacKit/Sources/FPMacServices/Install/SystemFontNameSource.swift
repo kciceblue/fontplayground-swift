@@ -446,11 +446,11 @@ public struct SystemFontNameSource: FontNameSource {
                     if readFailure == nil {
                         let message: String
                         if case .unreadable(let code) = probe {
-                            message = "\(candidate.url.lastPathComponent) — \(String(cString: strerror(code)))"
+                            message = "\(candidate.path) — \(String(cString: strerror(code)))"
                         } else {
                             let issue = CocoaError(
                                 .fileReadCorruptFile, userInfo: [NSFilePathErrorKey: candidate.path])
-                            message = issue.localizedDescription
+                            message = "\(candidate.path) — \(issue.localizedDescription)"
                         }
                         readFailure = .fileSystem(operation: "read", message: message)
                     }
