@@ -13,6 +13,9 @@ import SwiftUI
     let announce: @MainActor (String) -> Void
     let onAction: (RecipeAction) -> Void
     @State private var fontFailures = RecipeLabelFontFailures()
+    @ScaledMetric(relativeTo: .title3) private var familyNameSize: CGFloat = 17
+    @Environment(\.editingTextScale) private var textScale
+    @ScaledMetric(relativeTo: .caption) private var nativeNameSize: CGFloat = 12
 
     init(
         state: FontCardState, model: AppModel? = nil, renderer: any FontRendering, colourByFont: Bool, isLocked: Bool,
@@ -39,9 +42,10 @@ import SwiftUI
                     }
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    faceName(state.face.family, size: 17, own: state.nameInOwnFace)
+                    faceName(state.face.family, size: familyNameSize * textScale, own: state.nameInOwnFace)
                     if let native = state.nativeName {
-                        faceName(native, size: 12, own: state.nativeInOwnFace).foregroundStyle(.secondary)
+                        faceName(native, size: nativeNameSize * textScale, own: state.nativeInOwnFace).foregroundStyle(
+                            .secondary)
                     }
                 }
                 if let message = state.unavailableLine {
@@ -133,10 +137,10 @@ import SwiftUI
         let font: Font
         if own {
             do { font = Font(try renderer.font(for: .init(face: state.face, pointSize: size)).ctFont) } catch {
-                fontFailures.record(error, face: state.id); font = .system(size: size)
+                fontFailures.record(error, face: state.id); font = .scaledSystem(size: size)
             }
         } else {
-            font = .system(size: size)
+            font = .scaledSystem(size: size)
         }
         return Text(name).font(font).lineLimit(1).truncationMode(.tail).help(name)
     }

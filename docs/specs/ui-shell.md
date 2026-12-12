@@ -364,7 +364,7 @@ public enum EngineStatus: Equatable, Sendable { case unknown, available(EngineHe
 
 ### S4. Settings (UserDefaults, domain = bundle id)
 
-`SettingsStore` (`@MainActor @Observable`) holds FPCore's `AppSettings` value (core.md WP-305 §3) plus three FPAppUI-only values. How it loads and saves:
+`SettingsStore` (`@MainActor @Observable`) holds FPCore's `AppSettings` value (core.md WP-305 §3) plus four FPAppUI-only values.
 
 - It takes a `UserDefaults` in its initialiser. Tests pass `UserDefaults(suiteName: "fp-test-<uuid>")` and remove the suite afterwards.
 - It reads every key once with `defaults.object(forKey:)` and builds `AppSettings`. A value of the wrong type reads as the default; for example `"yes"` for a Bool, or `true` for an Int. Pitfall: `UserDefaults` stores Bools as `NSNumber`, so `integer(forKey:)` and `bool(forKey:)` can't tell them apart. An Int key accepts an `NSNumber` only when `CFGetTypeID(n) != CFBooleanGetTypeID()`; a Bool key accepts only a CFBoolean.
@@ -383,6 +383,7 @@ This ports `app.py:61-72` and its test `test_preference_helpers_fall_back_to_def
 | `lastSaveDirectory` | String | none | `AppSettings.lastSaveDirectory` | 505 |
 | `legacyImportDone` | Bool | false | `AppSettings.legacyImportDone` | 501 |
 | `inspectorPresented` | Bool | false | FPAppUI only | 501 |
+| `editingTextSize` | Int | 100 | FPAppUI only, 100, 125, 150 or 200 | 507 |
 | `showAllScriptGroups` | Bool | false | FPAppUI only | 506 |
 | `donationOffered` | Bool | false | FPAppUI only: the one-time donation offer has been shown | 501 D8 |
 | `NSWindow Frame FPMainWindow` | AppKit frame string | none | window frame | AppKit autosave |
@@ -980,6 +981,7 @@ The placeholder bodies of the stubs are `Color.clear` at the minimum sizes above
 | Row | Control | Strings |
 |---|---|---|
 | Appearance | A segmented `Picker` whose binding reads `settings.value.appearance` and writes through `model.setAppearance(_:)`, which applies to the whole app, including the Settings window and panels (`NSApp.appearance`) | "Appearance" (`shell.settings.appearance`). Options: "System", "Light", "Dark" (`shell.appearance.system`, `.light`, `.dark`) |
+| Editing text size | A menu for recipe font names, picker rows, step badges, percentage fields and the preview size readout (WP-507). Store the percentage as `editingTextSize` in the injected defaults. Apply changes immediately without changing the recipe or preview zoom. | "Editing text size" (`shell.editingTextSize`). Offer 100% (default), 125%, 150% and 200%. |
 | Extra font folders | A `List(selection:)` of `settings.value.extraFolders`. Each row shows the folder name (last path component), and the path abbreviated with `~` (`ShellText.shortPath(_ path: String, home: String) -> String`: a path that starts with `home + "/"` becomes `"~/"` + the rest; any other path stays as it is; the live `home` is `NSHomeDirectory()`; port of `action_bar.py:77-83`) in secondary text. Below the list: `IconButton("plus", "Add Font Folder")` calls `addFontFolder()`, and `IconButton("minus", "Remove Selected Folder")` calls `removeFontFolder(selected)` (disabled without a selection). The Delete key (`.onDeleteCommand`) does the same. A folder with an entry in `model.folderIssues` shows that text in red (`.foregroundStyle(Color(nsColor: MixPalette.errorText))`, §S9, plus a `DecorativeSymbol("exclamationmark.triangle.fill")`) instead of the path, for example "Font Playground has no access to “Fonts”." | "Extra font folders" (`shell.settings.folders`). Footer: "Fonts in these folders show up in Font Playground without being installed." (`shell.settings.foldersFooter`) |
 | (button) | Calls `showSettingsFolderInFinder()` | "Show Settings Folder in Finder" (`shell.settings.showFolder`) |
 | (button) | Calls `getMoreFonts()`. Disabled when `!system.isFontBookAvailable` | "Get More Fonts…" (`shell.settings.getMore`). Footer: "Font Book can download more fonts that come with macOS." (`shell.settings.getMoreFooter`) |
@@ -1914,6 +1916,8 @@ make app
 ---
 
 ## WP-507: Accessibility, String Catalog, Increase Contrast, keyboard audit
+
+Native macOS can keep the same point metrics across SwiftUI Dynamic Type sizes. The editing controls listed in WP-501 D7 also use a user-selectable scale. Verify the largest setting at the minimum window width, including the 1000% input in the inspector and the 96 pt preview readout. L16 limits explicit system font sizes to the shared scaling helper. L17 flags fixed widths on text controls, excluding nested width arguments.
 
 **Goal:** Every control has a VoiceOver name, every FPAppUI string is in the String Catalog, custom colours meet contrast rules and respond to Increase Contrast, and the whole app works from the keyboard, with Mac key names and no pointing-hand cursors.
 **Depends on:** WP-502, WP-503, WP-504, WP-505, WP-506 · **Env:** macos · **Size:** M · **Closes findings:** UI-13, UI-M4, UI-6, UI-M5, UI-17

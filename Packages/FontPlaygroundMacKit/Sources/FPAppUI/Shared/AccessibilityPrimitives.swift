@@ -1,6 +1,49 @@
 import AppKit
 import SwiftUI
 
+// Native macOS may leave ScaledMetric unchanged. Keep the editing controls independently adjustable.
+private struct EditingTextScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1
+}
+
+extension EnvironmentValues {
+    var editingTextScale: CGFloat {
+        get { self[EditingTextScaleKey.self] }
+        set { self[EditingTextScaleKey.self] = newValue }
+    }
+}
+
+/// A numbered step badge whose capsule grows with Dynamic Type instead of clipping digits in a fixed circle.
+@MainActor public struct ScalableStepBadge: View {
+    let step: Int
+    let filled: Bool
+    @Environment(\.editingTextScale) private var scale
+    @ScaledMetric(relativeTo: .caption) private var minSize: CGFloat = 22
+    @ScaledMetric(relativeTo: .caption) private var horizontalPadding: CGFloat = 6
+
+    public init(_ step: Int, filled: Bool) {
+        self.step = step
+        self.filled = filled
+    }
+
+    public var body: some View {
+        Text(verbatim: step.formatted(.number))
+            .font(.scaledSystem(size: NSFont.smallSystemFontSize * scale, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(filled ? Color.white : Color.secondary)
+            .padding(.horizontal, horizontalPadding * scale)
+            .frame(minWidth: minSize * scale, minHeight: minSize * scale)
+            .background(Capsule().fill(filled ? Color.accentColor : .clear))
+            .overlay(
+                Capsule().stroke(
+                    filled ? Color.clear : Color(nsColor: MixPalette.cardStroke),
+                    lineWidth: 1)
+            )
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+}
+
 @MainActor public struct SectionHeading: View {
     let title: String
     let font: Font
@@ -55,6 +98,8 @@ import SwiftUI
     @State private var fieldState: PercentStepperFieldState
     @State private var fieldIdentity = 0
     @FocusState private var isFocused: Bool
+    @ScaledMetric(relativeTo: .body) private var fieldMinWidth: CGFloat = 52
+    @Environment(\.editingTextScale) private var scale
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.locale) private var locale
 
@@ -84,7 +129,11 @@ import SwiftUI
             HStack(spacing: 4) {
                 TextField(title, text: $fieldState.draft)
                     .labelsHidden()
-                    .frame(width: 52)
+                    .font(.scaledSystem(size: NSFont.systemFontSize * scale))
+                    .frame(
+                        minWidth: fieldMinWidth * scale, idealWidth: fieldMinWidth * scale,
+                        maxWidth: fieldMinWidth * scale * 1.5
+                    )
                     .id(fieldIdentity)
                     .focused($isFocused)
                     .onSubmit { commit() }
@@ -92,7 +141,8 @@ import SwiftUI
                     .onChange(of: isFocused) { _, focused in if !focused { commit() } }
                     .accessibilityLabel(accessibilityLabel)
                     .accessibilityHint(SizePercentText.rangeAccessibilityHint)
-                Text(SizePercentText.percentSuffix).accessibilityHidden(true)
+                Text(SizePercentText.percentSuffix).font(.scaledSystem(size: NSFont.systemFontSize * scale))
+                    .accessibilityHidden(true)
                 Stepper(
                     title,
                     value: Binding(

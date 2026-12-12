@@ -7,6 +7,20 @@ import Testing
 @testable import FPAppUI
 
 @MainActor struct SettingsStoreTests {
+    @Test func editingTextSizePersistsIndependentlyOfPreviewZoom() throws {
+        let rig = try ShellRig()
+        let model = AppModel(services: rig.services)
+        #expect(model.settings.editingTextSize == .standard)
+        model.settings.editingTextSize = .largest
+        let restored = AppModel(services: rig.services)
+        #expect(restored.settings.editingTextSize.scale == 2)
+        #expect(restored.previewPointSize == model.previewPointSize)
+        for malformed in [9999, true, "200", 150.5] as [Any] {
+            rig.temp.defaults.set(malformed, forKey: "editingTextSize")
+            #expect(AppModel(services: rig.services).settings.editingTextSize == .standard)
+            #expect(rig.temp.defaults.object(forKey: "editingTextSize") as? Int == 100)
+        }
+    }
     @Test func invalidValuesFallBackToDefaults() throws {
         let rig = try ShellRig(), d = rig.temp.defaults
         let empty = SettingsStore(defaults: d, probe: rig.probe)

@@ -599,18 +599,19 @@ Fallback rule: a SwiftUI `List` may replace the table **only** if it passes ever
 
 Table configuration:
 - `style = .inset`, `headerView = nil`, one column, `selectionHighlightStyle = .regular`, `floatsGroupRows = false`, `allowsTypeSelect = false`.
-- Row height 64 pt; group rows 28 pt; `usesAutomaticRowHeights = false`.
+- Row height 64 pt and group rows 28 pt at 100%, with `usesAutomaticRowHeights = false`. WP-507 applies the editing text scale to these heights, the point sizes and vertical offsets below, and prefetch sizes. Page navigation uses the scaled row height.
 - The scroll view has `autohidesScrollers = true`. Leave `scrollerStyle` at the system preference (UI-14: overlay scrollers are native; no custom right inset).
 - `PickerRowView: NSTableRowView` only overrides `isEmphasized` (`get { window?.isKeyWindow ?? false } set { }`: AppKit's writes are ignored), so the current row shows the accent while the search field has focus (as in Xcode's Open Quickly). It does **not** override any drawing method.
 - `doubleAction` calls `coordinator.handleDoubleClick(row: tableView.clickedRow)`, which selects and uses that row when it is selectable and does nothing otherwise. Clicking a row selects it; the preview tries it after the debounce.
 
 **Row cell (`FontRowCellView: NSTableCellView`)** draws in `draw(_:)` with CoreText. There are no `NSTextField`s, so each row is one layer.
 - Name line (top 26 pt): the family (14 pt, own face per S6 rule 4), then after an 8 pt gap the native name (11 pt, own face per rule 4, secondary colour), both elided at the tail with `CTLineCreateTruncatedLine` and "…". The tag "in your font" (11 pt system, `MixPalette.successText`, ui-shell.md §S9) is right-aligned and reserves its width first.
+- Above 100% put the tag or unavailable reason on a separate line between the names and sample so both names share the full width. The tooltip gives the unabridged row label.
 - Sample line (the rest): `language.pickerSample` at 18 pt in the face's `CTFont` (honest, S6 rule 3), elided at the tail.
 - Colours use `kCTForegroundColorFromContextAttributeName` with the context fill set in `draw(_:)`: `labelColor` / `secondaryLabelColor`, or `alternateSelectedControlTextColor` when `backgroundStyle == .emphasized`. A greyed row uses `tertiaryLabelColor` and replaces the tag with its reason, "Can't shape \(short): its shaping is Apple-only" (11 pt, secondary).
 - While a font is not ready (see below), that line is drawn in the system font at the same size in `secondaryLabelColor`, and redrawn when the font arrives.
 - For tests, the cell records `private(set) var drewInOwnFace: Bool` in every `draw(_:)`: true when the sample line was drawn with the face's own `CTFont`.
-- Group row cell: the header text (`.headline`-sized system font, secondary), baseline 6 pt above the bottom.
+- Group row cell: the header text (`.headline`-sized system font, secondary), baseline 6 pt above the bottom. Truncate in the middle to preserve the filtered count and show the complete header in the tooltip.
 
 **Fonts for rows (`RowFontCache`, main actor).**
 

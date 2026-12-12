@@ -104,6 +104,9 @@ public enum ShellText {
             localized: "Choose folders that contain fonts. The fonts don't need to be installed.", bundle: .module,
             comment: "shell.folderMessage")
     }
+    static var editingTextSize: String {
+        String(localized: "Editing text size", bundle: .module, comment: "shell.editingTextSize")
+    }
     public static var appearance: String {
         String(localized: "Appearance", bundle: .module, comment: "shell.appearance")
     }

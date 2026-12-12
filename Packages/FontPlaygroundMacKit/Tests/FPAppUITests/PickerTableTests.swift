@@ -77,6 +77,71 @@ import Testing
         #expect(rig.table.reloadCount == reloads)
         #expect(rig.table.visibleRect.origin == origin)
     }
+    @Test func resizingWhileBrowsingKeepsTheTopVisibleFamilyAwayFromSelection() {
+        let rig = PickerTableRig(model: F.model(catalog: (0..<50).map { F.make("Family \($0)") }))
+        defer { rig.cache.removeAll(); rig.window.close() }
+        let selected = rig.table.selectedRow
+        rig.table.scroll(NSPoint(x: 0, y: rig.table.rect(ofRow: 20).minY + 16))
+        let first = rig.table.rows(in: rig.table.visibleRect).location
+        #expect(first == 20 && selected < first)
+        for scale: CGFloat in [2, 1.25, 1] {
+            rig.coordinator.update(textScale: scale)
+            rig.draw()
+            #expect(rig.table.rows(in: rig.table.visibleRect).location == first)
+            #expect(rig.table.selectedRow == selected)
+            #expect(abs(rig.table.visibleRect.minY - rig.table.rect(ofRow: first).minY - 16 * scale) < 1)
+        }
+        rig.model.moveToEnd()
+        rig.coordinator.update(textScale: 2)
+        #expect(rig.table.visibleRect.intersects(rig.table.rect(ofRow: 50)))
+    }
+    @Test func editingTextSizeScalesPickerRowsFontsAndPageNavigation() async throws {
+        let faces = (0..<20).map { F.make("Family \($0)", names: ["测试黑体"]) }
+        let renderer = RecipeTestRenderer()
+        let rig = PickerTableRig(model: F.model(catalog: faces), renderer: renderer)
+        defer { rig.cache.removeAll(); rig.window.close() }
+        let selected = rig.table.selectedRow
+        let page = rig.table.visibleRowCount
+        let headerHeight = rig.table.rect(ofRow: 0).height
+        let rowHeight = rig.table.rect(ofRow: 1).height
+        rig.coordinator.update(textScale: 2)
+        rig.draw()
+        #expect(rig.table.selectedRow == selected)
+        #expect(rig.table.rect(ofRow: 0).height == 2 * headerHeight)
+        #expect(rig.table.rect(ofRow: 1).height == 2 * rowHeight)
+        #expect(rig.model.visibleRowCount() == page / 2)
+        try await pickerEventually { Set(renderer.requestedSizes).isSuperset(of: [22, 28, 36]) }
+        let reloads = rig.table.reloadCount
+        rig.coordinator.update(textScale: 2)
+        #expect(rig.table.reloadCount == reloads)
+        rig.coordinator.update(textScale: 1)
+        #expect(rig.table.rect(ofRow: 1).height == rowHeight)
+        #expect(rig.model.visibleRowCount() == page)
+    }
+    @Test func taggedBilingualNamesKeepTheFullLineInAMinimumSidebar() throws {
+        let metrics = PickerRowMetrics(scale: 2)
+        let bounds = CGRect(x: 0, y: 0, width: 260 - 24, height: metrics.height)
+        let layout = metrics.labels(in: bounds, nativeWidth: 100, tagWidth: 400)
+        #expect(layout.namesWidth == bounds.width - 16)
+        #expect(layout.familyWidth >= 4 * metrics.family)
+        #expect(layout.namesWidth - layout.familyWidth - 8 >= 4 * metrics.detail)
+        #expect(layout.namesBaseline - layout.tagBaseline >= metrics.family)
+        #expect(layout.tagBaseline - layout.sampleBaseline >= metrics.sample)
+        let rig = PickerTableRig(model: F.model(context: F.context("latin", keys: [F.z.key])))
+        defer { rig.cache.removeAll(); rig.window.close() }
+        rig.scroll.frame.size.width = bounds.width
+        rig.coordinator.update(textScale: 2)
+        rig.draw()
+        let cell = try #require(rig.table.view(atColumn: 0, row: 2, makeIfNecessary: true))
+        #expect(cell.toolTip == "Picker Zeta, 测试黑体, in your font")
+        let header = try #require(rig.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        #expect(header.toolTip == "All Latin fonts · 2")
+        rig.model.query = "Zeta"
+        rig.coordinator.update(textScale: 2)
+        rig.draw()
+        let filtered = try #require(rig.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        #expect(filtered.toolTip == "All Latin fonts · 1")
+    }
     @Test func arrowMovesSkipTableReloadData() {
         let emptyModel = PickerModel(locale: Locale(identifier: "en_US"))
         #expect(emptyModel.rowsVersion == 0)

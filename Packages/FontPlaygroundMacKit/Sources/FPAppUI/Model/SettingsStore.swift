@@ -3,7 +3,15 @@ import FPCore
 import Foundation
 import Observation
 
+enum EditingTextSize: Int, CaseIterable {
+    case standard = 100, larger = 125, large = 150, largest = 200
+    var scale: CGFloat { CGFloat(rawValue) / 100 }
+}
+
 @MainActor @Observable public final class SettingsStore {
+    var editingTextSize: EditingTextSize {
+        didSet { defaults.set(editingTextSize.rawValue, forKey: "editingTextSize") }
+    }
     public private(set) var value: AppSettings
     public private(set) var loadIssues: [SettingsIssue]
     public var inspectorPresented: Bool {
@@ -21,6 +29,13 @@ import Observation
     private let defaults: UserDefaults
     public init(defaults: UserDefaults, probe: any FileSystemProbe) {
         self.defaults = defaults
+        func integer(_ key: String) -> Int? {
+            guard let n = defaults.object(forKey: key) as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                n.doubleValue == Double(n.intValue)
+            else { return nil }
+            return n.intValue
+        }
+        editingTextSize = integer("editingTextSize").flatMap(EditingTextSize.init(rawValue:)) ?? .standard
         func bool(_ key: String) -> Bool {
             guard let n = defaults.object(forKey: key) as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else {
                 return false
@@ -33,11 +48,7 @@ import Observation
             (defaults.object(forKey: "appearance") as? String).flatMap(AppSettings.Appearance.init(rawValue:))
             ?? .system
         raw.extraFolders = defaults.object(forKey: "extraFontFolders") as? [String] ?? []
-        if let n = defaults.object(forKey: "previewPointSize") as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
-            n.doubleValue == Double(n.intValue)
-        {
-            raw.previewPointSize = n.intValue
-        }
+        if let size = integer("previewPointSize") { raw.previewPointSize = size }
         raw.colourByFont = bool("colourByFont")
         raw.lastSaveDirectory = defaults.object(forKey: "lastSaveDirectory") as? String
         raw.legacyImportDone = bool("legacyImportDone")
@@ -48,6 +59,7 @@ import Observation
         value = normalized.settings; loadIssues = normalized.issues
         persist(value, comparedTo: nil)
         defaults.set(1, forKey: "settingsVersion")
+        defaults.set(editingTextSize.rawValue, forKey: "editingTextSize")
         defaults.set(inspectorPresented, forKey: "inspectorPresented")
         defaults.set(showAllScriptGroups, forKey: "showAllScriptGroups")
     }

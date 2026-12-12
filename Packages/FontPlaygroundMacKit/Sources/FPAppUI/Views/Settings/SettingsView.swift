@@ -22,6 +22,15 @@ public struct SettingsView: View {
                     Text(ShellText.light).tag(AppSettings.Appearance.light)
                     Text(ShellText.dark).tag(AppSettings.Appearance.dark)
                 }.pickerStyle(.segmented)
+                Picker(
+                    ShellText.editingTextSize,
+                    selection: Binding(
+                        get: { model.settings.editingTextSize }, set: { model.settings.editingTextSize = $0 })
+                ) {
+                    ForEach(EditingTextSize.allCases, id: \.self) { size in
+                        Text(verbatim: Double(size.scale).formatted(.percent)).tag(size)
+                    }
+                }.pickerStyle(.menu)
             } footer: {
                 Text(ShellText.languageFooter)
             }
