@@ -3,7 +3,8 @@ import Foundation
 
 /// Pipe owners run on dedicated threads; all shared lifecycle state is under one lock.
 final class HelperRun: @unchecked Sendable {
-    private static let timerQueue = DispatchQueue(label: "fpengine.timers", qos: .userInitiated)
+    // A timer may wait for this run's process observer. Other helpers must still time out.
+    private let timerQueue = DispatchQueue(label: "fpengine.timers", qos: .userInitiated)
     private static let cleanupQueue = DispatchQueue(
         label: "fpengine.cleanup", qos: .userInitiated, attributes: .concurrent)
 
@@ -264,7 +265,7 @@ final class HelperRun: @unchecked Sendable {
             ? configuration.timeouts.scanIdle
             : command == "hello" ? configuration.timeouts.hello : configuration.timeouts.forge
         deadlineTimerCount += 1
-        let timer = DispatchSource.makeTimerSource(queue: Self.timerQueue)
+        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
         timer.setEventHandler { [weak self] in
             self?.handleDeadlineFired(duration: duration)
         }
@@ -312,7 +313,7 @@ final class HelperRun: @unchecked Sendable {
     private func scheduleTimerLocked(
         after duration: Duration, _ work: @escaping @Sendable () -> Void
     ) -> any DispatchSourceTimer {
-        let timer = DispatchSource.makeTimerSource(queue: Self.timerQueue)
+        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
         timer.setEventHandler(handler: work)
         timer.schedule(deadline: .now() + Self.dispatchInterval(duration), leeway: .milliseconds(5))
         timer.resume()

@@ -6,6 +6,23 @@ import Testing
 @testable import FPAppUI
 
 struct SelfTestTests {
+    @Test func interruptedRootRemovalRetainsTheMarkerForTheNextRun() throws {
+        let test = try SelfTestFixture(); defer { test.remove() }
+        let abandoned: URL
+        do {
+            let roots = SelfTestRoots()
+            abandoned = try roots.make(in: test.root, keep: false)
+            let file = abandoned.appendingPathComponent("payload")
+            try Data([1]).write(to: file, options: .atomic)
+            #expect(throws: CocoaError.self) {
+                try roots.remove(abandoned) { _ in throw CocoaError(.fileWriteNoPermission) }
+            }
+            #expect(FileManager.default.fileExists(atPath: file.path))
+        }
+        _ = try SelfTestRoots().make(in: test.root, keep: false)
+        #expect(!FileManager.default.fileExists(atPath: abandoned.path))
+    }
+
     @Test func nextSelfTestOnlyReclaimsAbandonedDisposableRoots() throws {
         let test = try SelfTestFixture(); defer { test.remove() }
         let active = SelfTestRoots()
@@ -129,9 +146,13 @@ struct SelfTestTests {
         let result = await test.run()
         #expect(result.exitCode == 1)
         #expect(result.summary.failedSteps == ["engine"])
-        #expect(test.engine.helloCancelled)
         #expect(start.duration(to: .now) >= .seconds(20))
         #expect(start.duration(to: .now) < .seconds(22))
+        let acknowledgement = ContinuousClock.now.advanced(by: .seconds(1))
+        while !test.engine.helloCancelled && ContinuousClock.now < acknowledgement {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(test.engine.helloCancelled)
         #expect(test.output.lines.contains { $0.contains("step budget of 20 s exceeded") })
         #expect(!FileManager.default.fileExists(atPath: test.runRoot.path))
     }

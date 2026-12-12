@@ -128,6 +128,37 @@ struct ProcessTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: area.output.path).isEmpty)
     }
 
+    @Test func slowExitObserverDoesNotBlockAnotherHelpersDeadline() async throws {
+        let first = try TestArea(), second = try TestArea()
+        defer { first.remove(); second.remove() }
+        let held = Locked(false), release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        var slow = first.configuration("hello_ok")
+        slow.timeouts.hello = .milliseconds(200)
+        slow.processObserver = { event in
+            if case .exited = event {
+                held.update { $0 = true }
+                _ = release.wait(timeout: .now() + 4)
+            }
+        }
+        let firstClient = EngineClient(configuration: slow)
+        let blocked = Task { try await firstClient.hello() }
+        try await eventually { held.read() }
+        var other = second.configuration("hello_slow")
+        other.timeouts.hello = .milliseconds(500)
+        let secondClient = EngineClient(configuration: other)
+        let timed = Task { try await secondClient.hello() }
+        let end = ContinuousClock.now.advanced(by: .seconds(2))
+        while !second.recorded().contains("TERM") && ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let terminated = second.recorded().contains("TERM")
+        release.signal()
+        _ = await blocked.result
+        _ = await timed.result
+        #expect(terminated)
+    }
+
     @Test func timeoutsTerminateTheHelper() async throws {
         let area = try TestArea()
         defer { area.remove() }

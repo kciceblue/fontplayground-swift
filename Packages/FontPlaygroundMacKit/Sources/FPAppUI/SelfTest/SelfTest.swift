@@ -68,7 +68,7 @@ public enum SelfTest {
                 return try Data(contentsOf: url)
             },
             temporaryRoot: { try roots.make(in: FileManager.default.temporaryDirectory, keep: keep) },
-            helperProcessIDs: childProcessIDs, injectedFailure: injected)
+            helperProcessIDs: childProcessIDs, removeTemporaryRoot: { try roots.remove($0) }, injectedFailure: injected)
     }
 
     private static func childProcessIDs() -> Set<Int32> {
@@ -111,6 +111,17 @@ final class SelfTestRoots: Sendable {
         return root
     }
 
+    func remove(_ root: URL, removeChild: (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }) throws
+    {
+        // Retain the lease marker until all payloads are gone, including nested output.
+        // A failed or interrupted removal can then be resumed by the next self-test.
+        let manager = FileManager.default
+        for name in try manager.contentsOfDirectory(atPath: root.path) where name != marker {
+            try removeChild(root.appendingPathComponent(name))
+        }
+        try manager.removeItem(at: root)
+    }
+
     private func sweep(in parent: URL) {
         do {
             let names = try FileManager.default.contentsOfDirectory(atPath: parent.path)
@@ -136,7 +147,7 @@ final class SelfTestRoots: Sendable {
                     continue
                 }
                 defer { close(descriptor) }
-                do { try FileManager.default.removeItem(at: root) } catch {
+                do { try remove(root) } catch {
                     AppLog.selfTest.error(
                         "Couldn't remove an abandoned self-test folder: \(error.localizedDescription, privacy: .public)"
                     )

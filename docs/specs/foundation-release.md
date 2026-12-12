@@ -1259,6 +1259,7 @@ Checked with the reference engine: Georgia covers `latin` 715, `greek` 72, `cyri
 | `overallDeadlineIncludesSetupAndRemovesALateRoot` | a held temporary-root provider cannot block the overall deadline; a root created after timeout is subsequently removed without late output |
 | `cleanupCannotExtendAnOverallTimeoutByFiveSeconds` | a held cleanup closure times out after the capped grace, reports cleanup failure without changing exit 4, and may remove the root later without output |
 | `nextSelfTestOnlyReclaimsAbandonedDisposableRoots` | the live launcher exits immediately after the summary. A later self-test can reclaim abandoned UUID roots with an unlocked cleanup marker. Active runs hold an exclusive lock. Kept roots have no marker and symlink roots are ignored. |
+| `interruptedRootRemovalRetainsTheMarkerForTheNextRun` | both normal cleanup and recovery remove the payload before the marker, so an interrupted deletion can be resumed |
 | `tooling14BlockedProcessLookupStillCancelsTheWorker` | a held synchronous PID lookup cannot delay cancellation of the separate forge consumer; the helper is cancelled while the lookup remains blocked |
 | `deadlineRaceHandlesCancellationBeforeContinuationInstallation` | 200 immediately cancelled races resume exactly once with cancellation and do not wait for their 60-second work/timers |
 | `usageErrors` | `--self-test-timeout abc`, `--self-test-timeout 5` and `--self-test-bogus` → exit 2 |

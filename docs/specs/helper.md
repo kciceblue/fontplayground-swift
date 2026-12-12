@@ -1279,7 +1279,7 @@ The embedded runtime wins over `FP_ENGINE_PYTHON` (architecture §3: "debug buil
    - The existing `scan` and `forge` streams remain available. Resource owners use the `EngineRunning.startHello`, `startScan` and `startForge` requirements and `EngineOperation.consume`. It calls `cancelAndWait()` on early failure or cancellation, including cancellation while handling an event. The catalog, build controller, self-test and CLI await cleanup before returning or releasing output files.
    - Stream-only engines use the default forwarding task. Wrappers of a process-backed engine forward its operation and cleanup handle.
 10. **Timeouts.**
-    - A serial Dispatch queue drives a single deadline timer per helper and the separate termination and EOF grace timers.
+    - Each helper owns a serial Dispatch queue for its deadline, termination and EOF grace timers. A blocked observer on one run cannot delay other runs' deadlines.
     - `hello` and `forge` use a whole-run deadline. Each scan line updates the last activity instant under the run lock. The watchdog reschedules itself for the remaining idle interval when it fires early.
     - On expiry the client marks the run timed out and starts the termination sequence.
 
