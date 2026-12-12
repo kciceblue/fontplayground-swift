@@ -11,12 +11,18 @@ import Testing
         let rig = try ShellRig()
         let model = AppModel(services: rig.services)
         defer { model.prepareForTermination() }
-        var drained = false
+        var ready = false, drained = false
         model.helloTask = Task {
-            while !Task.isCancelled { await Task.yield() }
+            await withTaskCancellationHandler {
+                ready = true
+                while !Task.isCancelled { await Task.yield() }
+            } onCancel: {
+                #expect(!Thread.isMainThread)
+            }
             await Task.yield()
             drained = true
         }
+        while !ready { await Task.yield() }
         await model.stopCatalog()
         #expect(drained)
     }

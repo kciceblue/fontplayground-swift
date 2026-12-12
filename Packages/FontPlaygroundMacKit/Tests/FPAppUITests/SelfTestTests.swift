@@ -6,6 +6,20 @@ import Testing
 @testable import FPAppUI
 
 struct SelfTestTests {
+    @Test func nextSelfTestOnlyReclaimsAbandonedDisposableRoots() throws {
+        let test = try SelfTestFixture(); defer { test.remove() }
+        let active = SelfTestRoots()
+        let running = try active.make(in: test.root, keep: false)
+        defer { withExtendedLifetime(active) {} }
+        let kept = try SelfTestRoots().make(in: test.root, keep: true)
+        let abandoned = try SelfTestRoots().make(in: test.root, keep: false)
+        let alias = test.root.appendingPathComponent("fp-self-test-\(UUID())")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: kept)
+        let next = try SelfTestRoots().make(in: test.root, keep: false)
+        for root in [running, kept, next, alias] { #expect(FileManager.default.fileExists(atPath: root.path)) }
+        #expect(!FileManager.default.fileExists(atPath: abandoned.path))
+    }
+
     @Test func passesWithAHealthyFakeEngine() async throws {
         let test = try SelfTestFixture(); defer { test.remove() }
         let result = await test.run()
