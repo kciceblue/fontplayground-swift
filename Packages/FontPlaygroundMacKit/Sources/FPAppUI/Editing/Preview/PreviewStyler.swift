@@ -144,9 +144,13 @@ import os
             }
             return result
         }
+        // The missing fill is a low-contrast tint, so missing runs also get a high-contrast shape cue (ui-shell.md
+        // §S9). The underline is thick so it never reads as a thin dashed underline used to mark something else.
+        // Restyles, edits and the size-only and colour-only reapply paths all read this one dictionary.
         missing = [
             .font: fonts[0], .foregroundColor: NSColor.textColor, .backgroundColor: MixPalette.missingBackground,
-            .paragraphStyle: paragraph,
+            .underlineStyle: NSUnderlineStyle([.thick, .patternDash]).rawValue,
+            .underlineColor: MixPalette.missingUnderline, .paragraphStyle: paragraph,
         ]
         textView?.typingAttributes = attributes[0]
     }

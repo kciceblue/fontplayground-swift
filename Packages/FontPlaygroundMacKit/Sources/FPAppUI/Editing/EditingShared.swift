@@ -53,6 +53,7 @@ public struct BuiltFontPreview: Equatable {
     }
     public static func colour(forMaterialAt index: Int) -> NSColor { colours[((index % 4) + 4) % 4] }
     public static let missingBackground = dynamic(name: "FPMissingBackground", value: missingHex)
+    public static let missingUnderline = dynamic(name: "FPMissingUnderline", value: missingUnderlineHex)
     public static let cardStroke = dynamic(name: "FPCardStroke", value: cardStrokeHex)
     public static let warningText = dynamic(name: "FPWarningText", value: warningHex)
     public static let successText = dynamic(name: "FPSuccessText", value: successHex)
@@ -69,6 +70,9 @@ public struct BuiltFontPreview: Equatable {
     }
     nonisolated public static func missingHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
         [0xffb3b3, 0x7a2e2e, 0xff8a8a, 0xa32b2b][column(dark: dark, contrast: increasedContrast)]
+    }
+    nonisolated public static func missingUnderlineHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
+        [0xb91c1c, 0xff7a7a, 0x7a0a0a, 0xffc2c2][column(dark: dark, contrast: increasedContrast)]
     }
     nonisolated public static func cardStrokeHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
         [0xc6c6c8, 0x3a3a3c, 0x6e6e73, 0x98989d][column(dark: dark, contrast: increasedContrast)]

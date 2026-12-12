@@ -38,8 +38,11 @@ import Testing
                     #expect(ratio(foreground, groupedBackground) >= (contrast ? 7 : 4.5))
                 }
                 let missing = MixPalette.missingHex(dark: dark, increasedContrast: contrast)
+                let missingUnderline = MixPalette.missingUnderlineHex(dark: dark, increasedContrast: contrast)
                 #expect(ratio(missing, dark ? 0xffffff : 0x000000) >= 7)
                 #expect(ratio(missing, background) >= (contrast ? 2.2 : 1.6))
+                #expect(ratio(missingUnderline, background) >= (contrast ? 7 : 4.5))
+                #expect(ratio(missingUnderline, missing) >= (contrast ? 4.5 : 3))
                 #expect(
                     ratio(MixPalette.cardStrokeHex(dark: dark, increasedContrast: contrast), background)
                         >= (contrast ? 3 : 1.4))
@@ -66,7 +69,10 @@ import Testing
                     MixPalette.colour(forMaterialAt: 1),
                     MixPalette.hex(forMaterialAt: 1, dark: dark, increasedContrast: contrast)
                 ), (MixPalette.missingBackground, MixPalette.missingHex(dark: dark, increasedContrast: contrast)),
-                (MixPalette.cardStroke, MixPalette.cardStrokeHex(dark: dark, increasedContrast: contrast)),
+                (
+                    MixPalette.missingUnderline,
+                    MixPalette.missingUnderlineHex(dark: dark, increasedContrast: contrast)
+                ), (MixPalette.cardStroke, MixPalette.cardStrokeHex(dark: dark, increasedContrast: contrast)),
                 (MixPalette.warningText, MixPalette.warningHex(dark: dark, increasedContrast: contrast)),
                 (MixPalette.successText, MixPalette.successHex(dark: dark, increasedContrast: contrast)),
                 (MixPalette.errorText, MixPalette.errorHex(dark: dark, increasedContrast: contrast)),
