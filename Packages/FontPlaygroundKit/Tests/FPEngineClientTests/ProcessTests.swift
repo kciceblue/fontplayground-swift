@@ -368,6 +368,23 @@ struct ProcessTests {
         #expect(area.recorded().components(separatedBy: "argv:hello").count == 2)
     }
 
+    @Test func cancelledDirectHelloOperationWaitsForExit() async throws {
+        let area = try TestArea()
+        defer { area.remove() }
+        let seen = Locked<[EngineProcessEvent]>([])
+        var configuration = area.configuration("hello_slow")
+        configuration.processObserver = { event in seen.update { $0.append(event) } }
+        let client: any EngineRunning = EngineClient(configuration: configuration)
+        let run = client.startHello()
+        try await eventually { area.recorded().contains("argv:hello") }
+        await run.cancelAndWait()
+        guard case .exited(let pid, _, _) = seen.read().last else {
+            Issue.record("Cleanup must await the direct hello")
+            return
+        }
+        #expect(!Signals.isAlive(pid))
+    }
+
     @Test func lastOperationWaitsForHelloExitOnCancellation() async throws {
         let area = try TestArea()
         defer { area.remove() }

@@ -7,6 +7,19 @@ import Testing
 @testable import FPAppUI
 
 @MainActor struct LaunchTests {
+    @Test func native7ShutdownWaitsForLaunchHello() async throws {
+        let rig = try ShellRig()
+        let model = AppModel(services: rig.services)
+        defer { model.prepareForTermination() }
+        var drained = false
+        model.helloTask = Task {
+            while !Task.isCancelled { await Task.yield() }
+            await Task.yield()
+            drained = true
+        }
+        await model.stopCatalog()
+        #expect(drained)
+    }
     @Test func startReturnsBeforeScanFinishes() async throws {
         let rig = try ShellRig(), m = AppModel(services: rig.services); defer { m.prepareForTermination() }
         await m.start();

@@ -134,7 +134,8 @@ private actor SelfTestState {
             let budget: Duration = exitCode == 4 ? .milliseconds(1500) : .seconds(SelfTestStep.cleanup.budget)
             let detail: [String: String] = try await selfTestDeadline(budget) {
                 await stop?()
-                try Task.checkCancellation()
+                // A timed-out cleanup still owns its root. Complete removal after a late drain, without
+                // publishing another step or summary.
                 return try await selfTestDetached {
                     if dependencies.injectedFailure == "cleanup" { throw SelfTestFailure("injected") }
                     if options.keepTemporaryFiles { return ["root": root.path] }
@@ -206,7 +207,10 @@ private actor SelfTestState {
                 throw SelfTestFailure("an embedded font engine is required", exitCode: 3)
             }
             guard let engine else { throw SelfTestFailure("font engine not found", exitCode: 3) }
-            let hello = try await engine.hello()
+            let probe = try await start { engine.startHello() }
+            var response: EngineHello?
+            try await probe.consume { response = $0 }
+            guard let hello = response else { throw SelfTestFailure("engine check stopped without a result") }
             try checkActive(); engineVersion = hello.fpengineVersion
             return ["kind": kind?.rawValue ?? "none", "version": engineVersion]
         case .recipe:

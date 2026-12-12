@@ -277,7 +277,13 @@ extension AppModel {
     /// reply (QuitCoordinator); the unstructured call in `prepareForTermination` is only a fallback.
     public func stopCatalog() async {
         let catalog = services.catalog
-        await catalog.cancelRefresh(); await catalog.stopObservingSystemChanges()
+        // The launch probe owns a separate hello process. AppKit must not exit during its grace period.
+        let probe = helloTask
+        probe?.cancel()
+        launchTask?.cancel()
+        await catalog.stopObservingSystemChanges()
+        await catalog.cancelRefresh()
+        await probe?.value
     }
     public func prepareForTermination() {
         terminated = true

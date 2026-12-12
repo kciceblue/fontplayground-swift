@@ -47,11 +47,11 @@ public enum SelfTest {
             engine: { temporary in
                 let launch = try EngineLaunch.resolve(environment: environment)
                 return (
-                    // Only the headless watchdog has a 1.5 s cleanup budget, including the 1 s EOF grace.
+                    // The headless budget covers terminal linger, SIGTERM grace and a 1 s inherited-pipe wait.
                     EngineClient(
                         configuration: .init(
                             launch: launch, temporaryDirectory: temporary,
-                            timeouts: .init(terminationGrace: .milliseconds(350)))),
+                            timeouts: .init(terminationGrace: .milliseconds(150)))),
                     launch.source == .bundled ? .embedded : .dev
                 )
             },

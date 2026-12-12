@@ -47,6 +47,25 @@ public struct EngineOperation<Event: Sendable>: Sendable {
 }
 
 extension EngineRunning {
+    /// In-process doubles can ignore cancellation. Process owners override this to join their child.
+    public func startHello() -> EngineOperation<EngineHello> { helloOperation(waitForExit: false) }
+
+    fileprivate func helloOperation(waitForExit: Bool) -> EngineOperation<EngineHello> {
+        let (events, continuation) = AsyncThrowingStream<EngineHello, any Error>.makeStream()
+        let worker = Task {
+            do {
+                try Task.checkCancellation()
+                continuation.yield(try await hello())
+                continuation.finish()
+            } catch { continuation.finish(throwing: error) }
+        }
+        continuation.onTermination = { _ in worker.cancel() }
+        return EngineOperation(events: events) {
+            worker.cancel()
+            if waitForExit { await worker.value }
+        }
+    }
+
     public func startScan(files: [String], maxWorkers: Int?) -> EngineOperation<ScanEvent> {
         EngineOperation(forwarding: scan(files: files, maxWorkers: maxWorkers))
     }
@@ -77,6 +96,8 @@ public final class EngineClient: EngineRunning {
         self.init(configuration: .init(launch: try EngineLaunch.resolve(), temporaryDirectory: temporaryDirectory))
     }
 
+    public func startHello() -> EngineOperation<EngineHello> { helloOperation(waitForExit: true) }
+
     public func hello() async throws -> EngineHello {
         let value = try await performHello()
         await gate.record(value)
@@ -84,6 +105,7 @@ public final class EngineClient: EngineRunning {
     }
 
     fileprivate func performHello() async throws -> EngineHello {
+        try Task.checkCancellation()
         let control = RunControl()
         let value: EngineHello? = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in

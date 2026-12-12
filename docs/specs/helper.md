@@ -1276,7 +1276,7 @@ The embedded runtime wins over `FP_ENGINE_PYTHON` (architecture §3: "debug buil
      - for `forge`, remove `<dir of output_path>/.fpengine-<pid>-*.partial.ttf`.
    - Never remove `output_path` itself.
 9. **Cancellation.** `HelperRun.cancel()` requests termination and returns immediately. After exit, the cleanup queue removes partial files and signals `waitUntilFinished()` and stream completion. An unfolding iterator waiting for an event requests cancellation through a task cancellation handler and drains to completion. Dropping the stream requests cancellation asynchronously. During hello verification a cancelled caller withdraws from the shared gate.
-   - The existing `scan` and `forge` streams remain available. Resource owners use the `EngineRunning.startScan` and `startForge` requirements and `EngineOperation.consume`. It calls `cancelAndWait()` on early failure or cancellation, including cancellation while handling an event. The catalog, build controller, self-test and CLI await cleanup before returning or releasing output files.
+   - The existing `scan` and `forge` streams remain available. Resource owners use the `EngineRunning.startHello`, `startScan` and `startForge` requirements and `EngineOperation.consume`. It calls `cancelAndWait()` on early failure or cancellation, including cancellation while handling an event. The catalog, build controller, self-test and CLI await cleanup before returning or releasing output files.
    - Stream-only engines use the default forwarding task. Wrappers of a process-backed engine forward its operation and cleanup handle.
 10. **Timeouts.**
     - A serial Dispatch queue drives a single deadline timer per helper and the separate termination and EOF grace timers.

@@ -199,6 +199,25 @@ struct SelfTestTests {
         #expect(!FileManager.default.fileExists(atPath: test.runRoot.path))
     }
 
+    @Test func lateHelperDrainStillRemovesTheRootWithoutLateOutput() async throws {
+        let test = try SelfTestFixture(mode: .hang); defer { test.remove() }
+        let gate = SelfTestHeldDependency(); defer { gate.release() }
+        let engine = DelayedCleanupEngine(base: test.engine, gate: gate)
+        var dependencies = test.dependencies
+        dependencies.engine = { _ in (engine, .embedded) }
+        let result = await test.run(options: .init(timeout: .milliseconds(500)), dependencies: dependencies)
+        #expect(result.exitCode == 4 && gate.entered)
+        #expect(FileManager.default.fileExists(atPath: test.runRoot.path))
+        let lines = test.output.lines
+        gate.release()
+        let end = ContinuousClock.now.advanced(by: .seconds(3))
+        while FileManager.default.fileExists(atPath: test.runRoot.path) && ContinuousClock.now < end {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!FileManager.default.fileExists(atPath: test.runRoot.path))
+        #expect(test.output.lines == lines)
+    }
+
     @Test func cleanupCannotExtendAnOverallTimeoutByFiveSeconds() async throws {
         let test = try SelfTestFixture(mode: .hang); defer { test.remove() }
         let gate = SelfTestHeldDependency(); defer { gate.release() }
@@ -338,7 +357,11 @@ private final class DelayedCleanupEngine: EngineRunning, @unchecked Sendable {
     private let lock = NSLock()
     private var done = false
     var drained: Bool { lock.withLock { done } }
-    init(base: SelfTestFakeEngine) { self.base = base }
+    let gate: SelfTestHeldDependency?
+    init(base: SelfTestFakeEngine, gate: SelfTestHeldDependency? = nil) {
+        self.base = base
+        self.gate = gate
+    }
     func hello() async throws -> EngineHello { try await base.hello() }
     func scan(files: [String]) -> AsyncThrowingStream<ScanEvent, any Error> { base.scan(files: files) }
     func forge(_ request: ForgeRequest) -> AsyncThrowingStream<ForgeEvent, any Error> { base.forge(request) }
@@ -346,7 +369,13 @@ private final class DelayedCleanupEngine: EngineRunning, @unchecked Sendable {
         let run = base.startForge(request)
         return EngineOperation(events: run.events) { [self] in
             await run.cancelAndWait()
-            await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
+            if let gate {
+                await withCheckedContinuation { continuation in
+                    DispatchQueue.global().async { gate.hold { continuation.resume() } }
+                }
+            } else {
+                await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
+            }
             lock.withLock { done = true }
         }
     }

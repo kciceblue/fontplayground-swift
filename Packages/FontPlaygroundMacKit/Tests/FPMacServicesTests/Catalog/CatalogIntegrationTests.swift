@@ -12,6 +12,7 @@ actor CountingCatalogEngine: EngineRunning {
     init(_ base: any EngineRunning) { self.base = base }
     func hello() async throws -> EngineHello { try await base.hello() }
     private func count() { scanCalls += 1 }
+    nonisolated func startHello() -> EngineOperation<EngineHello> { base.startHello() }
     nonisolated func startScan(files: [String], maxWorkers: Int?) -> EngineOperation<ScanEvent> {
         let operation = base.startScan(files: files, maxWorkers: maxWorkers)
         let stream = AsyncThrowingStream<ScanEvent, any Error> { continuation in
