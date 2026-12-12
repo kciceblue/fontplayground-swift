@@ -3,6 +3,8 @@ import re
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from fpengine.face import read_faces
 from fpengine.records import (
     FACE_RECORD_KEYS,
@@ -199,3 +201,37 @@ def test_face_record_derives_hand_built_names_and_counts() -> None:
     record = face_record(fake_face(cps("aΩ一")))
     assert record["full_name"] == "Fake Regular"
     assert record["group_counts"] == {"latin": 1, "greek": 1, "han": 1}
+
+
+def test_face_from_dict_and_record_canonicalize_non_canonical_ranges(font_dir: Path) -> None:
+    (face,) = read_faces(font_dir / "V.ttf")
+    assert face.codepoint_ranges == ((97, 98),)
+
+    record = face_record(face)
+    record["coverage"] = [[98, 98], [97, 97], [97, 98], [100, 99]]
+    from_rec = face_from_record(record)
+    assert from_rec == face and hash(from_rec) == hash(face)
+    assert from_rec.codepoint_ranges == ((97, 98),)
+    assert "codepoints" not in from_rec.__dict__
+
+    encoded = face_to_dict(face)
+    assert "codepoint_ranges" not in encoded
+    encoded["codepoints"] = [[98, 98], [97, 97]]
+    from_dict = face_from_dict(encoded)
+    assert from_dict == face and hash(from_dict) == hash(face)
+    assert from_dict.codepoint_ranges == ((97, 98),)
+    assert "codepoints" not in from_dict.__dict__
+
+
+@pytest.mark.parametrize("coverage", [[[97.5, 98]], [["9", "10"]], [[97, None]]])
+def test_face_from_record_and_dict_reject_non_integer_coverage(font_dir: Path, coverage) -> None:
+    # Coercing or comparing these would silently change coverage; expand() raised for them too.
+    (face,) = read_faces(font_dir / "V.ttf")
+    record = face_record(face)
+    record["coverage"] = coverage
+    with pytest.raises(TypeError):
+        face_from_record(record)
+    encoded = face_to_dict(face)
+    encoded["codepoints"] = coverage
+    with pytest.raises(TypeError):
+        face_from_dict(encoded)
