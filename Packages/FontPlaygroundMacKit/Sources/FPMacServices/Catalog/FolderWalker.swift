@@ -51,6 +51,7 @@ struct WalkedFile: Hashable, Sendable {
 }
 struct WalkResult: Sendable {
     var stampedFiles: [WalkedFile] = []
+    var fontDirectories: [String: DiscoveredFileStamp] = [:]
     var files: [URL] { stampedFiles.map(\.url) }
     var rootStamp: DiscoveredFileStamp? = nil
     var skipped: [(url: URL, reason: SkipReason)] = []
@@ -171,6 +172,7 @@ struct FolderWalker: Sendable {
                         continue
                     }
                     if MacServicesConstants.fontExtensions.contains(ext) {
+                        result.fontDirectories[directory.path] = stamp
                         result.stampedFiles.append(.init(url: url, stamp: entryStamp))
                     } else if MacServicesConstants.unsupportedFontExtensions.contains(ext) {
                         result.skipped.append((url, .unsupportedFormat))

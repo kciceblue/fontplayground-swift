@@ -523,6 +523,50 @@ struct CatalogStoreTests {
         _ = try f.stub("A.ttf")
         #expect(try await store.noteInstalled(file).counts.disabledFaces == 1)
     }
+    @Test func replacingWalkedPathDropsWinningRegistrySymlinkAndUpdatesItsDisabledState() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf")
+        let alias = f.root.appendingPathComponent("A.ttf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file)
+        f.registry.files = [.init(path: alias.path, postscriptNames: ["Stub-A"])]
+        f.registry.faces = [.init(postscriptName: "Stub-A", path: alias.path, priority: 100, enabled: false)]
+        let store = await f.store()
+        let first = try await store.refresh(.incremental)
+        #expect(first.faces.map(\.path) == [alias.path])
+        try FileManager.default.moveItem(at: file, to: f.root.appendingPathComponent("original.ttf"))
+        _ = try f.stub("A.ttf")
+        let installed = try await store.noteInstalled(file)
+        #expect(installed.faces.map(\.path) == [file.path])
+        #expect(installed.counts.files == 1 && installed.counts.disabledFaces == 1)
+        #expect(await store.retainedPaths == [file.path])
+        #expect(try f.entries()[alias.path] == nil)
+        _ = try await store.refresh(.incremental)
+        try FileManager.default.removeItem(at: file)
+        let removed = await store.noteRemoved(file)
+        #expect(removed.faces.isEmpty && removed.counts.disabledUnlocated == 1)
+    }
+    @Test(arguments: [false, true]) func vanishedDuringLaterWalkCannotHitCache(registered: Bool) async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("sub/A.ttf")
+        let later = f.root.appendingPathComponent("Later")
+        try FileManager.default.createDirectory(at: later, withIntermediateDirectories: true)
+        if registered {
+            f.registry.files = [.init(path: file.path, postscriptNames: ["Stub-A"])]
+            f.registry.faces = [.init(postscriptName: "Stub-A", path: file.path, priority: 100, enabled: false)]
+        }
+        let store = await f.store()
+        await store.setExtraFolders([f.fonts, later])
+        #expect(try await store.refresh(.incremental).counts.files == 1)
+        await store.setStatPath { path in
+            if path == later.path { try? FileManager.default.removeItem(at: file) }
+            return FolderWalker.defaultStat(path)
+        }
+        let result = try await store.refresh(.incremental)
+        #expect(result.isComplete && result.faces.isEmpty)
+        #expect(result.counts.files == 0 && result.counts.unreadableFiles == 1)
+        #expect(result.issues.contains(.unreadable(path: file.path, code: "not_found", message: "File not found.")))
+        #expect(try f.entries()[file.path] == nil)
+    }
     @Test func replacementAndCancelledRescanRevalidateRegistryAlias() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let file = try f.stub("A.ttf")

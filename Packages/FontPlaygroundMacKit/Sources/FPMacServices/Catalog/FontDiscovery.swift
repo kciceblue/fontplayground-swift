@@ -19,6 +19,11 @@ final class PathStatCache: @unchecked Sendable {
     init(statPath: @escaping FolderWalker.StatFunction = FolderWalker.defaultStat) {
         self.statPath = statPath
     }
+    func invalidate(_ paths: Set<String>) {
+        lock.withLock {
+            for path in paths { entries.removeValue(forKey: path) }
+        }
+    }
     func stat(_ path: String) -> PathStatResult {
         if let cached = lock.withLock({ entries[path] }) { return cached }
         let value = statPath(path)
@@ -31,6 +36,7 @@ struct DiscoveredFile: Hashable, Sendable {
     var origin: FaceOrigin
     var stamp: DiscoveredFileStamp
     var registeredPostscriptNames: [String]
+    var alternatePaths: Set<String> = []
 }
 struct DiscoveryResult: Sendable {
     var files: [DiscoveredFile] = []
@@ -65,11 +71,23 @@ struct FontDiscovery: Sendable {
         let walker = FolderWalker(homeDirectory: configuration.homeDirectory) { path in
             reused.contains(path) ? cache.stat(path) : statPath(path)
         }
+        var fontDirectories: [String: DiscoveredFileStamp] = [:]
         for (folder, report) in configuration.standardFolders.map({ ($0, false) }) + extraFolders.map({ ($0, true) }) {
             let walked = walker.walk(folder, reportMissingRoot: report)
+            fontDirectories.merge(walked.fontDirectories) { first, _ in first }
             candidates += walked.stampedFiles.map { ($0.url, [], $0.stamp) }
             result.skipped += walked.skipped.map { ($0.url.path, $0.reason) }
             result.issues += walked.issues
+        }
+        // Earlier roots can change during a long walk. Revalidate only affected paths, including
+        // their registry entries, before trusting a cached stamp for a file that may be gone.
+        let changed = Set(fontDirectories.compactMap { path, stamp in statPath(path).stamp != stamp ? path : nil })
+        var invalidated: Set<String> = []
+        if !changed.isEmpty {
+            for candidate in candidates where changed.contains(candidate.url.deletingLastPathComponent().path) {
+                invalidated.insert(candidate.url.path)
+            }
+            cache.invalidate(invalidated)
         }
         var registeredIDs: Set<DiscoveredFileStamp.Identity> = []
         var positions: [DiscoveredFileStamp.Identity: Int] = [:]
@@ -77,7 +95,9 @@ struct FontDiscovery: Sendable {
         var failed: Set<String> = []
         for candidate in candidates {
             let path = candidate.url.path
-            let outcome = candidate.walkedStamp.map(PathStatResult.regular) ?? cache.stat(path)
+            let outcome =
+                invalidated.contains(path)
+                ? cache.stat(path) : candidate.walkedStamp.map(PathStatResult.regular) ?? cache.stat(path)
             guard case .regular(let stamp) = outcome else {
                 // A listed path can vanish, lose access or stop being a file before this stat; a refresh must say
                 // so rather than prune its faces silently.
@@ -95,6 +115,7 @@ struct FontDiscovery: Sendable {
             }
             if candidate.walkedStamp == nil { registeredIDs.insert(stamp.identity) }
             if let index = positions[stamp.identity] {
+                if result.files[index].path != path { result.files[index].alternatePaths.insert(path) }
                 var seen = Set(result.files[index].registeredPostscriptNames)
                 result.files[index].registeredPostscriptNames += candidate.names.filter { seen.insert($0).inserted }
                 continue

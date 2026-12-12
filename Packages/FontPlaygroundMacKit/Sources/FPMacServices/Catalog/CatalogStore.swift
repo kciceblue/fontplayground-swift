@@ -14,7 +14,9 @@ public actor CatalogStore: FontCataloging {
         var registryIdentities: [String: CachedFileIdentity] = [:]
         mutating func refreshIdentities(paths: Set<String>, installed: DiscoveredFile? = nil) {
             var oldIDs = Set(paths.compactMap { registryIdentities[$0]?.identity })
-            for file in files where paths.contains(file.path) { oldIDs.insert(file.stamp.identity) }
+            for file in files where paths.contains(file.path) || !paths.isDisjoint(with: file.alternatePaths) {
+                oldIDs.insert(file.stamp.identity)
+            }
             for (path, cached) in registryIdentities {
                 if let installed, path == installed.path {
                     registryIdentities[path] = .found(installed.stamp.identity)
@@ -394,9 +396,16 @@ public actor CatalogStore: FontCataloging {
                     files: [file], errors: [path: .init(code: "helper_failed", message: String(describing: error))])
             }
         }
-        let replaced = Set(working.files.filter { $0.stamp.identity == stamp.identity || $0.path == path }.map(\.path))
+        // Discovery may retain a registry symlink instead of this path. Follow it again: a
+        // symlink follows a replacement, whereas a hard link can still name the old file.
+        let replaced = Set(
+            working.files.filter { old in
+                old.stamp.identity == stamp.identity || old.path == path
+                    || (old.alternatePaths.contains(path) && DiscoveredFileStamp(old.path)?.identity == stamp.identity)
+            }.map(\.path))
         working.refreshIdentities(paths: replaced.union([path]), installed: file)
         working.files.removeAll { replaced.contains($0.path) }
+        cache?.removeValues(forKeys: replaced.subtracting([path]))
         // Review L4: the same file found earlier under another path must not leave that path's records behind.
         for old in replaced where old != path {
             working.faces.removeValue(forKey: old); working.errors.removeValue(forKey: old)
@@ -410,7 +419,10 @@ public actor CatalogStore: FontCataloging {
     public func noteRemoved(_ fileURL: URL) async -> CatalogSnapshot {
         while let active { await active.value }
         let path = fileURL.standardizedFileURL.path, identity = DiscoveredFileStamp(fileURL.path)?.identity
-        let removed = working.files.filter { $0.path == path || (identity != nil && $0.stamp.identity == identity) }
+        let removed = working.files.filter { old in
+            old.path == path || old.stamp.identity == identity
+                || (old.alternatePaths.contains(path) && DiscoveredFileStamp(old.path) == nil)
+        }
         let paths = Set(removed.map(\.path))
         working.refreshIdentities(paths: paths.union([path]))
         working.files.removeAll { paths.contains($0.path) }
