@@ -419,7 +419,7 @@ public actor CatalogStore: FontCataloging {
                 case .other:
                     working.skipUnsupported(file)
                 case .unreadable(let code):
-                    working.folderIssues.append(FontDiscovery.discoveryFailure(file.path, status: -1, errno: code))
+                    working.reportChange(file.path, outcome: .failed(status: -1, errno: code))
                 }
             }
             var initial = previous
@@ -528,6 +528,9 @@ public actor CatalogStore: FontCataloging {
             }
             // A confirmed format skip supersedes the old face at this path
             // just as a completed scan does. Never retain both incarnations.
+            // This is targeted invalidation, not pruning. Even with no complete
+            // batches a later size/mtime hit must not restore a rejected font.
+            let invalidated = cache?.removeValues(forKeys: working.unsupported.values.flatMap(\.orderedPaths)) ?? 0
             let resolved = finished + working.unsupported.values
             let finishedPaths = Set(resolved.map(\.path))
             let recoveredIDs = Set(resolved.map(\.stamp.identity))
@@ -548,7 +551,7 @@ public actor CatalogStore: FontCataloging {
             }
             working.reconcileRegistrations(using: probes)
             publish(buildSnapshot(complete: false, activity: .idle))
-            if !completed.isEmpty && cache?.isDirty == true { saveCache() }
+            if (!completed.isEmpty || invalidated > 0) && cache?.isDirty == true { saveCache() }
             throw CancellationError()
         } catch {
             working = oldWorking; cache = oldCache
@@ -825,6 +828,9 @@ public actor CatalogStore: FontCataloging {
         for file in working.records {
             for spelling in file.orderedPaths { known[Data(spelling.utf8)] = file.stamp.identity }
         }
+        // A refresh between Trash and the install note can already have
+        // reduced the registry's spelling to a missing-path issue.
+        let candidates = Set(known.keys).union(working.registryIssues.keys).union(working.transientIssues.keys)
         var result: Set<Data> = []
         for url in urls {
             let path = url.standardized.path(percentEncoded: false)
@@ -835,8 +841,8 @@ public actor CatalogStore: FontCataloging {
                 continue
             }
             let oldID = working.registryIdentities[path]?.identity ?? known[key]
-            for (candidate, identity) in known where candidate != key {
-                if let oldID, oldID != identity { continue }
+            for candidate in candidates where candidate != key {
+                if let oldID, let identity = known[candidate], oldID != identity { continue }
                 let alias = String(decoding: candidate, as: UTF8.self) as NSString
                 guard alias.lastPathComponent == name,
                     case .directory(let folder) = probes.stat(alias.deletingLastPathComponent),

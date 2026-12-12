@@ -189,13 +189,20 @@ struct CatalogStoreTests {
         let good = try f.stub("A.ttf"), locked = try f.stub("Locked.ttf")
         let short = try f.stub("Short.ttf", bytes: Data([0, 1]))
         #expect(chmod(locked.path, 0) == 0); defer { chmod(locked.path, 0o600) }
-        let snapshot = try await f.store().refresh(.incremental)
+        let store = await f.store()
+        let snapshot = try await store.refresh(.incremental)
         #expect(
             snapshot.issues.contains(.unreadable(path: locked.path, code: "io_error", message: "Permission denied.")))
         #expect(!snapshot.issues.contains(.skipped(path: locked.path, reason: .unsupportedFormat)))
         #expect(snapshot.issues.contains(.skipped(path: short.path, reason: .unsupportedFormat)))
         #expect(snapshot.counts.unreadableFiles == 1 && snapshot.counts.skippedFiles == 1)
         #expect(await f.engine.calls == [[good.path]])
+        #expect(chmod(locked.path, 0o600) == 0)
+        #expect(try await store.noteInstalled(locked).counts.unreadableFiles == 0)
+        #expect(chmod(locked.path, 0) == 0)
+        #expect(try await store.refresh(.full).counts.unreadableFiles == 1)
+        try FileManager.default.removeItem(at: locked)
+        #expect(await store.noteRemoved(locked).counts.unreadableFiles == 0)
     }
     @Test("Review L2: a cancelled queued refresh does not run") func reviewL2CancelledQueuedRefreshDoesNotRun()
         async throws
@@ -680,7 +687,8 @@ struct CatalogStoreTests {
         #expect(repeated.issues == updated.issues)
     }
 
-    @Test func installationRetiresEveryConfirmedCopyAndItsDirectoryAliases() async throws {
+    @Test(arguments: [false, true])
+    func installationRetiresEveryConfirmedCopyAndItsDirectoryAliases(interveningRefresh: Bool) async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
         let folder = f.root.appendingPathComponent("Linked")
@@ -692,6 +700,9 @@ struct CatalogStoreTests {
         _ = try await store.refresh(.full)
         let new = try f.stub("New.ttf")
         for file in [a, b] { try FileManager.default.removeItem(at: file) }
+        if interveningRefresh {
+            #expect(try await store.refresh(.full).counts.unreadableFiles == 2)
+        }
         let snapshot = try await store.noteInstalled(new, replacing: [a, b])
         #expect(snapshot.faces.map(\.path) == [new.path] && snapshot.issues.isEmpty)
         #expect(try await store.noteInstalled(new).issues.isEmpty)
@@ -740,9 +751,13 @@ struct CatalogStoreTests {
     @Test func cancelledFormatSkipSupersedesOldFaceAndSurvivesAnUnrelatedInstall() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let old = try f.stub("A.ttf")
+        let date = Date(timeIntervalSince1970: 12345)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: old.path)
+        let size = try Data(contentsOf: old).count
         let store = await f.store()
         _ = try await store.refresh(.full)
-        try Data("unsupported".utf8).write(to: old, options: .atomic)
+        try Data(repeating: 1, count: size).write(to: old, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: old.path)
         let other = try f.stub("Other.ttf")
         await f.engine.blockNextScan()
         let pending = Task { try await store.refresh(.full) }
@@ -751,9 +766,12 @@ struct CatalogStoreTests {
         await #expect(throws: CancellationError.self) { try await pending.value }
         let partial = await store.currentSnapshot()
         #expect(partial.faces.isEmpty && partial.counts.skippedFiles == 1)
+        #expect(try f.entries()[old.path] == nil)
         let installed = try await store.noteInstalled(other)
         #expect(installed.faces.map(\.path) == [other.path])
         #expect(installed.issues == [.skipped(path: old.path, reason: .unsupportedFormat)])
+        let warm = try await store.refresh(.incremental)
+        #expect(warm.faces.map(\.path) == [other.path] && warm.counts.skippedFiles == 1)
     }
 
     @Test func native7CancellingANoteOnlyStopsItsOwnHelper() async throws {
