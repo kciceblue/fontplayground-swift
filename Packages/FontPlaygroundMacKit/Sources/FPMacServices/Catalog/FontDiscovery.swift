@@ -195,10 +195,14 @@ struct FontDiscovery: Sendable {
     }
     /// Sniffs the first four bytes. A file that cannot be opened or read gets no format verdict (review M2): calling a
     /// font the user cannot read "unsupported" would send them looking at the wrong problem.
-    static func probeFormat(_ path: String) -> FormatProbe {
-        let descriptor = open(path, O_RDONLY | O_CLOEXEC)
+    static func probeFormat(_ path: String, validating matches: (Darwin.stat) -> Bool = { _ in true }) -> FormatProbe {
+        // A path can be replaced between enumeration and open. Never wait for a FIFO writer.
+        let descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         guard descriptor >= 0 else { return .unreadable(errno: errno) }
         defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { return .unreadable(errno: errno) }
+        guard info.st_mode & S_IFMT == S_IFREG, matches(info) else { return .unreadable(errno: EAGAIN) }
         var bytes: [UInt8] = [0, 0, 0, 0]
         var count = 0
         while count < bytes.count {

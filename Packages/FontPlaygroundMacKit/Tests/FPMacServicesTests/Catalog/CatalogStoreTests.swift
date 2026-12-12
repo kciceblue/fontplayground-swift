@@ -705,6 +705,32 @@ struct CatalogStoreTests {
         }
     }
 
+    @Test func collidingReplacementStillRetiresTheTrashedCopy() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let live = try f.stub("Café.ttf"), old = try f.stub("Old.ttf")
+        let new = try f.stub("New.ttf", in: f.root)
+        let other =
+            live.path.utf8.elementsEqual(live.path.precomposedStringWithCanonicalMapping.utf8)
+            ? live.path.decomposedStringWithCanonicalMapping : live.path.precomposedStringWithCanonicalMapping
+        let url = try #require(URL(string: "file://" + other))
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        try FileManager.default.removeItem(at: old)
+        await store.setStatPath { path in
+            if path.utf8.elementsEqual(other.utf8) { return FolderWalker.defaultStat(new.path) }
+            return FolderWalker.defaultStat(path)
+        }
+        do {
+            _ = try await store.noteInstalled(url, replacing: [old])
+            Issue.record("Expected a path collision")
+        } catch let error as CocoaError {
+            #expect(error.code == .fileWriteFileExists)
+        }
+        let current = await store.currentSnapshot()
+        #expect(current.faces.map(\.path) == [live.path] && current.issues.isEmpty)
+        #expect(try Set(f.entries().keys) == [live.path])
+    }
+
     @Test func confirmedReplacementOnlyRetiresTheIntendedMissingPath() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("Old.ttf"), other = try f.stub("Other.ttf")
@@ -1247,6 +1273,25 @@ struct CatalogStoreTests {
         #expect(current.issues.contains(FontDiscovery.discoveryFailure(bad.path, status: -1, errno: ENOENT)))
     }
 
+    @Test func failedInitialFormatProbeScansTheSurvivingSpelling() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf"), missing = f.root.appendingPathComponent("Missing.ttf")
+        f.registry.files = [.init(path: missing.path, postscriptNames: [])]
+        let store = await f.store()
+        // Simulate the registered link vanishing between discovery and open.
+        await store.setStatPath { path in
+            FolderWalker.defaultStat(path == missing.path ? file.path : path)
+        }
+        let result = try await store.refresh(.full)
+        #expect(result.faces.map(\.path) == [file.path])
+        #expect(result.issues == [FontDiscovery.discoveryFailure(missing.path, status: -1, errno: ENOENT)])
+        #expect(try Set(f.entries().keys) == [file.path])
+        await store.setStatPath { FolderWalker.defaultStat($0) }
+        let removed = await store.noteRemoved(missing)
+        #expect(removed.faces.map(\.path) == [file.path] && removed.issues.isEmpty)
+        #expect(await f.engine.calls == [[file.path]])
+    }
+
     @Test func winnerDisplacedDuringAnotherRecoveryGetsItsOwnAttempt() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf"), c = try f.stub("C.ttf")
@@ -1488,6 +1533,7 @@ struct CatalogStoreTests {
         let snapshot = try await pending.value
         #expect(snapshot.faces.map(\.path) == [b.path])
         #expect(snapshot.counts.unreadableFiles == 1)
+        #expect(await f.engine.calls == [[a.path], [b.path]])
         #expect(try Set(f.entries().keys) == [b.path])
         #expect(await store.noteRemoved(a).counts.unreadableFiles == 0)
     }

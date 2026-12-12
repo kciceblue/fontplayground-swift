@@ -432,19 +432,41 @@ public actor CatalogStore: FontCataloging {
                 registryIdentities: discovery.registryIdentities, pathRanks: discovery.pathRanks)
             working.recordDiscoveryIssues(discovery.issues)
             var misses: [DiscoveredFile] = []
+            var reserved = Set(discovery.files.map(\.path))
             for file in discovery.files {
                 if mode == .incremental, let hit = cache?.hit(file) {
                     working.files.append(file); working.faces[file.path] = hit.faces
                     working.errors[file.path] = hit.error
                     continue
                 }
-                switch FontDiscovery.probeFormat(file.path) {
-                case .sfnt:
-                    working.files.append(file); misses.append(file)
-                case .other:
-                    working.skipUnsupported(file)
-                case .unreadable(let code):
-                    working.recordReadFailure(file.path, code: code)
+                // The first spelling may have vanished since discovery. Try
+                // the other paths before dropping this file from the scan.
+                for spelling in file.orderedPaths {
+                    if spelling != file.path && reserved.contains(spelling) {
+                        working.recordReadFailure(spelling, code: EEXIST)
+                        continue
+                    }
+                    let format = FontDiscovery.probeFormat(spelling) { DiscoveredFileStamp(stat: $0) == file.stamp }
+                    if case .unreadable(let code) = format {
+                        working.recordReadFailure(spelling, code: code)
+                        continue
+                    }
+                    var candidate = file
+                    if !spelling.utf8.elementsEqual(file.path.utf8) {
+                        reserved.insert(spelling)
+                        candidate.path = spelling
+                        candidate.origin = .classify(
+                            path: spelling,
+                            isInsideUserFolder: DiscoveredFileStamp.inside(
+                                URL(fileURLWithPath: spelling), folder: configuration.userFontsFolder),
+                            isRegistered: working.registryIdentities[spelling]?.identity == file.stamp.identity)
+                    }
+                    if format == .sfnt {
+                        working.files.append(candidate); misses.append(candidate)
+                    } else {
+                        working.skipUnsupported(candidate)
+                    }
+                    break
                 }
             }
             var initial = previous
@@ -756,7 +778,7 @@ public actor CatalogStore: FontCataloging {
                             URL(fileURLWithPath: spelling), folder: configuration.userFontsFolder), isRegistered: false),
                     stamp: stamp, registeredPostscriptNames: [], spellings: Array(choices[offset...]))
                 // Even an unchanged inode can now contain an unsupported format.
-                switch FontDiscovery.probeFormat(spelling) {
+                switch FontDiscovery.probeFormat(spelling, validating: { DiscoveredFileStamp(stat: $0) == stamp }) {
                 case .sfnt: break
                 case .other:
                     if path == nil {
@@ -795,14 +817,16 @@ public actor CatalogStore: FontCataloging {
             }
         }
         if let path {
-            // Installation may have vanished while we were reading other links.
-            // Leave the original records for revalidation instead of replacing them.
-            if let installation {
-                guard case .regular(let live) = probes.stat(path), live == installation else { return [] }
+            // If the install vanished, keep its previous aliases for validation.
+            // The scans of other displaced identities completed independently.
+            var retired = removed
+            if let installation, probes.stat(path).stamp != installation {
+                retired.removeAll { $0.stamp.identity == installation.identity }
             }
-            working.discard(paths)
-            for old in removed { working.clearUnsupported(old.path) }
-            cache?.removeValues(forKeys: paths.filter { $0 != path })
+            let retiredPaths = Set(retired.map(\.path))
+            working.discard(retiredPaths)
+            for old in retired { working.clearUnsupported(old.path) }
+            cache?.removeValues(forKeys: retiredPaths.filter { $0 != path })
         }
         for file in unsupported { working.skipUnsupported(file) }
         working.files.append(contentsOf: result.files)
@@ -925,19 +949,23 @@ public actor CatalogStore: FontCataloging {
             try await loadCache()
             probes.invalidate()
         }
-        guard case .regular(let stamp) = probes.stat(path) else {
-            // A queued note can outlive the new file. The installer has
-            // already confirmed which old copies were moved to Trash.
+        let stamp: DiscoveredFileStamp
+        do {
+            guard case .regular(let current) = probes.stat(path) else { throw CocoaError(.fileNoSuchFile) }
+            for old in working.files where old.path == path && !old.path.utf8.elementsEqual(path.utf8) {
+                if let live = probes.stat(old.path).stamp, live.identity != current.identity {
+                    throw CocoaError(.fileWriteFileExists)
+                }
+            }
+            stamp = current
+        } catch {
+            // The installer already moved these copies to Trash. Retire them
+            // even if a queued installation can no longer enter the catalog.
             if !previous.isEmpty {
                 let retired = retiredSpellings(previous, using: probes)
                 try await finishInstall(retiring: retired, using: probes, complete: snapshot.isComplete)
             }
-            throw CocoaError(.fileNoSuchFile)
-        }
-        for old in working.files where old.path == path && !old.path.utf8.elementsEqual(path.utf8) {
-            if let live = probes.stat(old.path).stamp, live.identity != stamp.identity {
-                throw CocoaError(.fileWriteFileExists)
-            }
+            throw error
         }
         var file = DiscoveredFile(
             path: path,
