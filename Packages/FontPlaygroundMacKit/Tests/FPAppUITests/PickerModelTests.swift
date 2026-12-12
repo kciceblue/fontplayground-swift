@@ -71,6 +71,13 @@ import Testing
         model.open(F.context(), catalog: [], status: status); #expect(model.statusText == "Looking for fonts…")
         status.done = 340; status.total = 1101; model.catalogChanged([], status: status)
         #expect(model.statusText == "Looking for fonts… 340 / 1,101")
+        #expect(PickerText.scanProgressAccessibilityLabel == "Scanning fonts")
+        #expect(
+            PickerText.scanProgressAccessibilityValue(done: 0, total: 0, locale: Locale(identifier: "en_US"))
+                == "Starting scan")
+        #expect(
+            PickerText.scanProgressAccessibilityValue(done: 340, total: 1101, locale: Locale(identifier: "en_US"))
+                == "340 of 1,101")
         status.isScanning = false; status.unreadable = [.init(path: "/x/bad.ttf", message: "TTLibError: bad")]
         model.catalogChanged(F.catalog, status: status)
         #expect(model.statusText == "6 fonts · 1 file couldn't be read")

@@ -530,9 +530,11 @@ A list inside a notice joins names with ", " and puts each name in “ ”. Name
 | L9 | `EnglishText.` and `.englishText` (FPCore / FPMacServices English; §S8) | nowhere in `Sources/FPAppUI` (`ModelText` builds its own catalog strings; tests are not linted and may call both) | 507 |
 | L11 | an icon-only borderless control: `.buttonStyle(.borderless)` or `.buttonStyle(BorderlessButtonStyle())` within 6 lines after `Image(systemName:` or `.labelStyle(.iconOnly)`. Use `IconButton` or `IconMenu` (§S11), which carry the 24 × 24 pt target. Text-only borderless buttons are allowed | `Shared/Symbols.swift` | after 1.0 |
 | L12 | uncalibrated semantic colours: `.orange`, `.red`, `.green`, `.systemGreen`, `.systemOrange`, `.systemRed`, `.tertiary`, `.tertiaryLabelColor`, also when a modifier follows (`Color.red.opacity(0.5)`). Regex: `\.(?:orange\|red\|…\|tertiaryLabelColor)(?!\w)`; the identifier ends with `(?!\w)` because Swift Regex's default `\b` follows UAX #29 and finds no boundary inside `red.opacity`. Use the §S9 semantic tokens (`MixPalette.warningText`, `successText`, `errorText`, `placeholderText`) instead. Exception: the greyed picker row `family.unavailableReason != nil ? .tertiaryLabelColor` (an unselectable, inactive row, exempt under WCAG 1.4.3 Incidental) | nowhere | 507 |
+| L13 | a raw `ProgressView(` or `ProgressView {`: use `AccessibleProgressBar`, which requires a label and a value | `Shared/AccessibilityPrimitives.swift` | after 1.0 |
+| L14 | a `Text(…)` whose modifier chain sets `.font(.headline)` or `.font(.title3…)` without `.accessibilityAddTraits(.isHeader)`: use `SectionHeading` | nowhere | after 1.0 |
 
   L1, L2, L4, L8 and L9 come in with WP-507, after WP-502–506 have landed, so the wave-10 WPs can follow ui-editing.md as written, and WP-507 converts what remains. WP-501's own code already follows L1, L2, L4 and L8. Every rule has a built-in positive snippet (it must match) and a negative snippet (it must not match), so a broken regex can't pass silently.
-- **Lint mechanics.** `SourceLintTests` finds the sources with `URL(fileURLWithPath: #filePath)`: three `deletingLastPathComponent()` calls reach `Packages/FontPlaygroundMacKit`, and the sources are under `Sources/FPAppUI`. It removes `//` comments (outside string literals) and `/* … */` blocks before matching. "Within the next 3 lines" (L4) counts physical lines after the match. The rules are a `[LintRule]` table (`id`, `pattern: Regex`, `allowedFiles: Set<String>`, `positive: String`, `negative: String`), with balanced initializer scanning for the L4 `Label` exception and L8 nested `IconButton` / `IconMenu` arguments; regular expressions alone cannot reliably delimit these calls.
+- **Lint mechanics.** `SourceLintTests` finds the sources with `URL(fileURLWithPath: #filePath)`: three `deletingLastPathComponent()` calls reach `Packages/FontPlaygroundMacKit`, and the sources are under `Sources/FPAppUI`. It removes `//` comments (outside string literals) and `/* … */` blocks before matching. "Within the next 3 lines" (L4) counts physical lines after the match. The rules are a `[LintRule]` table (`id`, `pattern: Regex`, `allowedFiles: Set<String>`, `positive: String`, `negative: String`), with balanced initializer scanning for the L4 `Label` exception, L8 nested `IconButton` / `IconMenu` arguments and the L14 `Text` call with its whole modifier chain (however it wraps); regular expressions alone cannot reliably delimit these calls.
 
 ### S9. Colour-by-font and missing-character colours (applied by WP-507)
 
@@ -1479,7 +1481,7 @@ Other parts of the bar:
 - **Compact:** like two rows, with "Save a Copy…" hidden. It stays in the File menu (⇧⌘S). The primary button shrinks to its title, and the status wraps (up to three lines; a saved path stays on one line, truncated in the middle, with the full path as help), so nothing is cut at half-screen width (*WP-701 finding A*).
 
 **Parts of the bar.**
-- **Status column.** The status line (icon and text, one line, tail truncation, the full text in `.help`). Below it, either the `ProgressView(value:)` while busy, or the detail lines and links (`.buttonStyle(.link)`).
+- **Status column.** The status line (icon and text, one line, tail truncation, the full text in `.help`). Below it, either an `AccessibleProgressBar` while busy (`BuildText.progressAccessibilityLabel` "Building your font" and `progressAccessibilityValue` "%lld percent", WP-507 D1; never a raw `ProgressView`, §S8 lint L13), or the detail lines and links (`.buttonStyle(.link)`).
 - **Full Path.** `ActionBarState.savedPath` is the full saved path, set only in the "Saved to" row above (nil after an edit makes the copy stale, and for every other row). While it is set, the status text's `.help` and `.accessibilityValue` are that path, and a "Full Path" link (`build.fullPath`) opens `DiagnosticDetailButton`'s popover: the title "Saved Path" (`build.savedPath.title`), the path in selectable monospaced text, Copy, and Done (Esc). The link's accessibility hint is "Show full saved path" (`build.fullPath.accessibility`); its name stays the visible title (WCAG 2.5.3).
 - **Primary button.** `.borderedProminent` and `.controlSize(.large)`. `ActionBarView.primaryShortcut` is `nil`, so the button has no shortcut (§S6).
 - **Cancel button.** Uses `ActionBarView.cancelShortcut = .cancelAction`, so Esc and ⌘. both trigger it.
@@ -1813,7 +1815,7 @@ Rules (port of `advanced.py:261-327`):
 | "Defaults" (`advanced.defaults`) | A `Picker` "Default boldness" (`advanced.defaultBoldness`). A `Stepper` with a number field, "Default size" (`advanced.defaultSize`), showing "%lld %" (`advanced.percent`). Footer: "For fonts without their own setting." (`advanced.defaultsNote`) | Helps: "Boldness of every font that has no Weight of its own" (`advanced.defaultBoldnessHelp`), "Size of every font that has no Size of its own" (`advanced.defaultSizeHelp`) |
 | "Last build" (`advanced.lastBuild`) | `Text(verbatim: reportText)`, monospaced, `.textSelection(.enabled)`, in a scroll view up to 240 pt high | — |
 
-The Default size number field hides its own visual label because the enclosing row already supplies one; it keeps the TextField accessibility label. This avoids a duplicated label wrapping inside the 52-pt number field.
+The Default size control is the shared `PercentStepperField` (`Shared/AccessibilityPrimitives.swift`) inside `LabeledContent("Default size")`. The number field hides its own visual label because the row already supplies one; this avoids a duplicated label wrapping inside the 52-pt number field. The field and the `Stepper` are both labelled "Default size, percent" (`advanced.defaultSize.accessibility`). The field sets no accessibility value, so VoiceOver reads the live draft; the `Stepper`'s value is the committed "%lld %". The "%" suffix is hidden from accessibility. The field commits on Return or when focus leaves, clamped to 10…1000. While a build runs the field is disabled and the model refuses edits, so a draft still pending when the build starts is dropped and the field shows the kept size (`PercentStepperFieldTests.refusedEditShowsTheKeptSize`); the recipe card's Size field behaves the same.
 
 `AdvancedIntents` (`Model/AdvancedModel.swift`, `@MainActor enum`) holds the three impure steps the view calls, so tests can drive them without a view: `pin(_ model: AppModel, group:choiceIndex:)`, `lineSpacing(_:index:)` and `applyDefaults(_:weightIndex:sizePercent:) -> [WeightSwap]` (applies `setDefaults` and, when the weight changed, `applyRealWeights` in one `edit`; returns the swaps, which the view keeps in `@State` with the previous `Recipe` for Undo).
 
@@ -1927,7 +1929,7 @@ make app
 | Control | Role / trait | Label | Value / hint | Owner |
 |---|---|---|---|---|
 | Recipe card "more" menu | menu button | "More actions for %@" (the family) | — | 502 |
-| Recipe card colour dot | image | "Colour %lld in Colour by Font" (ui-editing) | — | 502 |
+| Recipe card colour dot | image | "Colour %lld in Colour by Font" (ui-editing); hidden from accessibility while Colour by Font is off | — | 502 |
 | Recipe card | group (`.accessibilityElement(children: .contain)`) | "%1$@: %2$@" (role, display name; ui-editing) | the "Draws …" sentence | 502 |
 | Picker search field | search field | "Search fonts" | — | 503 |
 | Picker list | list | "Fonts" | — | 503 |
@@ -1949,7 +1951,7 @@ make app
 Rules:
 - Every icon-only control either is an `IconButton` or `IconMenu` (§S11) or carries an `.accessibilityLabel`.
 - Every decorative image is a `DecorativeSymbol` or has `.accessibilityHidden(true)`.
-- SwiftUI section headers get `.accessibilityAddTraits(.isHeader)`. The AppKit picker uses the native heading role on macOS 26+, when that API is available; earlier supported systems retain its labelled static-text role. VoiceOver behavior is still verified manually.
+- SwiftUI section headers get `.accessibilityAddTraits(.isHeader)`; standalone heading texts use `SectionHeading` (lint L14). The AppKit picker uses the native heading role on macOS 26+, when that API is available; earlier supported systems retain its labelled static-text role. VoiceOver behavior is still verified manually.
 
 **D2. The String Catalog.**
 

@@ -6,12 +6,8 @@ public struct AdvancedInspectorView: View {
     @State private var swaps: [WeightSwap] = []
     @State private var previousRecipe: Recipe?
     @State private var recipeWithSwaps: Recipe?
-    @State private var draftSize: Int
-    @State private var sizeFieldIdentity = 0
-    @FocusState private var sizeFocused: Bool
     public init(model: AppModel) {
         self.model = model
-        _draftSize = State(initialValue: AdvancedIntents.state(model).sizePercent)
     }
     public var body: some View {
         let state = AdvancedIntents.state(model)
@@ -66,22 +62,14 @@ public struct AdvancedInspectorView: View {
                         Text(choice.title).tag(index)
                     }
                 }.pickerStyle(.menu).help(AdvancedText.defaultBoldnessHelp).disabled(!state.controlsEnabled)
-                HStack {
-                    Text(AdvancedText.defaultSize)
-                    Spacer()
-                    TextField(AdvancedText.defaultSize, value: $draftSize, format: .number)
-                        .labelsHidden()
-                        .frame(width: 52).id(sizeFieldIdentity).focused($sizeFocused)
-                        .onSubmit { commitSize() }
-                        .onChange(of: sizeFocused) { _, focused in if !focused { commitSize() } }
-                        .accessibilityValue(AdvancedText.percent(state.sizePercent))
-                    Text(AdvancedText.percentSuffix)
-                    Stepper(
-                        AdvancedText.defaultSize,
-                        value: Binding(
-                            get: { state.sizePercent }, set: { applyDefaults(weightIndex: nil, sizePercent: $0) }),
-                        in: 10...1000
-                    ).labelsHidden().accessibilityValue(AdvancedText.percent(state.sizePercent))
+                LabeledContent(AdvancedText.defaultSize) {
+                    PercentStepperField(
+                        title: AdvancedText.defaultSize,
+                        value: state.sizePercent,
+                        step: 1,
+                        percentSuffix: AdvancedText.percentSuffix,
+                        accessibilityLabel: AdvancedText.defaultSizeAccessibilityLabel,
+                        onCommit: { applyDefaults(weightIndex: nil, sizePercent: $0) })
                 }.help(AdvancedText.defaultSizeHelp).disabled(!state.controlsEnabled)
                 ForEach(Array(AdvancedModel.weightSwapNotes(swaps).enumerated()), id: \.offset) { _, note in
                     HStack(alignment: .firstTextBaseline) {
@@ -101,7 +89,6 @@ public struct AdvancedInspectorView: View {
                 }.frame(maxHeight: 240)
             }
         }.formStyle(.grouped)
-            .onChange(of: state.sizePercent) { _, percent in draftSize = percent }
             .onChange(of: model.recipe) { _, recipe in
                 if recipe != recipeWithSwaps { swaps = []; previousRecipe = nil; recipeWithSwaps = nil }
             }
@@ -110,12 +97,6 @@ public struct AdvancedInspectorView: View {
         let previous = model.recipe
         let result = AdvancedIntents.applyDefaults(model, weightIndex: weightIndex, sizePercent: sizePercent)
         if !result.isEmpty { previousRecipe = previous; recipeWithSwaps = model.recipe; swaps = result }
-    }
-    private func commitSize() {
-        applyDefaults(weightIndex: nil, sizePercent: min(1000, max(10, draftSize)))
-        draftSize = AdvancedIntents.state(model).sizePercent
-        // Restore the committed number after invalid text, without rebuilding the inspector.
-        sizeFieldIdentity += 1
     }
     private func undoDefaults() {
         guard let previousRecipe else { return }

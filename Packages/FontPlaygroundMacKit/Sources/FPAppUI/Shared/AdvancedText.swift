@@ -42,6 +42,9 @@ public enum AdvancedText {
     public static var defaultSize: String {
         String(localized: "Default size", bundle: .module, comment: "advanced.defaultSize")
     }
+    public static var defaultSizeAccessibilityLabel: String {
+        String(localized: "Default size, percent", bundle: .module, comment: "advanced.defaultSize.accessibility")
+    }
     public static func percent(_ value: Int) -> String {
         String(localized: "\(value) %", bundle: .module, comment: "advanced.percent")
     }

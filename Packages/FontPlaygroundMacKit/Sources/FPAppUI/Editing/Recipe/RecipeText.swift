@@ -98,6 +98,12 @@ enum RecipeText {
         return String(
             localized: "Colour \(number) in Colour by Font", bundle: .module, comment: "recipe.dot.accessibility")
     }
+    static func changeAccessibilityLabel(family: String) -> String {
+        String(localized: "Change \(family)", bundle: .module, comment: "recipe.change.accessibility")
+    }
+    static func styleAccessibilityLabel(family: String) -> String {
+        String(localized: "Style of \(family)", bundle: .module, comment: "recipe.style.accessibility")
+    }
     static func moreActionsAccessibilityLabel(family: String) -> String {
         String(localized: "More actions for \(family)", bundle: .module, comment: "recipe.actions.accessibility")
     }

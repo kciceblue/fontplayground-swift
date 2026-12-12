@@ -6710,6 +6710,108 @@
           }
         }
       }
+    },
+    "Change %@": {
+      "comment": "recipe.change.accessibility",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更换 %@"
+          }
+        }
+      }
+    },
+    "Style of %@": {
+      "comment": "recipe.style.accessibility",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Style of %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的样式"
+          }
+        }
+      }
+    },
+    "Scanning fonts": {
+      "comment": "picker.scan.progress.accessibility",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scanning fonts"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在扫描字体"
+          }
+        }
+      }
+    },
+    "Starting scan": {
+      "comment": "picker.scan.progress.starting",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starting scan"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在开始扫描"
+          }
+        }
+      }
+    },
+    "%@ of %@": {
+      "comment": "picker.scan.progress.value",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ of %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ / %@"
+          }
+        }
+      }
+    },
+    "Default size, percent": {
+      "comment": "advanced.defaultSize.accessibility",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default size, percent"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认大小，百分比"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

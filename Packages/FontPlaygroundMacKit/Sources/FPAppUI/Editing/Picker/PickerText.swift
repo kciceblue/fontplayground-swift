@@ -17,6 +17,17 @@ enum PickerText {
 
     static let searchAccessibilityLabel = String(
         localized: "Search fonts", bundle: .module, comment: "picker.search.label")
+    static let scanProgressAccessibilityLabel = String(
+        localized: "Scanning fonts", bundle: .module, comment: "picker.scan.progress.accessibility")
+    static func scanProgressAccessibilityValue(done: Int, total: Int, locale: Locale = .current) -> String {
+        guard total > 0 else {
+            return String(localized: "Starting scan", bundle: .module, comment: "picker.scan.progress.starting")
+        }
+        // The counts are files (a collection holds several fonts), so the value names no unit, like the status line.
+        let doneText = number(done, locale: locale), totalText = number(total, locale: locale)
+        return String(
+            localized: "\(doneText) of \(totalText)", bundle: .module, comment: "picker.scan.progress.value")
+    }
     static let tableLabel = String(localized: "Fonts", bundle: .module, comment: "picker.table.label")
     static let languageLabel = String(localized: "Show fonts for", bundle: .module, comment: "picker.language.label")
     static let filterNote = String(
