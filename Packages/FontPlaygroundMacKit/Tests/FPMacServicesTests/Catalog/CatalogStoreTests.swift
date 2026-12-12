@@ -683,12 +683,16 @@ struct CatalogStoreTests {
         _ = try await store.refresh(.full)
         let new = try f.stub("New.ttf")
         for file in [old, second, new] { try FileManager.default.removeItem(at: file) }
+        let counter = StoreStatCounter()
+        await store.setStatPath { counter.stat($0) }
         await f.engine.blockNextScan()
         let note = Task { try await store.noteInstalled(new, replacing: [old, second]) }
         try await eventually { await f.engine.calls.last == [survivor.path] }
         if cancel {
+            let probes = counter.count(for: survivor.path)
             note.cancel()
             await #expect(throws: CancellationError.self) { try await note.value }
+            #expect(counter.count(for: survivor.path) == probes)
             #expect(await store.retainedPaths == [old.path, second.path])
             #expect(try Set(f.entries().keys) == [old.path, second.path])
         } else {
@@ -1314,10 +1318,12 @@ struct CatalogStoreTests {
         #expect(await f.engine.calls == [[file.path]])
     }
 
-    @Test func survivorMovingDuringAnEarlierScanUsesItsNewKnownSpelling() async throws {
+    @Test(arguments: [false, true])
+    func survivorMovingDuringAnEarlierScanUsesItsNewKnownSpelling(replaceWinner: Bool) async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
         let moved = f.root.appendingPathComponent("Moved.ttf")
+        if replaceWinner { _ = try f.stub("Moved.ttf", in: f.root) }
         let links = [a, b].map { f.root.appendingPathComponent($0.lastPathComponent) }
         for (link, file) in zip(links, [a, b]) {
             try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
@@ -1330,6 +1336,7 @@ struct CatalogStoreTests {
         for link in links { try FileManager.default.removeItem(at: link) }
         await f.engine.blockScan(1)
         try await eventually { await f.engine.calls.last == [a.path] }
+        if replaceWinner { try FileManager.default.removeItem(at: moved) }
         try FileManager.default.moveItem(at: b, to: moved)
         await f.engine.release()
         let result = try await pending.value
@@ -1337,6 +1344,22 @@ struct CatalogStoreTests {
         #expect(await f.engine.calls.dropFirst() == [[a.path], [moved.path]])
         #expect(try Set(f.entries().keys) == [a.path, moved.path])
         #expect(result.issues.contains(FontDiscovery.discoveryFailure(b.path, status: -1, errno: ENOENT)))
+    }
+
+    @Test func recoveredWalkedAliasIsCheckedAgainAfterTheIssueClears() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = f.fonts.appendingPathComponent("B.ttf")
+        try FileManager.default.linkItem(at: a, to: b)
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        let other = try f.stub("Other.ttf")
+        let missing = FontDiscovery.discoveryFailure(b.path, status: -1, errno: ENOENT)
+        try FileManager.default.removeItem(at: b)
+        #expect(try await store.noteInstalled(other).issues == [missing])
+        try FileManager.default.linkItem(at: a, to: b)
+        #expect(try await store.noteInstalled(other).issues.isEmpty)
+        try FileManager.default.removeItem(at: b)
+        #expect(try await store.noteInstalled(other).issues == [missing])
     }
 
     @Test func winnerDisplacedDuringAnotherRecoveryGetsItsOwnAttempt() async throws {

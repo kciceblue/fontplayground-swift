@@ -136,15 +136,27 @@ public actor CatalogStore: FontCataloging {
             if let probes {
                 let represented = Set(records.map(\.stamp))
                 var aliases: [DiscoveredFileStamp: [String]] = [:]
+                var seen = Set(records.map { Data($0.path.utf8) })
                 for file in records {
                     for path in file.orderedPaths where registryIdentities[path] == nil {
-                        if path.utf8.elementsEqual(file.path.utf8) { continue }
+                        guard seen.insert(Data(path.utf8)).inserted else { continue }
                         let outcome = probes.stat(path)
                         if case .regular(let live) = outcome, represented.contains(live) {
                             aliases[live, default: []].append(path)
                         } else {
                             reportChange(path, outcome: outcome)
                         }
+                    }
+                }
+                // A failed walked alias was removed from its old record. Put it
+                // back under its live identity before retiring the diagnostic.
+                for key in transientIssues.keys where pathRanks[key] != nil && !failedReads.contains(key) {
+                    guard !seen.contains(key) else { continue }
+                    let path = String(decoding: key, as: UTF8.self)
+                    if registryIdentities[path] == nil, case .regular(let live) = probes.stat(path),
+                        represented.contains(live)
+                    {
+                        aliases[live, default: []].append(path)
                     }
                 }
                 for index in files.indices {
@@ -681,10 +693,15 @@ public actor CatalogStore: FontCataloging {
         }
         return result
     }
+    private struct Recovery {
+        var spellings: [String] = []
+        var deferred: [DiscoveredFile] = []
+    }
+
     // A scan can outlive a symlink target. Give displaced identities one chance to
     // recover under a live spelling, then surface continued churn without looping.
     private func revalidateWinners(
-        using probes: PathStatCache, scan: (DiscoveredFile) async throws -> BatchResult
+        using probes: PathStatCache, deferred: [DiscoveredFile] = [], scan: (DiscoveredFile) async throws -> BatchResult
     ) async rethrows {
         func changed(_ file: DiscoveredFile) -> Bool {
             guard case .regular(let stamp) = probes.stat(file.path) else { return true }
@@ -692,25 +709,27 @@ public actor CatalogStore: FontCataloging {
         }
         var attempted = Set<DiscoveredFileStamp.Identity>()
         var affected = Set<Data>()
-        while true {
+        var pending = deferred
+        while !Task.isCancelled {
             let displaced = working.records.filter { changed($0) }
-            if displaced.isEmpty { break }
+            if displaced.isEmpty && pending.isEmpty { break }
             // Another winner can move during an awaited scan. Give each
             // original identity one recovery attempt, even if it moves late.
             // Retire rejected records before suspending for cancellation safety.
             let invalid = Set(displaced.map(\.path))
             working.discard(invalid)
-            for file in displaced {
-                working.clearUnsupported(file.path)
+            for file in displaced { working.clearUnsupported(file.path) }
+            for file in pending + displaced {
                 affected.insert(Data(file.path.utf8))
                 affected.formUnion(file.orderedPaths.map { Data($0.utf8) })
             }
             cache?.removeValues(forKeys: invalid)
-            let recoverable = displaced.filter { attempted.insert($0.stamp.identity).inserted }
+            let recoverable = pending + displaced.filter { attempted.insert($0.stamp.identity).inserted }
             if recoverable.isEmpty { break }
-            _ = try await removeRecords(recoverable, replacing: nil, identity: nil, using: probes, scan: scan)
+            pending = try await removeRecords(recoverable, replacing: nil, identity: nil, using: probes, scan: scan)
+                .deferred
         }
-        guard !affected.isEmpty else { return }
+        guard !Task.isCancelled, !affected.isEmpty else { return }
         let represented = Set(working.records.map(\.stamp))
         for key in affected {
             let path = String(decoding: key, as: UTF8.self)
@@ -727,9 +746,10 @@ public actor CatalogStore: FontCataloging {
         _ removed: [DiscoveredFile], replacing path: String?, identity: DiscoveredFileStamp.Identity?,
         using probes: PathStatCache, installation: DiscoveredFileStamp? = nil,
         scan: (DiscoveredFile) async throws -> BatchResult
-    ) async rethrows -> [String] {
+    ) async rethrows -> Recovery {
+        var recoveryResult = Recovery()
         let paths = Set(removed.map(\.path))
-        guard !removed.isEmpty else { return [] }
+        guard !removed.isEmpty, !Task.isCancelled else { return recoveryResult }
         let affected = Set(removed.map(\.stamp.identity))
         // Use the original discovery order across groups. A previously missing registry
         // path may now resolve to an existing file, even before its next metadata update.
@@ -775,6 +795,17 @@ public actor CatalogStore: FontCataloging {
                     continue
                 }
                 guard !reserved.contains(spelling) else {
+                    // Another winner can vacate this spelling during a prior
+                    // helper call. Retry only after retiring the stale owner,
+                    // so both identities are considered together.
+                    if spelling != path,
+                        (working.files + result.files).contains(where: {
+                            $0.path == spelling && probes.stat($0.path).stamp != $0.stamp
+                        })
+                    {
+                        recoveryResult.deferred.append(old)
+                        continue recovery
+                    }
                     working.transientIssues[Data(spelling.utf8)] =
                         FontDiscovery.discoveryFailure(spelling, status: -1, errno: EEXIST)
                     continue
@@ -801,6 +832,7 @@ public actor CatalogStore: FontCataloging {
                     continue
                 }
                 let scanned = try await scan(survivor)
+                guard !Task.isCancelled else { return Recovery() }
                 probes.invalidate()
                 // A later survivor can move to a different known spelling
                 // while the helper runs. Keep the order but refresh membership.
@@ -843,7 +875,8 @@ public actor CatalogStore: FontCataloging {
         for file in unsupported { working.skipUnsupported(file) }
         working.files.append(contentsOf: result.files)
         merge(result)
-        return identity.flatMap { groups[$0] } ?? []
+        recoveryResult.spellings = identity.flatMap { groups[$0] } ?? []
+        return recoveryResult
     }
 
     // Notes can suspend in the helper just like full refreshes. Use the same active slot
@@ -997,6 +1030,7 @@ public actor CatalogStore: FontCataloging {
                 files: [file], faces: [path: entry.faces], errors: entry.error.map { [path: $0] } ?? [:])
         } else {
             result = await scanForNote(file)
+            try Task.checkCancellation()
             probes.invalidate()
         }
         // Discovery may retain a registry symlink instead of this path. Follow it again: a
@@ -1005,10 +1039,13 @@ public actor CatalogStore: FontCataloging {
         let replaced = working.records.filter { old in
             old.stamp.identity == stamp.identity || old.path == path || probes.stat(old.path).stamp != old.stamp
         }
+        var recovery = Recovery()
         if case .regular(let current) = probes.stat(path), current == stamp {
-            file.spellings = await removeRecords(
+            recovery = await removeRecords(
                 replaced, replacing: path, identity: stamp.identity, using: probes, installation: stamp,
                 scan: scanForNote)
+            try Task.checkCancellation()
+            file.spellings = recovery.spellings
         }
         let key = Data(path.utf8)
         if working.pathRanks[key] == nil { working.pathRanks[key] = working.pathRanks.count }
@@ -1022,11 +1059,14 @@ public actor CatalogStore: FontCataloging {
             cache?.removeValues(forKeys: [path])
             working.reportChange(path, outcome: live)
         }
-        try await finishInstall(retiring: retired, using: probes, complete: true)
+        try await finishInstall(retiring: retired, using: probes, complete: true, deferred: recovery.deferred)
         return snapshot
     }
-    private func finishInstall(retiring retired: Set<Data>, using probes: PathStatCache, complete: Bool) async throws {
-        await revalidateWinners(using: probes, scan: scanForNote)
+    private func finishInstall(
+        retiring retired: Set<Data>, using probes: PathStatCache, complete: Bool,
+        deferred: [DiscoveredFile] = []
+    ) async throws {
+        await revalidateWinners(using: probes, deferred: deferred, scan: scanForNote)
         try Task.checkCancellation()
         working.refreshIdentities(using: probes.stat)
         working.reconcileRegistrations(using: probes)
@@ -1047,7 +1087,9 @@ public actor CatalogStore: FontCataloging {
             old.path.utf8.elementsEqual(path.utf8) || old.stamp.identity == identity
                 || probes.stat(old.path).stamp != old.stamp
         }
-        _ = await removeRecords(removed, replacing: path, identity: identity, using: probes, scan: scanForNote)
+        let recovery = await removeRecords(
+            removed, replacing: path, identity: identity, using: probes, scan: scanForNote)
+        guard !Task.isCancelled else { return snapshot }
         for index in working.files.indices {
             working.files[index].spellings.removeAll { $0.utf8.elementsEqual(path.utf8) }
         }
@@ -1057,7 +1099,7 @@ public actor CatalogStore: FontCataloging {
         working.clearUnsupported(path)
         working.clearTransientIssue(path)
         if !working.files.contains(where: { $0.path == path }) { cache?.removeValues(forKeys: [path]) }
-        await revalidateWinners(using: probes, scan: scanForNote)
+        await revalidateWinners(using: probes, deferred: recovery.deferred, scan: scanForNote)
         guard !shuttingDown, !Task.isCancelled else { return snapshot }
         working.refreshIdentities(using: probes.stat, removing: path)
         working.reconcileRegistrations(using: probes)
