@@ -844,8 +844,32 @@ struct CatalogStoreTests {
         #expect(try Set(f.entries().keys) == [other.path, recovered])
     }
 
-    @Test(arguments: [false, true])
-    func cancelledFormatSkipSupersedesOldFaceAndSurvivesAnUnrelatedInstall(registeredAlias: Bool) async throws {
+    @Test func cancelledDiscoveryFailureSupersedesRetainedHelperError() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let bad = try f.stub("Bad.ttf")
+        await f.engine.setFailures([bad.path])
+        let store = await f.store()
+        let first = try await store.refresh(.full)
+        #expect(
+            first.issues.contains {
+                if case .unreadable(bad.path, "helper_failed", _) = $0 { return true }
+                return false
+            })
+        #expect(chmod(bad.path, 0) == 0); defer { chmod(bad.path, 0o600) }
+        let other = try f.stub("Other.ttf")
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.last == [other.path] }
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        let result = await store.currentSnapshot()
+        #expect(result.counts.unreadableFiles == 1)
+        #expect(result.issues == [FontDiscovery.discoveryFailure(bad.path, status: -1, errno: EACCES)])
+    }
+
+    enum FormatWinner: CaseIterable, Sendable { case walked, registered, removedDuringScan }
+    @Test(arguments: FormatWinner.allCases)
+    func cancelledFormatSkipSupersedesOldFaceAndSurvivesAnUnrelatedInstall(_ source: FormatWinner) async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let old = try f.stub("A.ttf")
         let date = Date(timeIntervalSince1970: 12345)
@@ -855,8 +879,8 @@ struct CatalogStoreTests {
         _ = try await store.refresh(.full)
         try Data(repeating: 1, count: size).write(to: old, options: .atomic)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: old.path)
-        let winner = registeredAlias ? f.root.appendingPathComponent("Registry.ttf") : old
-        if registeredAlias {
+        let winner = source == .walked ? old : f.root.appendingPathComponent("Registry.ttf")
+        if source != .walked {
             try FileManager.default.linkItem(at: old, to: winner)
             f.registry.files = [.init(path: winner.path, postscriptNames: [])]
         }
@@ -864,6 +888,7 @@ struct CatalogStoreTests {
         await f.engine.blockNextScan()
         let pending = Task { try await store.refresh(.full) }
         try await eventually { await f.engine.calls.count == 2 }
+        if source == .removedDuringScan { try FileManager.default.removeItem(at: winner) }
         await store.cancelRefresh()
         await #expect(throws: CancellationError.self) { try await pending.value }
         let partial = await store.currentSnapshot()
@@ -871,7 +896,12 @@ struct CatalogStoreTests {
         #expect(try f.entries()[old.path] == nil)
         let installed = try await store.noteInstalled(other)
         #expect(installed.faces.map(\.path) == [other.path])
-        #expect(installed.issues == [.skipped(path: winner.path, reason: .unsupportedFormat)])
+        if source == .removedDuringScan {
+            #expect(installed.issues.contains(.skipped(path: old.path, reason: .unsupportedFormat)))
+            #expect(installed.issues.contains(FontDiscovery.discoveryFailure(winner.path, status: -1, errno: ENOENT)))
+        } else {
+            #expect(installed.issues == [.skipped(path: winner.path, reason: .unsupportedFormat)])
+        }
         let warm = try await store.refresh(.incremental)
         #expect(warm.faces.map(\.path) == [other.path] && warm.counts.skippedFiles == 1)
     }
@@ -1471,6 +1501,9 @@ struct CatalogStoreTests {
         await f.engine.setFailures([file.path])
         let result = try await store.refresh(.full)
         #expect(result.counts.unreadableFiles == 2)
+        try FileManager.default.removeItem(at: file)
+        let removed = await store.noteRemoved(file)
+        #expect(removed.issues == [FontDiscovery.discoveryFailure(other, status: -1, errno: ENOENT)])
     }
 
     @Test func registeredSurvivorsPrecedeLexicographicallyEarlierWalkedFiles() async throws {

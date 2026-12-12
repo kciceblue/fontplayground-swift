@@ -93,6 +93,13 @@ public actor CatalogStore: FontCataloging {
                 if case .regular(let live) = outcome, live == file.stamp { continue }
                 clearUnsupported(path)
                 reportChange(path, outcome: outcome)
+                // The format belongs to the observed file. Losing the first
+                // spelling during cancellation does not undo a confirmed skip.
+                if let survivor = file.orderedPaths.first(where: { statPath($0).stamp == file.stamp }) {
+                    var retained = file
+                    retained.path = survivor
+                    skipUnsupported(retained)
+                }
             }
             // A registry alias can retarget independently of the edited file. Reconcile once
             // per distinct path at a mutation or scan boundary, never per face or progress tick.
@@ -207,18 +214,19 @@ public actor CatalogStore: FontCataloging {
             complete: Bool, activity: CatalogActivity,
             fallbackResolveIdentity: (String) -> DiscoveredFileStamp.Identity? = { DiscoveredFileStamp($0)?.identity }
         ) -> CatalogSnapshot {
-            let failures = transientIssues.merging(registryIssues) { _, registry in registry }.values.filter { issue in
+            let current = transientIssues.merging(registryIssues) { _, registry in registry }
+            // A cancelled refresh can keep an old scan result under a path
+            // with a newer discovery failure. Show the current error once.
+            let scanErrors = errors.filter { current[Data($0.key.utf8)] == nil }
+            let failures = current.values.filter { issue in
                 guard case .unreadable(let path, _, _) = issue else { return true }
-                if errors[path] != nil && files.contains(where: { $0.path.utf8.elementsEqual(path.utf8) }) {
-                    return false
-                }
                 return !folderIssues.contains { other in
                     if case .unreadable(let candidate, _, _) = other { return candidate.utf8.elementsEqual(path.utf8) }
                     return false
                 }
             }.sorted { $0.englishText < $1.englishText }
             return CatalogBuilder.build(
-                files: files, faces: faces, errors: errors.mapValues { ($0.code, $0.message) },
+                files: files, faces: faces, errors: scanErrors.mapValues { ($0.code, $0.message) },
                 skipped: skipped, folderIssues: folderIssues + failures, menuVisible: menuVisible,
                 registeredFaces: registeredFaces,
                 generation: 0, isComplete: complete, activity: activity,
@@ -872,10 +880,15 @@ public actor CatalogStore: FontCataloging {
             }
             let oldID = working.registryIdentities[path]?.identity ?? known[key]
             for candidate in candidates where candidate != key {
-                if let oldID, let identity = known[candidate], oldID != identity { continue }
                 let alias = String(decoding: candidate, as: UTF8.self) as NSString
-                guard alias.lastPathComponent == name,
-                    case .directory(let folder) = probes.stat(alias.deletingLastPathComponent),
+                let basename = alias.lastPathComponent
+                if let oldID, let identity = known[candidate] {
+                    guard oldID == identity, basename == name else { continue }
+                } else if !basename.utf8.elementsEqual(name.utf8) {
+                    // A missing entry has no identity to prove equivalence.
+                    continue
+                }
+                guard case .directory(let folder) = probes.stat(alias.deletingLastPathComponent),
                     folder.identity == parent.identity
                 else { continue }
                 result.insert(candidate)
