@@ -480,6 +480,30 @@ extension InstallationIntegration {
             #expect(calls.withLock { $0 } == 2)
         }
 
+        @Test func partialCollectionDescriptorsNeverAuthorizeAnInstall() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let family = "Collection" + TestEnv.tag()
+            _ = try FixtureFonts.build(
+                [
+                    FontSpec(
+                        file: "Test.ttc", family: family,
+                        faces: [
+                            .init(file: "Regular.ttf", family: family),
+                            .init(file: "Bold.ttf", family: family, style: "Bold", weightClass: 700),
+                        ])
+                ], in: f.fonts)
+            let complete = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts)
+            #expect(try complete.nameEntries().count == 2)
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                let entries = SystemFontNameSource.extractEntries(at: url, domain: domain).entries
+                return (Array(entries.prefix(1)), true)
+            }
+            let partial = source.buildSnapshot(reusing: [:])
+            #expect(!partial.stable && partial.fileCache.isEmpty)
+            #expect(throws: InstallError.self) { try source.nameEntries() }
+        }
+
         @Test func incompleteFontReadsCannotAuthorizeAnInstall() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             try FileManager.default.copyItem(at: f.source(), to: f.fonts.appendingPathComponent("test.ttf"))
@@ -887,6 +911,13 @@ extension InstallationIntegration {
             let names = Set(files.flatMap(\.postscriptNames))
             #expect(Set(specimens.compactMap(\.postscriptName)).isSubset(of: names))
             #expect(users.count == 50 && locals.count == 30)
+            // Check the same installer outside the timed window. Match only
+            // the internal name so a family match cannot hide a missing record.
+            for spec in specimens {
+                let name = try #require(spec.postscriptName)
+                let query = InstallQuery(family: "Unrelated \(tag)", style: "Regular", postscriptName: name)
+                #expect(try await installer.conflict(for: query) == .block(.internalNameInUse(postscriptName: name)))
+            }
             print(
                 "WP-403 name index cold=\(cold), warm median=\(median), post-install=\(postInstall), registered files=\(files.count), temporary user=\(users.count), local=\(locals.count)"
             )

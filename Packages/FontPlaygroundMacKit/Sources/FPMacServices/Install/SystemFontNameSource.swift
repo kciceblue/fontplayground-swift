@@ -129,6 +129,9 @@ public struct SystemFontNameSource: FontNameSource {
         let target = candidate.url.resolvingSymlinksInPath()
         guard InstallerFileStat(target.path) == candidate.stat else { return ([], false, .unreadable(errno: EAGAIN)) }
         var parsed = parseFile(target, candidate.domain)
+        if parsed.complete {
+            parsed.complete = Self.coversDeclaredFaces(at: target, descriptorCount: parsed.entries.count)
+        }
         // The format verdict must cover the exact destination read by CoreText.
         // A different file at the alias cannot excuse an incomplete font read.
         let probe = parsed.entries.isEmpty || !parsed.complete ? FontDiscovery.probeFormat(target.path) : nil
@@ -137,6 +140,23 @@ public struct SystemFontNameSource: FontNameSource {
             parsed.entries[index].path = candidate.path
         }
         return (parsed.entries, parsed.complete, probe)
+    }
+
+    // NATIVE-M2: named instances can expand CoreText's list. Fewer descriptors
+    // than a TTC declares means a partial read even without registry metadata.
+    private static func coversDeclaredFaces(at url: URL, descriptorCount: Int) -> Bool {
+        guard descriptorCount > 0 else { return false }
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            guard let header = try handle.read(upToCount: 12), header.count >= 4 else { return false }
+            guard header.prefix(4) == Data("ttcf".utf8) else { return true }
+            guard header.count == 12 else { return false }
+            let count = header.suffix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            return count > 0 && descriptorCount >= Int(count)
+        } catch {
+            return false
+        }
     }
 
     func buildSnapshot(
