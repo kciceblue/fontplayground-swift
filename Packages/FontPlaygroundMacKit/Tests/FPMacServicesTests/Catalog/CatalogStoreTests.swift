@@ -745,6 +745,73 @@ struct CatalogStoreTests {
         #expect(removed.counts.unreadableFiles == 1)
     }
 
+    @Test func recoveredRegistryHardLinkSurvivesRemovalOfWalkedPath() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf")
+        let alias = f.root.appendingPathComponent("Recovered.ttf")
+        f.registry.files = [.init(path: alias.path, postscriptNames: [])]
+        let store = await f.store()
+        #expect(try await store.refresh(.full).counts.unreadableFiles == 1)
+        try FileManager.default.linkItem(at: a, to: alias)
+        #expect(try await store.noteInstalled(a).counts.unreadableFiles == 0)
+        try FileManager.default.removeItem(at: a)
+        let snapshot = await store.noteRemoved(a)
+        #expect(snapshot.faces.map(\.path) == [alias.path])
+    }
+
+    @Test func replacementDuringSurvivorScanTriesNextOriginalIdentity() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = f.fonts.appendingPathComponent("B.ttf"),
+            c = f.fonts.appendingPathComponent("C.ttf")
+        for other in [b, c] { try FileManager.default.linkItem(at: a, to: other) }
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        try FileManager.default.removeItem(at: a)
+        await f.engine.resetCalls()
+        await f.engine.blockNextScan()
+        let note = Task { await store.noteRemoved(a) }
+        try await eventually { await f.engine.calls == [[b.path]] }
+        try Data([0, 1, 0, 0, 5]).write(to: b, options: .atomic)
+        await f.engine.release()
+        let snapshot = await note.value
+        #expect(await f.engine.calls == [[b.path], [c.path]])
+        #expect(snapshot.faces.map(\.path) == [c.path])
+        #expect(snapshot.counts.unreadableFiles == 1)
+        #expect(try f.entries()[b.path] == nil)
+    }
+
+    @Test func mergedGroupsKeepRegistryOrderAheadOfWalkedLinks() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf"), c = f.fonts.appendingPathComponent("C.ttf")
+        try FileManager.default.linkItem(at: a, to: c)
+        f.registry.files = [a, b].map { .init(path: $0.path, postscriptNames: []) }
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        try FileManager.default.removeItem(at: b)
+        try FileManager.default.linkItem(at: c, to: b)
+        _ = try await store.noteInstalled(a)
+        try FileManager.default.removeItem(at: a)
+        let result = await store.noteRemoved(a)
+        #expect(result.faces.map(\.path) == [b.path])
+    }
+
+    @Test func normalizationDistinctRegistryAndScanErrorsAreBothReported() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("Café.ttf")
+        let other =
+            file.path.utf8.elementsEqual(file.path.precomposedStringWithCanonicalMapping.utf8)
+            ? file.path.decomposedStringWithCanonicalMapping : file.path.precomposedStringWithCanonicalMapping
+        f.registry.files = [.init(path: other, postscriptNames: [])]
+        let store = await f.store()
+        await store.setStatPath { path in
+            if path.utf8.elementsEqual(other.utf8) { return .failed(status: -1, errno: ENOENT) }
+            return FolderWalker.defaultStat(path)
+        }
+        await f.engine.setFailures([file.path])
+        let result = try await store.refresh(.full)
+        #expect(result.counts.unreadableFiles == 2)
+    }
+
     @Test func registeredSurvivorsPrecedeLexicographicallyEarlierWalkedFiles() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let file = try f.stub("A.ttf")

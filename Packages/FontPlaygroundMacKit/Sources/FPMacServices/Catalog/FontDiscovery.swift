@@ -50,6 +50,7 @@ struct DiscoveryResult: Sendable {
     var registeredFaces: [RegisteredFaceInfo] = []
     var menuVisible: Set<String> = []
     var registryIdentities = RegistryIdentities()
+    var pathRanks: [Data: Int] = [:]
 }
 struct FontDiscovery: Sendable {
     let registry: any SystemFontRegistry
@@ -91,6 +92,8 @@ struct FontDiscovery: Sendable {
         var failed: Set<Data> = []
         for candidate in candidates {
             let path = candidate.path
+            let key = Data(path.utf8)
+            if result.pathRanks[key] == nil { result.pathRanks[key] = result.pathRanks.count }
             let outcome = cache.stat(path)
             guard case .regular(let stamp) = outcome else {
                 // A listed path can vanish, lose access or stop being a file before this stat; a refresh must say

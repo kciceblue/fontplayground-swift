@@ -13,6 +13,7 @@ public actor CatalogStore: FontCataloging {
         var registeredFaces: [RegisteredFaceInfo] = []
         var registeredFiles: [RegisteredFontFile] = []
         var registryIdentities = RegistryIdentities()
+        var pathRanks: [Data: Int] = [:]
         var registryIssues: [Data: CatalogIssue] = [:]
         mutating func recordDiscoveryIssues(_ issues: [CatalogIssue]) {
             for issue in issues {
@@ -32,7 +33,7 @@ public actor CatalogStore: FontCataloging {
                 if case .regular(let stamp) = outcome {
                     registryIdentities[path] = .found(stamp.identity)
                 } else {
-                    if path == removing {
+                    if removing?.utf8.elementsEqual(path.utf8) == true {
                         registryIssues.removeValue(forKey: key)
                     } else if registryIdentities[path]?.identity != nil || registryIssues[key] != nil {
                         if case .failed(let status, let code) = outcome {
@@ -58,6 +59,12 @@ public actor CatalogStore: FontCataloging {
             }
             // PostScript names belong to the current identity at each registry path, even
             // when the installed file or a surviving hard link has another spelling.
+            var registeredPaths: [DiscoveredFileStamp.Identity: [String]] = [:]
+            for path in registryIdentities.keys {
+                if let identity = registryIdentities[path]?.identity {
+                    registeredPaths[identity, default: []].append(path)
+                }
+            }
             var names: [DiscoveredFileStamp.Identity: Set<String>] = [:]
             for source in registeredFiles {
                 guard let identity = registryIdentities[source.path]?.identity else { continue }
@@ -68,7 +75,20 @@ public actor CatalogStore: FontCataloging {
                 if names[identity] == nil { names[identity] = [] }
             }
             for index in files.indices {
-                let registered = names[files[index].stamp.identity]
+                let identity = files[index].stamp.identity
+                let registered = names[identity]
+                // A recovered link can be the only remaining spelling on the next
+                // removal. Keep the original global order even when groups converge.
+                let known = files[index].orderedPaths.filter { registryIdentities[$0] == nil }
+                var spellings = known + (registeredPaths[identity] ?? [])
+                if !spellings.contains(where: { $0.utf8.elementsEqual(files[index].path.utf8) }) {
+                    spellings.append(files[index].path)
+                }
+                files[index].spellings = spellings.sorted { lhs, rhs in
+                    let left = pathRanks[Data(lhs.utf8)] ?? Int.max
+                    let right = pathRanks[Data(rhs.utf8)] ?? Int.max
+                    return left == right ? lhs.utf8.lexicographicallyPrecedes(rhs.utf8) : left < right
+                }
                 files[index].registeredPostscriptNames = registered?.sorted() ?? []
                 if files[index].origin == .activated || files[index].origin == .extraFolder {
                     files[index].origin = registered != nil ? .activated : .extraFolder
@@ -81,7 +101,13 @@ public actor CatalogStore: FontCataloging {
         ) -> CatalogSnapshot {
             let failures = registryIssues.values.filter { issue in
                 guard case .unreadable(let path, _, _) = issue else { return true }
-                return errors[path] == nil && !folderIssues.contains(issue)
+                if let index = errors.index(forKey: path), errors[index].key.utf8.elementsEqual(path.utf8) {
+                    return false
+                }
+                return !folderIssues.contains { other in
+                    if case .unreadable(let candidate, _, _) = other { return candidate.utf8.elementsEqual(path.utf8) }
+                    return false
+                }
             }.sorted { $0.englishText < $1.englishText }
             return CatalogBuilder.build(
                 files: files, faces: faces, errors: errors.mapValues { ($0.code, $0.message) },
@@ -269,7 +295,7 @@ public actor CatalogStore: FontCataloging {
                 files: [], skipped: discovery.skipped,
                 menuVisible: discovery.menuVisible, registeredFaces: discovery.registeredFaces,
                 registeredFiles: baseline.snapshot.registeredFontFiles,
-                registryIdentities: discovery.registryIdentities)
+                registryIdentities: discovery.registryIdentities, pathRanks: discovery.pathRanks)
             working.recordDiscoveryIssues(discovery.issues)
             var misses: [DiscoveredFile] = []
             for file in discovery.files {
@@ -357,6 +383,7 @@ public actor CatalogStore: FontCataloging {
             working.menuVisible = partial.menuVisible; working.registeredFaces = partial.registeredFaces
             working.registeredFiles = partial.registeredFiles
             working.registryIdentities = partial.registryIdentities
+            working.pathRanks = partial.pathRanks
             working.registryIssues = partial.registryIssues
             // A file can change while a batch is blocked. Compare retained records to the current
             // target of each registry path, including aliases of the path chosen by discovery.
@@ -439,47 +466,63 @@ public actor CatalogStore: FontCataloging {
         _ removed: [DiscoveredFile], replacing path: String, identity: DiscoveredFileStamp.Identity?
     ) async -> [String] {
         let paths = Set(removed.map(\.path))
-        var aliases: [String] = []
-        var survivors: [DiscoveredFile] = []
+        guard !removed.isEmpty else { return [] }
+        let affected = Set(removed.map(\.stamp.identity))
+        var groups: [DiscoveredFileStamp.Identity: [String]] = [:]
+        // Use the original discovery order across groups. A previously missing registry
+        // path may now resolve to an existing file, even before its next metadata update.
+        var ranked = working.pathRanks
+        for file in removed {
+            for spelling in file.orderedPaths where ranked[Data(spelling.utf8)] == nil {
+                ranked[Data(spelling.utf8)] = ranked.count
+            }
+        }
+        for (key, _) in ranked.sorted(by: { $0.value < $1.value }) {
+            let candidate = String(decoding: key, as: UTF8.self)
+            guard !candidate.utf8.elementsEqual(path.utf8), case .regular(let stamp) = statPath(candidate),
+                stamp.identity == identity || affected.contains(stamp.identity)
+            else { continue }
+            groups[stamp.identity, default: []].append(candidate)
+        }
         var reserved = Set(working.files.map(\.path)).subtracting(paths)
         if identity != nil { reserved.insert(path) }
-        for old in removed {
-            var surviving: [(String, DiscoveredFileStamp)] = []
-            for candidate in old.orderedPaths {
-                if candidate.utf8.elementsEqual(path.utf8) {
-                    if identity != nil { aliases.append(candidate) }
+        var result = BatchResult(files: [])
+        for old in removed where old.stamp.identity != identity {
+            let choices = groups[old.stamp.identity] ?? []
+            for (offset, spelling) in choices.enumerated() {
+                guard case .regular(let stamp) = statPath(spelling), stamp.identity == old.stamp.identity else {
                     continue
                 }
-                guard case .regular(let stamp) = statPath(candidate) else { continue }
-                if stamp.identity == identity {
-                    aliases.append(candidate)
-                } else if stamp.identity == old.stamp.identity {
-                    guard !reserved.contains(candidate) else {
-                        let issue = FontDiscovery.discoveryFailure(candidate, status: -1, errno: EEXIST)
-                        if !working.folderIssues.contains(issue) { working.folderIssues.append(issue) }
-                        continue
-                    }
-                    surviving.append((candidate, stamp))
+                guard !reserved.contains(spelling) else {
+                    let issue = FontDiscovery.discoveryFailure(spelling, status: -1, errno: EEXIST)
+                    if !working.folderIssues.contains(issue) { working.folderIssues.append(issue) }
+                    continue
                 }
-            }
-            guard let (spelling, stamp) = surviving.first, old.stamp.identity != identity else { continue }
-            reserved.insert(spelling)
-            var survivor = old
-            survivor.path = spelling
-            survivor.stamp = stamp
-            survivor.spellings = surviving.map(\.0)
-            survivor.origin = .classify(
-                path: spelling,
-                isInsideUserFolder: DiscoveredFileStamp.inside(
-                    URL(fileURLWithPath: spelling), folder: configuration.userFontsFolder), isRegistered: false)
-            survivors.append(survivor)
-        }
-        var result = BatchResult(files: survivors)
-        if !survivors.isEmpty {
-            do { result = try await Self.scan(survivors, engine: engine, maxWorkers: 1) } catch {
-                for file in survivors {
-                    result.errors[file.path] = .init(code: "helper_failed", message: String(describing: error))
+                let survivor = DiscoveredFile(
+                    path: spelling,
+                    origin: .classify(
+                        path: spelling,
+                        isInsideUserFolder: DiscoveredFileStamp.inside(
+                            URL(fileURLWithPath: spelling), folder: configuration.userFontsFolder), isRegistered: false),
+                    stamp: stamp, registeredPostscriptNames: [], spellings: Array(choices[offset...]))
+                let scanned: BatchResult
+                do { scanned = try await Self.scan([survivor], engine: engine, maxWorkers: 1) } catch {
+                    scanned = BatchResult(
+                        files: [survivor],
+                        errors: [spelling: .init(code: "helper_failed", message: String(describing: error))])
                 }
+                guard case .regular(let current) = statPath(spelling), current == stamp else {
+                    // The helper read an unstable target. Try the next link, never cache
+                    // these records under the old identity.
+                    working.folderIssues.append(FontDiscovery.discoveryFailure(spelling, status: -1, errno: EAGAIN))
+                    cache?.removeValues(forKeys: [spelling])
+                    continue
+                }
+                reserved.insert(spelling)
+                result.files.append(survivor)
+                result.faces[spelling] = scanned.faces[spelling]
+                result.errors[spelling] = scanned.errors[spelling]
+                break
             }
         }
         working.files.removeAll { paths.contains($0.path) }
@@ -487,11 +530,11 @@ public actor CatalogStore: FontCataloging {
             working.faces.removeValue(forKey: old)
             working.errors.removeValue(forKey: old)
         }
-        working.files.append(contentsOf: survivors)
+        working.files.append(contentsOf: result.files)
         merge(result)
         // Replacing the same path uses put's equality check to avoid a redundant cache save.
         cache?.removeValues(forKeys: paths.subtracting([path]))
-        return aliases
+        return identity.flatMap { groups[$0] } ?? []
     }
 
     // Notes can suspend in the helper just like full refreshes. Use the same active slot
@@ -549,6 +592,8 @@ public actor CatalogStore: FontCataloging {
                 || statPath(old.path).stamp?.identity == stamp.identity
         }
         file.spellings = await removeRecords(replaced, replacing: path, identity: stamp.identity)
+        let key = Data(path.utf8)
+        if working.pathRanks[key] == nil { working.pathRanks[key] = working.pathRanks.count }
         if !file.spellings.contains(where: { $0.utf8.elementsEqual(path.utf8) }) { file.spellings.append(path) }
         working.files.append(file); merge(result)
         working.refreshIdentities(using: statPath)
