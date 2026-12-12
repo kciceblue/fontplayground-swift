@@ -89,6 +89,20 @@ in a second, serial `swift test` pass after the rest. Run in parallel with the
 other suites on an idle M-series Mac, the WP503 scroll p95 used 15.5 of its
 16.7 ms; on its own it uses about 10.5 ms.
 
+In the regular macOS job, `FP_CI_TEST_SCHEDULE=1 make test` checks generated
+fixtures first. It runs pytest alongside compilation of the two Swift test
+packages. The Kit tests then run alone. MacKit runs the fake-engine
+`SelfTestTests` in a separate serial process while the other non-performance
+tests run serially. SwiftPM locks the build directory during execution, so the
+second process gets a temporary APFS clone of this job's build. Each process
+must pass before the frame-time suites run alone. Keep the fake-engine tests
+independent of AppKit, shared files and real user state.
+
+After building the app and checking its SDK and bundle, the same job runs
+`FP_CI_BUILT_APP=1 make self-test`. This checks the existing binary with
+`--require-embedded-engine`. Plain `make self-test` still builds the app.
+Release jobs and local defaults retain the original test order.
+
 CI doesn't set `FP_PERF_FACTOR`. On the Mac mini runner, CPU-bound timings
 (`WP503 rows`, `WP503 open`) match a developer Mac. Its timers are coarse,
 though: a 16 ms `Task.sleep` can last over 100 ms there. Timing-sensitive

@@ -67,7 +67,38 @@ mac-test:
 	"$(SWIFT)" test $(SWIFT_TEST_FLAGS) --package-path $(MACKIT) --skip '$(MAC_PERF_TESTS)'
 	"$(SWIFT)" test $(SWIFT_TEST_FLAGS) --no-parallel --package-path $(MACKIT) --filter '$(MAC_PERF_TESTS)'
 
+ifeq ($(FP_CI_TEST_SCHEDULE),1)
+# Finish generating fixtures before either compiler or pytest can read them.
+# Both builds are fresh in this job. Only execution reuses their products.
+.PHONY: _ci-compile _ci-mac-tests
+MAC_DEADLINE_TESTS := SelfTestTests
+MAC_CI_RUN := "$(SWIFT)" test --skip-build --no-parallel --package-path $(MACKIT)
+test: conformance-check
+	$(MAKE) -j2 engine-test _ci-compile
+	"$(SWIFT)" test --skip-build --package-path $(KIT)
+	$(MAKE) _ci-mac-tests
+	$(MAC_CI_RUN) --filter '$(MAC_PERF_TESTS)'
+
+_ci-compile:
+	"$(SWIFT)" build --build-tests --package-path $(KIT)
+	"$(SWIFT)" build --build-tests --package-path $(MACKIT)
+
+# SwiftPM locks its scratch directory even with --skip-build. Give the isolated
+# fake-engine deadlines an APFS clone and join both serial runs before measuring.
+_ci-mac-tests:
+	@set -eu; scratch=$$(mktemp -d "$${TMPDIR:-/tmp}/fp-deadlines.XXXXXXXX"); \
+	trap 'rm -rf "$$scratch"' EXIT; \
+	cp -cR "$(MACKIT)/.build" "$$scratch/build"; \
+	$(MAC_CI_RUN) --scratch-path "$$scratch/build" --filter '$(MAC_DEADLINE_TESTS)' \
+	  --skip '$(MAC_PERF_TESTS)' >"$$scratch/deadlines.log" 2>&1 & deadlines=$$!; \
+	status=0; \
+	$(MAC_CI_RUN) --skip '$(MAC_PERF_TESTS)|$(MAC_DEADLINE_TESTS)' || status=$$?; \
+	wait "$$deadlines" || status=$$?; \
+	cat "$$scratch/deadlines.log"; \
+	exit "$$status"
+else
 test: engine-test conformance-check kit-test mac-test
+endif
 
 app:
 	scripts/check-macos-toolchain.sh
@@ -80,5 +111,11 @@ helper-runtime:
 	@if [ -x scripts/build-helper-runtime.sh ]; then scripts/build-helper-runtime.sh; \
 	else echo "error: scripts/build-helper-runtime.sh does not exist yet (WP-203)" >&2; exit 2; fi
 
+ifeq ($(FP_CI_BUILT_APP),1)
+# Smoke-test exactly the bundle that passed the SDK and bundle checks.
+self-test:
+	"$(APP)/Contents/MacOS/Font Playground" --self-test --require-embedded-engine
+else
 self-test: app
 	"$(APP)/Contents/MacOS/Font Playground" --self-test
+endif

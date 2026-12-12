@@ -47,6 +47,7 @@ jobs:
       - run: make test
         env:
           UV_OFFLINE: "1"
+          FP_CI_TEST_SCHEDULE: "1"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/cache/pbs
@@ -56,5 +57,7 @@ jobs:
       - run: scripts/check-sdk.sh "build/DerivedData/Build/Products/Debug/Font Playground.app/Contents/MacOS/Font Playground"
       - run: scripts/check-bundle.sh "build/DerivedData/Build/Products/Debug/Font Playground.app"
       - run: make self-test
+        env:
+          FP_CI_BUILT_APP: "1"
       - run: scripts/tests/test_crit_1_check_sdk.sh
       - run: scripts/tests/test_release_codesign_retry.sh
