@@ -79,11 +79,16 @@ struct NameTableTests {
         let invalidOffset = table([valid, .init(name: 4, bytes: Data([0, 66]), offset: 0xFFFF)])
         #expect(try NameTable(data: short).strings(nameID: 1) == ["A"])
         #expect(try NameTable(data: invalidOffset).strings(nameID: 1) == ["A"])
-        for data in [short, overlaps, invalidOffset] {
+        let undecodable = table([valid, .init(name: 16, bytes: Data([0xD8, 0x00]))])
+        let oddUTF16 = table([valid, .init(name: 21, bytes: Data([0xFF]))])
+        #expect(try NameTable(data: undecodable).strings(nameID: 1) == ["A"])
+        for data in [short, overlaps, invalidOffset, undecodable, oddUTF16] {
             #expect(throws: NameTableError.malformed) {
                 try NameTable.conflictNameKeys(in: data, fold: SystemFontNameSource.fold)
             }
         }
+        let empty = table([valid, .init(name: 4, bytes: Data()), .init(platform: 2, bytes: Data([65]))])
+        #expect(try NameTable.conflictNameKeys(in: empty, fold: SystemFontNameSource.fold).families == ["a"])
     }
 
     @Test func filteredFastPathDecodesOnlyConflictNameIDs() throws {

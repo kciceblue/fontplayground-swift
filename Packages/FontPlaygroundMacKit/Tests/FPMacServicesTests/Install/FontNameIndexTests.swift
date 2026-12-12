@@ -158,6 +158,61 @@ extension InstallationIntegration {
             #expect(throws: InstallError.self) { try supplemental.nameEntries() }
         }
 
+        @Test func disabledRegistrationLocationAndPathlessFamilyInvalidateTheIndex() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = try f.source()
+            let registry = FakeRegistry()
+            var face = RegisteredFaceInfo(
+                postscriptName: f.query.postscriptName, path: nil, priority: 1, enabled: false, familyName: "First")
+            registry.faces = [face]
+            let index = FontNameIndex(source: .init(registry: registry, folders: [], userFontsFolder: f.fonts))
+            #expect(try index.entries().first?.familyKeys == ["first"])
+            face.familyName = "Second"
+            registry.faces = [face]
+            #expect(try index.entries().first?.familyKeys == ["second"])
+            face.path = file.path
+            registry.faces = [face]
+            #expect(try index.entries().first?.path == file.path)
+        }
+
+        @Test func folderOnlyFileChangedDuringFingerprintIsRetriedBeforePublication() throws {
+            struct ChangingRegistry: SystemFontRegistry {
+                let path: String
+                let reads = OSAllocatedUnfairLock(initialState: 0)
+                func registeredFontFiles() -> [RegisteredFontFile] {
+                    let read = reads.withLock {
+                        $0 += 1; return $0
+                    }
+                    if read == 2 {
+                        do {
+                            try FileManager.default.setAttributes(
+                                [.modificationDate: Date(timeIntervalSince1970: 50)], ofItemAtPath: path)
+                        } catch { Issue.record(error) }
+                    }
+                    return []
+                }
+                func registeredFaces(includeDisabled: Bool) -> [RegisteredFaceInfo] { [] }
+                func menuVisiblePostScriptNames() -> Set<String> { [] }
+            }
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = f.fonts.appendingPathComponent("folder.ttf")
+            try FileManager.default.copyItem(at: f.source(), to: file)
+            let calls = OSAllocatedUnfairLock(initialState: 0)
+            let source = SystemFontNameSource(
+                registry: ChangingRegistry(path: file.path), folders: [], userFontsFolder: f.fonts
+            ) { url, domain in
+                var read = SystemFontNameSource.extractEntries(at: url, domain: domain)
+                if calls.withLock({
+                    $0 += 1; return $0 == 1
+                }) {
+                    for i in read.entries.indices { read.entries[i].postscriptName = "Stale" }
+                }
+                return read
+            }
+            #expect(try source.nameEntries().map(\.postscriptName) == [f.query.postscriptName])
+            #expect(calls.withLock { $0 } == 2)
+        }
+
         @Test func failedRetryCannotResurrectThePreviousWarmIndex() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let file = f.fonts.appendingPathComponent("folder-only.ttf")

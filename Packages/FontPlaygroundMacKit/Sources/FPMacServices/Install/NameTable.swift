@@ -79,9 +79,16 @@ public struct NameTable: Sendable {
                     continue
                 }
                 let sliceStart = dataStart + start
-                guard let value = String(data: data[sliceStart..<(sliceStart + length)], encoding: stringEncoding),
-                    !value.isEmpty
-                else { continue }
+                guard length > 0 else { continue }
+                if requireComplete && stringEncoding == .utf16BigEndian && !length.isMultiple(of: 2) {
+                    throw NameTableError.malformed
+                }
+                guard let value = String(data: data[sliceStart..<(sliceStart + length)], encoding: stringEncoding)
+                else {
+                    if requireComplete { throw NameTableError.malformed }
+                    continue
+                }
+                guard !value.isEmpty else { continue }
                 body(
                     .init(
                         platformID: UInt16(platform), encodingID: UInt16(encoding),

@@ -40,6 +40,10 @@ struct InstallerFileStat: Hashable, Sendable {
 }
 
 public struct SystemFontNameSource: FontNameSource {
+    struct Fingerprint: Equatable, Sendable {
+        var files: [String]
+        var disabledFaces: Set<RegisteredFaceInfo>
+    }
     struct CachedFontFile: Sendable {
         let stat: InstallerFileStat
         let path: String
@@ -82,12 +86,12 @@ public struct SystemFontNameSource: FontNameSource {
         reusing previousCache: [InstallerFileStat.Identity: CachedFontFile]
     ) -> (
         entries: [FontNameEntry], fileCache: [InstallerFileStat.Identity: CachedFontFile], stable: Bool,
-        fingerprint: [String], extraStamps: [String: InstallerFileStat]
+        fingerprint: Fingerprint, extraStamps: [String: InstallerFileStat]
     ) {
         let registered = registry.registeredFontFiles()
         let faces = registry.registeredFaces(includeDisabled: true)
         let observed = fingerprint(
-            paths: registered.map(\.path), disabledNames: faces.filter { !$0.enabled }.map(\.postscriptName))
+            paths: registered.map(\.path), disabledFaces: faces.filter { !$0.enabled })
         let registeredPaths = Set(registered.map(\.path))
         let facePaths = Set(faces.compactMap(\.path))
         var urls = registered.map { URL(fileURLWithPath: $0.path) }
@@ -270,19 +274,19 @@ public struct SystemFontNameSource: FontNameSource {
         }
         return (result, complete && !result.isEmpty)
     }
-    func fingerprint() -> [String] {
-        let snapshot: (paths: [String], disabledNames: [String])
+    func fingerprint() -> Fingerprint {
+        let snapshot: (paths: [String], disabledFaces: [RegisteredFaceInfo])
         if let coreText = registry as? CoreTextFontRegistry {
-            snapshot = coreText.fingerprintSnapshot()
+            snapshot = coreText.conflictSnapshot()
         } else {
             snapshot = (
                 registry.registeredFontFiles().map(\.path),
-                registry.registeredFaces(includeDisabled: true).filter { !$0.enabled }.map(\.postscriptName)
+                registry.registeredFaces(includeDisabled: true).filter { !$0.enabled }
             )
         }
-        return fingerprint(paths: snapshot.paths, disabledNames: snapshot.disabledNames)
+        return fingerprint(paths: snapshot.paths, disabledFaces: snapshot.disabledFaces)
     }
-    private func fingerprint(paths: [String], disabledNames: [String]) -> [String] {
+    private func fingerprint(paths: [String], disabledFaces: [RegisteredFaceInfo]) -> Fingerprint {
         let files = paths.map { path in
             let stat = InstallerFileStat(path)
             return "\(path)|\(stat?.size ?? -1)|\(stat?.modifiedSeconds ?? -1)|\(stat?.modifiedNanos ?? -1)"
@@ -292,7 +296,6 @@ public struct SystemFontNameSource: FontNameSource {
             let stat = InstallerFileStat(url.path)
             return "\(url.path)|\(stat?.modifiedSeconds ?? -1)|\(stat?.modifiedNanos ?? -1)"
         }
-        let disabled = disabledNames.sorted()
-        return files + roots + disabled
+        return .init(files: files + roots, disabledFaces: Set(disabledFaces))
     }
 }

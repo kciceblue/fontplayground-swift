@@ -4,7 +4,7 @@ import os
 final class FontNameIndex: Sendable {
     private struct State: Sendable {
         var generation: UInt64 = 0
-        var fingerprint: [String]?
+        var fingerprint: SystemFontNameSource.Fingerprint?
         var extraStamps: [String: InstallerFileStat] = [:]
         var entries: [FontNameEntry] = []
         var fileCache: [InstallerFileStat.Identity: SystemFontNameSource.CachedFontFile] = [:]
@@ -12,20 +12,23 @@ final class FontNameIndex: Sendable {
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let source: SystemFontNameSource
     init(source: SystemFontNameSource) { self.source = source }
+    private func matches(_ fingerprint: SystemFontNameSource.Fingerprint, extraStamps: [String: InstallerFileStat])
+        -> Bool
+    {
+        source.fingerprint() == fingerprint && extraStamps.allSatisfy { InstallerFileStat($0.key) == $0.value }
+    }
     func entries() throws -> [FontNameEntry] {
         var retried = false
         while true {
             let snapshot = state.withLock { $0 }
-            if !retried, let cached = snapshot.fingerprint, cached == source.fingerprint(),
-                snapshot.extraStamps.allSatisfy({ InstallerFileStat($0.key) == $0.value })
-            {
+            if !retried, let cached = snapshot.fingerprint, matches(cached, extraStamps: snapshot.extraStamps) {
                 if state.withLock({ $0.generation == snapshot.generation }) { return snapshot.entries }
                 continue
             }
             let rebuilt = source.buildSnapshot(reusing: retried ? [:] : snapshot.fileCache)
             // Retry enumeration and fingerprinting together. A stamp from an earlier attempt can
             // falsely validate a different set of registered files.
-            guard rebuilt.stable, source.fingerprint() == rebuilt.fingerprint else {
+            guard rebuilt.stable, matches(rebuilt.fingerprint, extraStamps: rebuilt.extraStamps) else {
                 // A later call can see the old registry fingerprint again. Do not let that
                 // resurrect rejected names or overwrite another caller's newer publication.
                 state.withLock { current in
