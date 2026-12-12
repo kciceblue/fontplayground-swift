@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import FPMacServices
 
@@ -84,6 +85,86 @@ extension InstallationIntegration {
             #expect(index.entries().contains { $0.postscriptName == f.query.postscriptName })
         }
 
+        @Test func incrementalRebuildReparsesOnlyChangedFiles() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let systemFolder = f.root.appendingPathComponent("SystemFonts")
+            try FileManager.default.createDirectory(at: systemFolder, withIntermediateDirectories: true)
+
+            let sysAQuery = InstallQuery(family: "Sys A " + TestEnv.tag(), style: "Regular", postscriptName: "SysA-Reg")
+            let sysBQuery = InstallQuery(family: "Sys B " + TestEnv.tag(), style: "Regular", postscriptName: "SysB-Reg")
+            let user1Query = InstallQuery(
+                family: "User One " + TestEnv.tag(), style: "Regular", postscriptName: "UserOne-Reg")
+            let user2Query = InstallQuery(
+                family: "User Two " + TestEnv.tag(), style: "Regular", postscriptName: "UserTwo-Reg")
+            let user1UpdatedQuery = InstallQuery(
+                family: "User One V2 " + TestEnv.tag(), style: "Regular", postscriptName: "UserOneV2-Reg")
+
+            let sysAURL = systemFolder.appendingPathComponent("sys-a.ttf")
+            let sysBURL = systemFolder.appendingPathComponent("sys-b.ttf")
+            let user1URL = f.fonts.appendingPathComponent("user-1.ttf")
+            let user2URL = f.fonts.appendingPathComponent("user-2.ttf")
+            try FileManager.default.copyItem(at: f.source(query: sysAQuery, file: "a.ttf"), to: sysAURL)
+            try FileManager.default.copyItem(at: f.source(query: sysBQuery, file: "b.ttf"), to: sysBURL)
+            try FileManager.default.copyItem(at: f.source(query: user1Query, file: "u1.ttf"), to: user1URL)
+
+            let parsedPaths = OSAllocatedUnfairLock(initialState: [String]())
+            let source = SystemFontNameSource(
+                registry: EmptyRegistry(), folders: [(systemFolder, .system)], userFontsFolder: f.fonts
+            ) { url, domain in
+                parsedPaths.withLock { $0.append(url.lastPathComponent) }
+                return SystemFontNameSource.extractEntries(at: url, domain: domain)
+            }
+            let index = FontNameIndex(source: source)
+
+            let coldEntries = index.entries()
+            #expect(Set(coldEntries.map(\.postscriptName)) == ["SysA-Reg", "SysB-Reg", "UserOne-Reg"])
+            #expect(Set(parsedPaths.withLock { $0 }) == ["sys-a.ttf", "sys-b.ttf", "user-1.ttf"])
+
+            parsedPaths.withLock { $0.removeAll() }
+            _ = index.entries()
+            #expect(parsedPaths.withLock { $0 }.isEmpty)
+
+            // Adding a new file in the user font folder re-parses only the added file.
+            try FileManager.default.copyItem(at: f.source(query: user2Query, file: "u2.ttf"), to: user2URL)
+            let afterAdd = index.entries()
+            #expect(Set(afterAdd.map(\.postscriptName)) == ["SysA-Reg", "SysB-Reg", "UserOne-Reg", "UserTwo-Reg"])
+            #expect(parsedPaths.withLock { $0 } == ["user-2.ttf"])
+
+            // Modifying one file and invalidating re-parses only the modified file.
+            parsedPaths.withLock { $0.removeAll() }
+            let replacement = try f.source(query: user1UpdatedQuery, chars: "abcdef", file: "u1-v2.ttf")
+            let updatedBytes = try Data(contentsOf: replacement)
+            try updatedBytes.write(to: user1URL, options: .atomic)
+            index.invalidate()
+            let afterModify = index.entries()
+            #expect(
+                Set(afterModify.map(\.postscriptName)) == ["SysA-Reg", "SysB-Reg", "UserOneV2-Reg", "UserTwo-Reg"])
+            #expect(parsedPaths.withLock { $0 } == ["user-1.ttf"])
+        }
+
+        @Test func concurrentConflictChecksCompleteCleanly() async throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let installer = f.installer()
+            _ = try await installer.install(f.source(), expecting: f.query)
+            let other = InstallQuery(
+                family: f.family + " Other", style: "Regular", postscriptName: f.query.postscriptName + "Other")
+            try await withThrowingTaskGroup(of: InstallConflict.self) { group in
+                for index in 0..<16 {
+                    let query = index.isMultiple(of: 2) ? f.query : other
+                    group.addTask { try await installer.conflict(for: query) }
+                }
+                var count = 0
+                for try await result in group {
+                    count += 1
+                    switch result {
+                    case .noConflict, .replaceOurs: break
+                    default: Issue.record("Unexpected conflict result: \(result)")
+                    }
+                }
+                #expect(count == 16)
+            }
+        }
+
         @Test(.enabled(if: TestEnv.appleFonts)) func indexBudgets() async throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let installer = f.installer(
@@ -98,9 +179,16 @@ extension InstallationIntegration {
                 warm.append(start.duration(to: .now))
             }
             let median = warm.sorted()[warm.count / 2]
-            print("WP-403 name index cold=\(cold), warm median=\(median)")
+            _ = try await installer.install(f.source(), expecting: f.query)
+            let postInstallQuery = InstallQuery(
+                family: f.family + " Next", style: "Regular", postscriptName: f.query.postscriptName + "Next")
+            let postInstallStart = ContinuousClock.now
+            #expect(try await installer.conflict(for: postInstallQuery) == .noConflict)
+            let postInstall = postInstallStart.duration(to: .now)
+            print("WP-403 name index cold=\(cold), warm median=\(median), post-install=\(postInstall)")
             #expect(cold <= .seconds(1.5))
             #expect(median <= .milliseconds(50))
+            #expect(postInstall <= .milliseconds(250))
         }
     }
 }

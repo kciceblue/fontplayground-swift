@@ -168,5 +168,41 @@ extension InstallationIntegration {
                     query: query, entries: [entry(.user), entry(.user, path: new.fileURL.path)],
                     ours: { $0 == old.fileURL.path ? old : new }, fileExists: { _ in true }) == .replaceOurs(new))
         }
+
+        @Test func nonMatchingEntriesSkipFileExistsChecks() {
+            let query = InstallQuery(family: "Unique Forged", style: "Regular", postscriptName: "UniqueForged-Regular")
+            let nonMatching = (0..<2_000).map { index in
+                FontNameEntry(
+                    path: "/System/Library/Fonts/Font-\(index).ttf", domain: .system,
+                    postscriptName: "OtherFont\(index)-Regular", familyKeys: ["other font \(index)"],
+                    fullNameKeys: ["other font \(index) regular"], displayFamily: "Other Font \(index)",
+                    displayStyle: "Regular", displayFullName: "Other Font \(index) Regular")
+            }
+            var checkedPaths: [String] = []
+            let clean = ConflictChecker.decide(
+                query: query, entries: nonMatching, ours: { _ in nil },
+                fileExists: { path in
+                    checkedPaths.append(path)
+                    return true
+                })
+            #expect(clean == .noConflict)
+            #expect(checkedPaths.isEmpty)
+
+            let matchPath = "/Users/tester/Library/Fonts/UniqueForged.ttf"
+            let matchingEntry = FontNameEntry(
+                path: matchPath, domain: .user, postscriptName: query.postscriptName,
+                familyKeys: [SystemFontNameSource.fold(query.family)],
+                fullNameKeys: [SystemFontNameSource.fold(query.fullName)],
+                displayFamily: query.family, displayStyle: query.style, displayFullName: query.fullName)
+            var matchedChecks: [String] = []
+            let vanished = ConflictChecker.decide(
+                query: query, entries: nonMatching + [matchingEntry], ours: { _ in nil },
+                fileExists: { path in
+                    matchedChecks.append(path)
+                    return false
+                })
+            #expect(vanished == .noConflict)
+            #expect(matchedChecks == [matchPath])
+        }
     }
 }

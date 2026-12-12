@@ -71,4 +71,41 @@ struct NameTableTests {
         #expect(parsed.strings(nameID: 1) == ["A"])
         #expect(parsed.preferred(nameID: 99) == nil)
     }
+
+    @Test func filteredFastPathDecodesOnlyConflictNameIDs() throws {
+        func utf16BE(_ string: String) -> Data {
+            Data(string.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 255)] })
+        }
+        let records: [Record] = [
+            .init(name: 0, bytes: utf16BE("Copyright 2026 Example")),
+            .init(name: 1, bytes: utf16BE("Legacy Family")),
+            .init(name: 2, bytes: utf16BE("Regular")),
+            .init(name: 4, bytes: utf16BE("Legacy Family Regular")),
+            .init(name: 6, bytes: utf16BE("LegacyFamily-Regular")),
+            .init(name: 10, bytes: utf16BE("Long Description")),
+            .init(name: 16, bytes: utf16BE("Typographic Family")),
+            .init(name: 21, bytes: utf16BE("WWS Family")),
+            .init(
+                platform: 1, encoding: 25, language: 33, name: 1,
+                bytes: Data([0xBB, 0xAA, 0xCE, 0xC4, 0xCB, 0xCE, 0xCC, 0xE5])),
+        ]
+        let raw = table(records)
+        let full = try NameTable(data: raw)
+        let filtered = try NameTable(data: raw, nameIDs: [1, 4, 16, 21])
+        #expect(Set(filtered.records.map(\.nameID)) == [1, 4, 16, 21])
+        #expect(filtered.records.count == 5)
+
+        // Verify non-zero-based Data slices work without copying into [UInt8].
+        let padded = Data([0xDE, 0xAD, 0xBE, 0xEF]) + raw
+        let sliced = padded[4...]
+        let keys = try NameTable.conflictNameKeys(in: sliced, fold: SystemFontNameSource.fold)
+        let expectedFamilies = Set(
+            [1, 16, 21].flatMap { full.strings(nameID: UInt16($0)) }.map(SystemFontNameSource.fold).filter {
+                !$0.isEmpty
+            })
+        let expectedFullNames = Set(full.strings(nameID: 4).map(SystemFontNameSource.fold).filter { !$0.isEmpty })
+        #expect(keys.families == expectedFamilies)
+        #expect(keys.fullNames == expectedFullNames)
+        #expect(keys.families.contains("华文宋体"))
+    }
 }

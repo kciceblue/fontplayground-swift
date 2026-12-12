@@ -1,6 +1,7 @@
 import CoreText
 import Darwin
 import Foundation
+import os
 
 struct InstallerFileStat: Hashable, Sendable {
     struct Identity: Hashable, Sendable { let device: Int32; let inode: UInt64 }
@@ -34,17 +35,45 @@ struct InstallerFileStat: Hashable, Sendable {
 }
 
 public struct SystemFontNameSource: FontNameSource {
+    struct CachedFontFile: Sendable {
+        let stat: InstallerFileStat
+        let path: String
+        let domain: FontDomain
+        let entries: [FontNameEntry]
+    }
+    private struct FontFileCandidate: Sendable {
+        let url: URL
+        let stat: InstallerFileStat
+        let domain: FontDomain
+    }
+
     let registry: any SystemFontRegistry
     let folders: [(URL, FontDomain)]
     let userFontsFolder: URL
+    private let parseFile: @Sendable (URL, FontDomain) -> [FontNameEntry]
+
     public init(registry: any SystemFontRegistry, folders: [(URL, FontDomain)], userFontsFolder: URL) {
+        self.init(
+            registry: registry, folders: folders, userFontsFolder: userFontsFolder,
+            parseFile: Self.extractEntries(at:domain:))
+    }
+    init(
+        registry: any SystemFontRegistry, folders: [(URL, FontDomain)], userFontsFolder: URL,
+        parseFile: @escaping @Sendable (URL, FontDomain) -> [FontNameEntry]
+    ) {
         self.registry = registry; self.folders = folders; self.userFontsFolder = userFontsFolder
+        self.parseFile = parseFile
     }
     public static func fold(_ string: String) -> String {
         string.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
             .folding(options: [.caseInsensitive], locale: nil)
     }
     public func nameEntries() -> [FontNameEntry] {
+        buildSnapshot(reusing: [:]).entries
+    }
+    func buildSnapshot(
+        reusing previousCache: [InstallerFileStat.Identity: CachedFontFile]
+    ) -> (entries: [FontNameEntry], fileCache: [InstallerFileStat.Identity: CachedFontFile]) {
         let registered = registry.registeredFontFiles()
         let faces = registry.registeredFaces(includeDisabled: true)
         let registeredIDs = Set(registered.compactMap { InstallerFileStat($0.path)?.identity })
@@ -60,12 +89,12 @@ public struct SystemFontNameSource: FontNameSource {
             where MacServicesConstants.fontExtensions.contains(url.pathExtension.lowercased()) { urls.append(url) }
         }
         var seen: Set<InstallerFileStat.Identity> = []
-        var tables: [Data: (families: Set<String>, fullNames: Set<String>)] = [:]
-        var result: [FontNameEntry] = []
         // All faces in one directory share identity-based containment; cache only for this snapshot.
         var containment: [String: (user: Bool, injected: FontDomain?)] = [:]
+        var candidates: [FontFileCandidate] = []
+        candidates.reserveCapacity(urls.count)
         for url in urls {
-            guard let identity = InstallerFileStat(url.path)?.identity, seen.insert(identity).inserted else { continue }
+            guard let stat = InstallerFileStat(url.path), seen.insert(stat.identity).inserted else { continue }
             let parent = url.deletingLastPathComponent().path
             let location: (user: Bool, injected: FontDomain?)
             if let cached = containment[parent] {
@@ -81,38 +110,68 @@ public struct SystemFontNameSource: FontNameSource {
                 path: url.standardizedFileURL.path,
                 isInsideUserFolder: location.user,
                 injectedDomain: location.injected,
-                isRegistered: registeredIDs.contains(identity))
-            for descriptor in CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] ?? [] {
-                func string(_ key: CFString) -> String {
-                    CTFontDescriptorCopyAttribute(descriptor, key) as? String ?? ""
-                }
-                let font = CTFontCreateWithFontDescriptor(descriptor, 0, nil)
-                let data = CTFontCopyTable(font, CTFontTableTag(kCTFontTableName), []) as Data?
-                var keys: (families: Set<String>, fullNames: Set<String>) = ([], [])
-                if let data {
-                    if let cached = tables[data] {
-                        keys = cached
-                    } else {
-                        if let table = try? NameTable(data: data) {
-                            keys.families = Set(
-                                [1, 16, 21].flatMap { table.strings(nameID: UInt16($0)) }.map(Self.fold).filter {
-                                    !$0.isEmpty
-                                })
-                            keys.fullNames = Set(table.strings(nameID: 4).map(Self.fold).filter { !$0.isEmpty })
-                        }
-                        tables[data] = keys
+                isRegistered: registeredIDs.contains(stat.identity))
+            candidates.append(.init(url: url, stat: stat, domain: domain))
+        }
+
+        var entriesByCandidate: [[FontNameEntry]] = Array(repeating: [], count: candidates.count)
+        var toParse: [(index: Int, candidate: FontFileCandidate)] = []
+        for (index, candidate) in candidates.enumerated() {
+            if let cached = previousCache[candidate.stat.identity], cached.stat == candidate.stat {
+                if cached.path == candidate.url.path && cached.domain == candidate.domain {
+                    entriesByCandidate[index] = cached.entries
+                } else {
+                    entriesByCandidate[index] = cached.entries.map { entry in
+                        var updated = entry
+                        updated.path = candidate.url.path
+                        updated.domain = candidate.domain
+                        return updated
                     }
                 }
-                let family = string(kCTFontFamilyNameAttribute); let full = string(kCTFontDisplayNameAttribute)
-                let familyKey = Self.fold(family); let fullKey = Self.fold(full)
-                if !familyKey.isEmpty { keys.families.insert(familyKey) }
-                if !fullKey.isEmpty { keys.fullNames.insert(fullKey) }
-                result.append(
-                    .init(
-                        path: url.path, domain: domain, postscriptName: string(kCTFontNameAttribute),
-                        familyKeys: keys.families, fullNameKeys: keys.fullNames,
-                        displayFamily: family, displayStyle: string(kCTFontStyleNameAttribute), displayFullName: full))
+            } else {
+                toParse.append((index, candidate))
             }
+        }
+
+        if toParse.count == 1 {
+            let item = toParse[0]
+            entriesByCandidate[item.index] = parseFile(item.candidate.url, item.candidate.domain)
+        } else if toParse.count > 1 {
+            let workItems = toParse
+            let workerCount = max(1, min(ProcessInfo.processInfo.activeProcessorCount, workItems.count))
+            let nextWorkIndex = OSAllocatedUnfairLock(initialState: 0)
+            let parsedBatches = OSAllocatedUnfairLock(initialState: [(Int, [FontNameEntry])]())
+            let parseFile = self.parseFile
+            DispatchQueue.concurrentPerform(iterations: workerCount) { _ in
+                var localBatch: [(Int, [FontNameEntry])] = []
+                while true {
+                    let current = nextWorkIndex.withLock { index -> Int in
+                        let value = index
+                        index += 1
+                        return value
+                    }
+                    guard current < workItems.count else { break }
+                    let item = workItems[current]
+                    localBatch.append((item.index, parseFile(item.candidate.url, item.candidate.domain)))
+                }
+                if !localBatch.isEmpty {
+                    parsedBatches.withLock { $0.append(contentsOf: localBatch) }
+                }
+            }
+            for (index, entries) in parsedBatches.withLock({ $0 }) {
+                entriesByCandidate[index] = entries
+            }
+        }
+
+        var nextCache: [InstallerFileStat.Identity: CachedFontFile] = [:]
+        nextCache.reserveCapacity(candidates.count)
+        var result: [FontNameEntry] = []
+        result.reserveCapacity(candidates.count)
+        for (index, candidate) in candidates.enumerated() {
+            let entries = entriesByCandidate[index]
+            nextCache[candidate.stat.identity] = .init(
+                stat: candidate.stat, path: candidate.url.path, domain: candidate.domain, entries: entries)
+            result.append(contentsOf: entries)
         }
         for face in faces where !face.enabled && face.path == nil {
             let family = Self.fold(face.familyName)
@@ -121,6 +180,38 @@ public struct SystemFontNameSource: FontNameSource {
                     path: nil, domain: .other, postscriptName: face.postscriptName,
                     familyKeys: family.isEmpty ? [] : [family], fullNameKeys: [], displayFamily: face.familyName,
                     displayStyle: "", displayFullName: ""))
+        }
+        return (result, nextCache)
+    }
+    static func extractEntries(at url: URL, domain: FontDomain) -> [FontNameEntry] {
+        var tables: [Data: (families: Set<String>, fullNames: Set<String>)] = [:]
+        var result: [FontNameEntry] = []
+        for descriptor in CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] ?? [] {
+            func string(_ key: CFString) -> String {
+                CTFontDescriptorCopyAttribute(descriptor, key) as? String ?? ""
+            }
+            let font = CTFontCreateWithFontDescriptor(descriptor, 0, nil)
+            let data = CTFontCopyTable(font, CTFontTableTag(kCTFontTableName), []) as Data?
+            var keys: (families: Set<String>, fullNames: Set<String>) = ([], [])
+            if let data {
+                if let cached = tables[data] {
+                    keys = cached
+                } else {
+                    if let parsed = try? NameTable.conflictNameKeys(in: data, fold: Self.fold) {
+                        keys = parsed
+                    }
+                    tables[data] = keys
+                }
+            }
+            let family = string(kCTFontFamilyNameAttribute); let full = string(kCTFontDisplayNameAttribute)
+            let familyKey = Self.fold(family); let fullKey = Self.fold(full)
+            if !familyKey.isEmpty { keys.families.insert(familyKey) }
+            if !fullKey.isEmpty { keys.fullNames.insert(fullKey) }
+            result.append(
+                .init(
+                    path: url.path, domain: domain, postscriptName: string(kCTFontNameAttribute),
+                    familyKeys: keys.families, fullNameKeys: keys.fullNames,
+                    displayFamily: family, displayStyle: string(kCTFontStyleNameAttribute), displayFullName: full))
         }
         return result
     }
