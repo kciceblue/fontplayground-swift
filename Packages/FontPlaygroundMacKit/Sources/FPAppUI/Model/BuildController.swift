@@ -266,10 +266,8 @@ import Observation
             let request = recipe.forgeRequest(outputPath: url.path)
             var report: ForgeReport?
             let operation = services.engine.startForge(request)
-            for try await event in operation.events {
-                // Keep iterating until the stream ends: a superseded run's cancel arrives from another thread, and
-                // leaving early would drop the stream without stopping its helper.
-                guard current(id) else { continue }
+            try await operation.consume { event in
+                guard current(id) else { return }
                 switch event {
                 case .progress(let progress):
                     if case .building(_, let previous, _, false) = state {
@@ -287,7 +285,6 @@ import Observation
                 case .finished(let value): report = value
                 }
             }
-            if Task.isCancelled { await operation.cancelAndWait() }
             guard current(id) else { return false }
             guard !Task.isCancelled, !stopping else {
                 state = .cancelled

@@ -79,7 +79,8 @@ extension FPCTL {
             try Task.checkCancellation()
             var report: ForgeReport?
             var previousStage: EngineStage?, previousMaterial: Int?
-            for try await event in handle.engine.forge(recipe.forgeRequest(outputPath: destination)) {
+            let operation = handle.engine.startForge(recipe.forgeRequest(outputPath: destination))
+            try await operation.consume { event in
                 switch event {
                 case .progress(let progress):
                     if !quiet, progress.stage != previousStage || progress.materialIndex != previousMaterial {
@@ -107,7 +108,8 @@ extension FPCTL {
         try Task.checkCancellation()
         var faces: [FaceRecord] = [], errors = input.errors, summary: ScanSummary?
         for error in input.errors { output.fileError(error) }
-        for try await event in engine.scan(files: input.files) {
+        let operation = engine.startScan(files: input.files, maxWorkers: nil)
+        try await operation.consume { event in
             switch event {
             case .face(let face): faces.append(face); if printFaces { output.scanFace(face) }
             case .fileError(let error): errors.append(error); output.fileError(error)

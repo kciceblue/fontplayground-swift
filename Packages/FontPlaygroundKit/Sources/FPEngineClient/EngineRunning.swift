@@ -3,6 +3,8 @@ import Foundation
 
 public protocol EngineRunning: Sendable {
     func hello() async throws -> EngineHello
+    func startScan(files: [String], maxWorkers: Int?) -> EngineOperation<ScanEvent>
+    func startForge(_ request: ForgeRequest) -> EngineOperation<ForgeEvent>
     func scan(files: [String]) -> AsyncThrowingStream<ScanEvent, any Error>
     func scan(files: [String], maxWorkers: Int?) -> AsyncThrowingStream<ScanEvent, any Error>
     func forge(_ request: ForgeRequest) -> AsyncThrowingStream<ForgeEvent, any Error>

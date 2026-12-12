@@ -205,8 +205,10 @@ private actor SelfTestState {
         case .scan:
             guard let engine, let document else { throw SelfTestFailure("engine or recipe missing") }
             var faces: [FaceRecord] = [], finished = false
-            let stream = try await selfTestDetached { engine.scan(files: document.materials.map(\.face.path)) }
-            for try await event in stream {
+            let operation = try await selfTestDetached {
+                engine.startScan(files: document.materials.map(\.face.path), maxWorkers: nil)
+            }
+            try await operation.consume { event in
                 try checkActive()
                 switch event {
                 case .face(let face): faces.append(face)
@@ -228,8 +230,8 @@ private actor SelfTestState {
                 throw SelfTestFailure("recipe cannot be built")
             }
             let path = root.appendingPathComponent("out/self-test.ttf").path
-            let stream = try await selfTestDetached { engine.forge(recipe.forgeRequest(outputPath: path)) }
-            for try await event in stream {
+            let operation = try await selfTestDetached { engine.startForge(recipe.forgeRequest(outputPath: path)) }
+            try await operation.consume { event in
                 try checkActive()
                 if case .finished(let report) = event { self.report = report }
             }
@@ -269,7 +271,7 @@ private actor SelfTestState {
         let probe = SelfTestCancelProbe()
         let worker = Task.detached {
             defer { probe.finish() }
-            for try await event in engine.forge(request) {
+            try await engine.startForge(request).consume { event in
                 if case .progress = event { probe.progress() }
                 try Task.checkCancellation()
             }

@@ -6,17 +6,53 @@ import Foundation
 public struct EngineOperation<Event: Sendable>: Sendable {
     public let events: AsyncThrowingStream<Event, any Error>
     public let cancelAndWait: @Sendable () async -> Void
+
+    public init(events: AsyncThrowingStream<Event, any Error>, cancelAndWait: @escaping @Sendable () async -> Void) {
+        self.events = events
+        self.cancelAndWait = cancelAndWait
+    }
+
+    /// Adapt stream-only engines. Decorators of a process-backed engine must forward its operation.
+    init(forwarding source: AsyncThrowingStream<Event, any Error>) {
+        let pair = AsyncThrowingStream<Event, any Error>.makeStream()
+        let continuation = pair.continuation
+        let pump = Task {
+            do {
+                for try await event in source { continuation.yield(event) }
+                continuation.finish()
+            } catch { continuation.finish(throwing: error) }
+        }
+        continuation.onTermination = { _ in pump.cancel() }
+        self.init(events: pair.stream) {
+            pump.cancel()
+            await pump.value
+        }
+    }
+
+    /// Cancellation between deliveries can bypass the iterator's cancellation handler.
+    public func consume(
+        isolation: isolated (any Actor)? = #isolation, _ receive: (Event) throws -> Void
+    ) async throws {
+        do {
+            for try await event in events {
+                try Task.checkCancellation()
+                try receive(event)
+            }
+            try Task.checkCancellation()
+        } catch {
+            await cancelAndWait()
+            throw error
+        }
+    }
 }
 
 extension EngineRunning {
     public func startScan(files: [String], maxWorkers: Int?) -> EngineOperation<ScanEvent> {
-        if let client = self as? EngineClient { return client.scanOperation(files: files, maxWorkers: maxWorkers) }
-        return EngineOperation(events: scan(files: files, maxWorkers: maxWorkers), cancelAndWait: {})
+        EngineOperation(forwarding: scan(files: files, maxWorkers: maxWorkers))
     }
 
     public func startForge(_ request: ForgeRequest) -> EngineOperation<ForgeEvent> {
-        if let client = self as? EngineClient { return client.forgeOperation(request) }
-        return EngineOperation(events: forge(request), cancelAndWait: {})
+        EngineOperation(forwarding: forge(request))
     }
 }
 
@@ -77,10 +113,10 @@ public final class EngineClient: EngineRunning {
     }
 
     public func scan(files: [String], maxWorkers: Int?) -> AsyncThrowingStream<ScanEvent, any Error> {
-        scanOperation(files: files, maxWorkers: maxWorkers).events
+        startScan(files: files, maxWorkers: maxWorkers).events
     }
 
-    fileprivate func scanOperation(files: [String], maxWorkers: Int?) -> EngineOperation<ScanEvent> {
+    public func startScan(files: [String], maxWorkers: Int?) -> EngineOperation<ScanEvent> {
         struct Request: Encodable {
             let files: [String]
             enum CodingKeys: String, CodingKey { case files }
@@ -106,10 +142,10 @@ public final class EngineClient: EngineRunning {
     }
 
     public func forge(_ request: ForgeRequest) -> AsyncThrowingStream<ForgeEvent, any Error> {
-        forgeOperation(request).events
+        startForge(request).events
     }
 
-    fileprivate func forgeOperation(_ request: ForgeRequest) -> EngineOperation<ForgeEvent> {
+    public func startForge(_ request: ForgeRequest) -> EngineOperation<ForgeEvent> {
         stream(
             command: "forge", outputDirectory: URL(fileURLWithPath: request.outputPath).deletingLastPathComponent(),
             encode: { try request.encodedJSON() }
