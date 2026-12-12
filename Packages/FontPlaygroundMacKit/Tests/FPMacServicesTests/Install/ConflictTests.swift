@@ -18,7 +18,8 @@ extension InstallationIntegration {
             let q = InstallQuery(family: "hELVETICA", style: "Regular", postscriptName: f.query.postscriptName)
             #expect(
                 try await f.installer(
-                    registry: CoreTextFontRegistry(), systemFolders: FontInstaller.defaultSystemFolders
+                    registry: InstallTestRegistry(),
+                    systemFolders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)]
                 )
                 .conflict(for: q) == .block(.systemHas(name: "hELVETICA")))
         }
@@ -34,7 +35,7 @@ extension InstallationIntegration {
             let url = try f.source()
             try ProcessScopeFonts.register(url); defer { ProcessScopeFonts.unregister(url) }
             #expect(
-                try await f.installer(registry: CoreTextFontRegistry()).conflict(for: f.query)
+                try await f.installer(registry: InstallTestRegistry(root: f.root)).conflict(for: f.query)
                     == .block(.youHave(name: f.family)))
         }
         @Test func localizedFamilyBlocks() async throws {
@@ -49,7 +50,7 @@ extension InstallationIntegration {
             try ProcessScopeFonts.register(url); defer { ProcessScopeFonts.unregister(url) }
             let q = InstallQuery(family: localized, style: "Regular", postscriptName: "Unique" + TestEnv.tag())
             #expect(
-                try await f.installer(registry: CoreTextFontRegistry()).conflict(for: q)
+                try await f.installer(registry: InstallTestRegistry(root: f.root)).conflict(for: q)
                     == .block(.youHave(name: localized)))
         }
         @Test func userNonForgedFontBlocks() async throws {
@@ -111,7 +112,8 @@ extension InstallationIntegration {
             let q = InstallQuery(family: f.family, style: "Regular", postscriptName: "Helvetica")
             #expect(
                 try await f.installer(
-                    registry: CoreTextFontRegistry(), systemFolders: FontInstaller.defaultSystemFolders
+                    registry: InstallTestRegistry(),
+                    systemFolders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)]
                 )
                 .conflict(for: q) == .block(.internalNameInUse(postscriptName: "Helvetica")))
         }
@@ -167,6 +169,42 @@ extension InstallationIntegration {
                 ConflictChecker.decide(
                     query: query, entries: [entry(.user), entry(.user, path: new.fileURL.path)],
                     ours: { $0 == old.fileURL.path ? old : new }, fileExists: { _ in true }) == .replaceOurs(new))
+        }
+
+        @Test func nonMatchingEntriesSkipFileExistsChecks() {
+            let query = InstallQuery(family: "Unique Forged", style: "Regular", postscriptName: "UniqueForged-Regular")
+            let nonMatching = (0..<2_000).map { index in
+                FontNameEntry(
+                    path: "/System/Library/Fonts/Font-\(index).ttf", domain: .system,
+                    postscriptName: "OtherFont\(index)-Regular", familyKeys: ["other font \(index)"],
+                    fullNameKeys: ["other font \(index) regular"], displayFamily: "Other Font \(index)",
+                    displayStyle: "Regular", displayFullName: "Other Font \(index) Regular")
+            }
+            var checkedPaths: [String] = []
+            let clean = ConflictChecker.decide(
+                query: query, entries: nonMatching, ours: { _ in nil },
+                fileExists: { path in
+                    checkedPaths.append(path)
+                    return true
+                })
+            #expect(clean == .noConflict)
+            #expect(checkedPaths.isEmpty)
+
+            let matchPath = "/Users/tester/Library/Fonts/UniqueForged.ttf"
+            let matchingEntry = FontNameEntry(
+                path: matchPath, domain: .user, postscriptName: query.postscriptName,
+                familyKeys: [SystemFontNameSource.fold(query.family)],
+                fullNameKeys: [SystemFontNameSource.fold(query.fullName)],
+                displayFamily: query.family, displayStyle: query.style, displayFullName: query.fullName)
+            var matchedChecks: [String] = []
+            let vanished = ConflictChecker.decide(
+                query: query, entries: nonMatching + [matchingEntry], ours: { _ in nil },
+                fileExists: { path in
+                    matchedChecks.append(path)
+                    return false
+                })
+            #expect(vanished == .noConflict)
+            #expect(matchedChecks == [matchPath])
         }
     }
 }

@@ -3,6 +3,31 @@ import Testing
 
 @testable import FPMacServices
 
+/// Exercise real registrations without opening files from unrelated font folders.
+struct InstallTestRegistry: NameRegistrationSource {
+    private let system = CoreTextFontRegistry()
+    private let prefixes: [String]
+    init(root: URL = URL(fileURLWithPath: "/System"), including additionalRoots: [URL] = []) {
+        prefixes = ([root] + additionalRoots).flatMap { folder in
+            [folder.path, folder.resolvingSymlinksInPath().path, folder.standardizedFileURL.path].map { $0 + "/" }
+        }
+    }
+    private func includes(_ path: String?) -> Bool {
+        guard let path else { return false }
+        return prefixes.contains { path.utf8.starts(with: $0.utf8) }
+    }
+    func nameRegistrations() -> (files: [RegisteredFontFile], faces: [RegisteredFaceInfo]) {
+        let snapshot = system.nameRegistrations()
+        return (snapshot.files.filter { includes($0.path) }, snapshot.faces.filter { includes($0.path) })
+    }
+    func registeredFontFiles() -> [RegisteredFontFile] {
+        system.registeredFontFiles().filter { includes($0.path) }
+    }
+    func registeredFaces(includeDisabled: Bool) -> [RegisteredFaceInfo] {
+        system.registeredFaces(includeDisabled: includeDisabled).filter { includes($0.path) }
+    }
+    func menuVisiblePostScriptNames() -> Set<String> { system.menuVisiblePostScriptNames() }
+}
 struct EmptyRegistry: SystemFontRegistry {
     func registeredFontFiles() -> [RegisteredFontFile] { [] }
     func menuVisiblePostScriptNames() -> Set<String> { [] }

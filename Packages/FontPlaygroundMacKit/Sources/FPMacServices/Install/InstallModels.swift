@@ -104,6 +104,9 @@ public enum FontDomain: String, Codable, Sendable {
     }
 }
 public struct FontNameEntry: Hashable, Sendable {
+    // Instances still participate in conflict checks, but they cannot prove
+    // that another base face with the same PostScript name was read.
+    var sourceNameTable: Data?
     public var path: String?
     public var domain: FontDomain
     public var postscriptName: String
@@ -121,7 +124,7 @@ public struct FontNameEntry: Hashable, Sendable {
         self.displayStyle = displayStyle; self.displayFullName = displayFullName
     }
 }
-public protocol FontNameSource: Sendable { func nameEntries() -> [FontNameEntry] }
+public protocol FontNameSource: Sendable { func nameEntries() throws -> [FontNameEntry] }
 public protocol FontInstalling: Sendable {
     func conflict(for query: InstallQuery) async throws -> InstallConflict
     func install(_ source: URL, expecting query: InstallQuery, confirmed: InstallConflict?) async throws

@@ -212,3 +212,33 @@ public struct CoreTextFontRegistry: SystemFontRegistry {
         return CTFontCollectionCreateMatchingFontDescriptors(collection) as? [CTFontDescriptor] ?? []
     }
 }
+
+// Enabled descriptor names are already captured by files(from:). Only disabled
+// descriptors need separate location and family information for conflict checks.
+protocol NameRegistrationSource: SystemFontRegistry {
+    func nameRegistrations() -> (files: [RegisteredFontFile], faces: [RegisteredFaceInfo])
+}
+extension CoreTextFontRegistry: NameRegistrationSource {
+    func nameRegistrations() -> (files: [RegisteredFontFile], faces: [RegisteredFaceInfo]) {
+        var enabled: [CTFontDescriptor] = []
+        var disabled: [RegisteredFaceInfo] = []
+        var paths: [String: String] = [:]
+        for descriptor in descriptors(includeDisabled: true) {
+            guard (CTFontDescriptorCopyAttribute(descriptor, kCTFontEnabledAttribute) as? NSNumber)?.boolValue == false
+            else {
+                enabled.append(descriptor)
+                continue
+            }
+            let name = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String ?? ""
+            let url = CTFontDescriptorCopyAttribute(descriptor, kCTFontURLAttribute) as? URL
+            disabled.append(
+                .init(
+                    postscriptName: name, path: url.flatMap { $0.isFileURL ? standardPath($0, cache: &paths) : nil },
+                    priority: (CTFontDescriptorCopyAttribute(descriptor, kCTFontPriorityAttribute) as? NSNumber)?
+                        .intValue ?? 0,
+                    enabled: false,
+                    familyName: CTFontDescriptorCopyAttribute(descriptor, kCTFontFamilyNameAttribute) as? String ?? ""))
+        }
+        return (files(from: enabled), disabled)
+    }
+}

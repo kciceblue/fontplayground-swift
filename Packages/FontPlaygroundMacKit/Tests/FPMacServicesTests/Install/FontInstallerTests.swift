@@ -8,6 +8,25 @@ import Testing
 extension InstallationIntegration {
     @Suite(.serialized)
     struct FontInstallerTests {
+        @Test func supplementalSourceErrorsAreMappedBeforeConflictAndInstall() async throws {
+            struct FailedSource: FontNameSource {
+                let error: any Error
+                func nameEntries() throws -> [FontNameEntry] { throw error }
+            }
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = try f.source()
+            let installer = f.installer(extraNames: FailedSource(error: POSIXError(.EACCES)))
+            let hiddenFamily = InstallQuery(family: " .Family", style: "Regular", postscriptName: "Hidden")
+            let hiddenPS = InstallQuery(family: "Family", style: "Regular", postscriptName: " .Hidden")
+            #expect(try await installer.conflict(for: hiddenFamily) == .block(.hiddenName))
+            #expect(try await installer.conflict(for: hiddenPS) == .block(.hiddenName))
+            let expected = InstallError.fileSystem(operation: "read", message: String(cString: strerror(EACCES)))
+            await #expect(throws: expected) { try await installer.conflict(for: f.query) }
+            await #expect(throws: expected) { try await installer.install(file, expecting: f.query) }
+            let specific = f.installer(extraNames: FailedSource(error: InstallError.unreadable))
+            await #expect(throws: InstallError.unreadable) { try await specific.conflict(for: f.query) }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: f.fonts.path).isEmpty)
+        }
         @Test("INSTALL-1/9/12: install and Trash use temporary folders")
         func install1Install9Install12RoundTripInTemporaryFolder() async throws {
             let f = try InstallFixture(); defer { f.cleanup() }
@@ -249,7 +268,7 @@ extension InstallationIntegration {
         func install11Tooling7UserFolderIsRecognisedThroughSymlinks() async throws {
             let root = URL(fileURLWithPath: "/private/tmp/fpmac-\(UUID())")
             let f = try InstallFixture(root: root); defer { f.cleanup() }
-            let installer = f.installer(registry: CoreTextFontRegistry())
+            let installer = f.installer(registry: InstallTestRegistry(root: f.root))
             let old = try await installer.install(f.source(), expecting: f.query)
             try ProcessScopeFonts.register(old.fileURL); defer { ProcessScopeFonts.unregister(old.fileURL) }
             #expect(try await installer.conflict(for: f.query) == .replaceOurs(old))
