@@ -12,6 +12,17 @@ public actor CatalogStore: FontCataloging {
         var menuVisible: Set<String> = []
         var registeredFaces: [RegisteredFaceInfo] = []
         var registryIdentities: [String: CachedFileIdentity] = [:]
+        mutating func refreshIdentities(paths: Set<String>, installed: DiscoveredFile? = nil) {
+            let oldIDs = Set(paths.compactMap { registryIdentities[$0]?.identity })
+            for (path, cached) in registryIdentities {
+                if let installed, path == installed.path {
+                    registryIdentities[path] = .found(installed.stamp.identity)
+                } else if paths.contains(path) || cached.identity.map(oldIDs.contains) == true || cached == .missing {
+                    // Aliases can follow a replaced path or keep pointing at the old inode.
+                    registryIdentities[path] = DiscoveredFileStamp(path).map { .found($0.identity) } ?? .missing
+                }
+            }
+        }
         func snapshot(
             complete: Bool, activity: CatalogActivity,
             fallbackResolveIdentity: (String) -> DiscoveredFileStamp.Identity? = { DiscoveredFileStamp($0)?.identity }
@@ -264,7 +275,15 @@ public actor CatalogStore: FontCataloging {
             try Task.checkCancellation()
             let paths = Set(working.files.map(\.path))
             cache?.prune(keeping: paths)
-            publish(buildSnapshot(complete: true, activity: .idle))
+            let final = buildSnapshot(complete: true, activity: .idle)
+            if !misses.isEmpty {
+                // AC-401-14: subscribers need a terminal N/N tick even when a single batch finishes immediately.
+                var progress = final
+                progress.isComplete = false
+                progress.activity = .refreshing(.init(filesDone: done, filesTotal: misses.count))
+                publish(progress)
+            }
+            publish(final)
             if cache?.isDirty == true { saveCache() }
             lastFingerprint = discovery.changeFingerprint
             return snapshot
@@ -372,6 +391,7 @@ public actor CatalogStore: FontCataloging {
             }
         }
         let replaced = Set(working.files.filter { $0.stamp.identity == stamp.identity || $0.path == path }.map(\.path))
+        working.refreshIdentities(paths: replaced.union([path]), installed: file)
         working.files.removeAll { replaced.contains($0.path) }
         // Review L4: the same file found earlier under another path must not leave that path's records behind.
         for old in replaced where old != path {
@@ -388,6 +408,7 @@ public actor CatalogStore: FontCataloging {
         let path = fileURL.standardizedFileURL.path, identity = DiscoveredFileStamp(fileURL.path)?.identity
         let removed = working.files.filter { $0.path == path || (identity != nil && $0.stamp.identity == identity) }
         let paths = Set(removed.map(\.path))
+        working.refreshIdentities(paths: paths.union([path]))
         working.files.removeAll { paths.contains($0.path) }
         for key in paths {
             working.faces.removeValue(forKey: key); working.errors.removeValue(forKey: key)

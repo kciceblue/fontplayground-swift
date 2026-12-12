@@ -28,8 +28,8 @@ struct CatalogStoreTests {
         let fractions = intermediate.compactMap {
             if case .refreshing(let p) = $0.1.activity { return p.fraction }; return nil
         }
-        #expect(fractions == fractions.sorted()); #expect(fractions.allSatisfy { $0 < 1 })
-        #expect((fractions.last ?? 0) > 0)
+        #expect(fractions == fractions.sorted()); #expect(fractions.last == 1)
+        #expect(fractions.contains { $0 > 0 && $0 < 1 })
         #expect(intermediate.allSatisfy { !$0.1.isComplete })
         for (a, b) in zip(intermediate, intermediate.dropFirst()) {
             #expect(a.0.duration(to: b.0) >= .milliseconds(18))
@@ -50,7 +50,7 @@ struct CatalogStoreTests {
         #expect(snapshot.faces.count == 7);
         #expect(snapshot.issues == [.unreadable(path: broken, code: "io_error", message: "broken")])
         #expect(await log.values.contains { $0.1.activity == .refreshing(.init(filesDone: 0, filesTotal: 7)) })
-        #expect(await !log.values.contains { $0.1.activity == .refreshing(.init(filesDone: 7, filesTotal: 7)) })
+        #expect(await log.values.contains { $0.1.activity == .refreshing(.init(filesDone: 7, filesTotal: 7)) })
     }
     @Test func helperFailuresAreIsolated() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
@@ -504,6 +504,25 @@ struct CatalogStoreTests {
         #expect(elapsed < .seconds(1))
         #expect(await store.snapshotBuildCount == 1)
     }
+    @Test func incrementalInstallUpdatesMissingAndReplacedRegistryIdentities() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = f.fonts.appendingPathComponent("A.ttf")
+        f.registry.faces = [.init(postscriptName: "Stub-A", path: file.path, priority: 100, enabled: false)]
+        let store = await f.store()
+        _ = try await store.refresh(.incremental)
+        _ = try f.stub("A.ttf")
+        let added = try await store.noteInstalled(file)
+        #expect(added.counts.disabledFaces == 1)
+        try FileManager.default.moveItem(at: file, to: f.root.appendingPathComponent("old.ttf"))
+        _ = try f.stub("A.ttf", bytes: Data([0, 1, 0, 0, 1, 2]))
+        let replaced = try await store.noteInstalled(file)
+        #expect(replaced.counts.disabledFaces == 1)
+        try FileManager.default.removeItem(at: file)
+        let removed = await store.noteRemoved(file)
+        #expect(removed.counts.disabledUnlocated == 1)
+        _ = try f.stub("A.ttf")
+        #expect(try await store.noteInstalled(file).counts.disabledFaces == 1)
+    }
     @Test func cachedRegistryIdentitiesAvoidFallbackStatsAcrossOperations() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
@@ -573,7 +592,10 @@ struct CatalogStoreTests {
         await store.startObservingSystemChanges()
         let changeStart = ContinuousClock.now
         center.post(name: name, object: nil)
-        try await eventually(timeout: .seconds(2)) { await store.currentSnapshot().faces.count == 121 }
+        try await eventually(timeout: .seconds(2)) {
+            let snapshot = await store.currentSnapshot()
+            return snapshot.isComplete && snapshot.faces.count == 121
+        }
         let changeElapsed = changeStart.duration(to: .now)
         await store.stopObservingSystemChanges()
 

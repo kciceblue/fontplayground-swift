@@ -44,6 +44,7 @@ extension SystemFontRegistry {
 }
 public struct CoreTextFontRegistry: SystemFontRegistry {
     struct Hooks: Sendable {
+        var includePath: (@Sendable (String) -> Bool)?
         var onCopyAvailableFontURLs: (@Sendable () -> Void)?
         var onCreateAvailableCollection: (@Sendable (Bool) -> Void)?
         var onCopyAvailablePostScriptNames: (@Sendable () -> Void)?
@@ -61,6 +62,7 @@ public struct CoreTextFontRegistry: SystemFontRegistry {
         var faces: [RegisteredFaceInfo] = []
         var disabledNames: [String] = []
         func addFile(path: String, name: String?) {
+            guard hooks.includePath?(path) != false else { return }
             let index: Int
             if let existing = indexes[path] {
                 index = existing
@@ -84,6 +86,7 @@ public struct CoreTextFontRegistry: SystemFontRegistry {
             let name = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String
             let url = CTFontDescriptorCopyAttribute(descriptor, kCTFontURLAttribute) as? URL
             let path = url.flatMap { $0.isFileURL ? standardPath($0, cache: &standardized) : nil }
+            if let path, hooks.includePath?(path) == false { continue }
             if enabled {
                 if let path { addFile(path: path, name: name) }
             } else if let name {

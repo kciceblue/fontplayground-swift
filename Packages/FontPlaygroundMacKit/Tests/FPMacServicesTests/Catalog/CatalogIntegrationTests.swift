@@ -146,11 +146,18 @@ extension InstallationIntegration {
         }
         @Test(.enabled(if: TestEnv.appleFonts)) func coreTextRefreshRunsSingleEnumerationAndStatPass() async throws {
             let f = try CatalogFixture(); defer { f.cleanup() }
-            var configuration = CatalogConfiguration.standard()
-            configuration.cacheDirectory = f.cache
+            var configuration = f.configuration
+            configuration.standardFolders = [URL(fileURLWithPath: "/System/Library/Fonts")]
             configuration.changeDebounce = .milliseconds(50)
             let registryCounter = CoreTextBenchmarkCounter()
-            let registry = CoreTextFontRegistry(hooks: registryCounter.hooks)
+            let family = "FPBench" + TestEnv.tag()
+            let fixtureName = family + ".ttf"
+            var hooks = registryCounter.hooks
+            let fixtureFolder = f.fonts.standardizedFileURL.path + "/"
+            hooks.includePath = { path in
+                path.hasPrefix("/System/Library/Fonts/") || path == fixtureFolder + fixtureName
+            }
+            let registry = CoreTextFontRegistry(hooks: hooks)
             let center = NotificationCenter()
             let name = Notification.Name(kCTFontManagerRegisteredFontsChangedNotification as String)
             let store = CatalogStore(
@@ -169,15 +176,18 @@ extension InstallationIntegration {
             #expect(registryCounter.availablePostScriptNames == 1)
             #expect(fallbackCounter.total == 0)
 
-            let family = "FPBench" + TestEnv.tag()
-            let extraURL = try FixtureFonts.build([.init(file: "Bench.ttf", family: family)], in: f.fonts)[0]
+            let extraURL = try FixtureFonts.build([.init(file: fixtureName, family: family)], in: f.fonts)[0]
             try ProcessScopeFonts.register(extraURL)
             defer { ProcessScopeFonts.unregister(extraURL) }
             registryCounter.reset()
             await store.startObservingSystemChanges()
             let changeStart = ContinuousClock.now
             center.post(name: name, object: nil)
-            try await eventually(timeout: .seconds(5)) { await store.refreshCount == 3 }
+            try await eventually(timeout: .seconds(5)) {
+                let complete = await store.currentSnapshot()
+                return complete.isComplete && complete.faces.contains { $0.path.hasSuffix("/" + fixtureName) }
+            }
+            #expect(await store.refreshCount == 3)
             let changeElapsed = changeStart.duration(to: .now)
             await store.stopObservingSystemChanges()
 

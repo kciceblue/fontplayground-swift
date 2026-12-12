@@ -51,17 +51,23 @@ struct FontDiscovery: Sendable {
         let snapshot = registrySnapshot ?? registry.registrySnapshot()
         let cache = statCache ?? PathStatCache(statPath: statPath)
         var result = DiscoveryResult(registeredFaces: snapshot.registeredFaces, menuVisible: snapshot.menuVisible)
-        var candidates: [(url: URL, names: [String], fromRegistry: Bool)] = snapshot.registeredFontFiles.map {
-            (URL(fileURLWithPath: $0.path), $0.postscriptNames, true)
-        }
+        var candidates: [(url: URL, names: [String], walkedStamp: DiscoveredFileStamp?)] = snapshot.registeredFontFiles
+            .map {
+                (URL(fileURLWithPath: $0.path), $0.postscriptNames, nil)
+            }
         candidates += snapshot.registeredFaces.filter { !$0.enabled }.compactMap { face in
-            face.path.map { (URL(fileURLWithPath: $0), [], true) }
+            face.path.map { (URL(fileURLWithPath: $0), [], nil) }
         }
-        let walker = FolderWalker(homeDirectory: configuration.homeDirectory, statPath: { cache.stat($0) })
         let allFolders = configuration.standardFolders + extraFolders
+        // A mixed folder may have millions of unrelated files. Retain only stamps another pass will need.
+        let reused = Set(
+            candidates.map { $0.url.path } + snapshot.registeredFaces.compactMap(\.path) + allFolders.map(\.path))
+        let walker = FolderWalker(homeDirectory: configuration.homeDirectory) { path in
+            reused.contains(path) ? cache.stat(path) : statPath(path)
+        }
         for (folder, report) in configuration.standardFolders.map({ ($0, false) }) + extraFolders.map({ ($0, true) }) {
             let walked = walker.walk(folder, reportMissingRoot: report)
-            candidates += walked.stampedFiles.map { ($0.url, [], false) }
+            candidates += walked.stampedFiles.map { ($0.url, [], $0.stamp) }
             result.skipped += walked.skipped.map { ($0.url.path, $0.reason) }
             result.issues += walked.issues
         }
@@ -71,7 +77,7 @@ struct FontDiscovery: Sendable {
         var failed: Set<String> = []
         for candidate in candidates {
             let path = candidate.url.path
-            let outcome = cache.stat(path)
+            let outcome = candidate.walkedStamp.map(PathStatResult.regular) ?? cache.stat(path)
             guard case .regular(let stamp) = outcome else {
                 // A listed path can vanish, lose access or stop being a file before this stat; a refresh must say
                 // so rather than prune its faces silently.
@@ -87,7 +93,7 @@ struct FontDiscovery: Sendable {
                 }
                 continue
             }
-            if candidate.fromRegistry { registeredIDs.insert(stamp.identity) }
+            if candidate.walkedStamp == nil { registeredIDs.insert(stamp.identity) }
             if let index = positions[stamp.identity] {
                 var seen = Set(result.files[index].registeredPostscriptNames)
                 result.files[index].registeredPostscriptNames += candidate.names.filter { seen.insert($0).inserted }
