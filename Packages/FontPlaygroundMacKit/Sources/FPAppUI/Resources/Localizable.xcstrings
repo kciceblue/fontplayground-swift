@@ -681,6 +681,23 @@
         }
       }
     },
+    "Editing text size": {
+      "comment": "shell.editingTextSize",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Editing text size"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑区文字大小"
+          }
+        }
+      }
+    },
     "Appearance": {
       "comment": "shell.appearance",
       "localizations": {

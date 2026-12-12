@@ -22,6 +22,7 @@ public struct MainWindowView: View {
         }
         // UI-15: a saved-open inspector must not let transient sidebar measurements enlarge the restored window.
         .frame(minWidth: model.inspectorPresented ? 660 : 640, maxWidth: .infinity)
+        .environment(\.editingTextScale, model.settings.editingTextSize.scale)
         // UI-15: Animated inspector/split-view resizing can cycle indefinitely in AppKit layout on macOS 27.
         .transaction { $0.disablesAnimations = true }
         .toolbar {

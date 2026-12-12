@@ -63,7 +63,7 @@ import SwiftUI
             GroupBox {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        badge(1, filled: true); SectionHeading(RecipeText.mainTitle, font: .headline)
+                        ScalableStepBadge(1, filled: true); SectionHeading(RecipeText.mainTitle, font: .headline)
                     }
                     Text(RecipeText.mainDescription).fixedSize(horizontal: false, vertical: true)
                     Button(RecipeText.chooseMain) { perform(.chooseMain) }.buttonStyle(.borderedProminent)
@@ -72,20 +72,12 @@ import SwiftUI
             GroupBox {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        badge(2, filled: false); SectionHeading(RecipeText.otherTitle, font: .headline)
+                        ScalableStepBadge(2, filled: false); SectionHeading(RecipeText.otherTitle, font: .headline)
                     }
                     Text(RecipeText.otherDescription).fixedSize(horizontal: false, vertical: true)
                 }.foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-    }
-    private func badge(_ value: Int, filled: Bool) -> some View {
-        Text(value.formatted(.number)).font(.caption.weight(.semibold)).foregroundStyle(
-            filled ? Color.white : Color.secondary
-        )
-        .frame(width: 22, height: 22).background(Circle().fill(filled ? Color.accentColor : .clear))
-        .overlay(Circle().stroke(filled ? Color.clear : Color(nsColor: MixPalette.cardStroke), lineWidth: 1))
-        .accessibilityHidden(true)
     }
     private func perform(_ action: RecipeAction) {
         let previous = model.structuralRecipe

@@ -31,6 +31,8 @@ import Testing
                         "A long report warning that wraps across several lines in the narrow inspector.", count: 20))
         } else {
             model.recipe.reset()
+            model.settings.editingTextSize = .largest
+            AdvancedIntents.applyDefaults(model, weightIndex: nil, sizePercent: 1000)
         }
         let quit = QuitCoordinator(
             isBuilding: { false }, stopBuilding: {}, flush: {}, stopCatalog: {}, present: { _ in }, reply: { _ in },
@@ -62,6 +64,19 @@ import Testing
             let inspector = trailingPanes(host)
             #expect(inspector.contains { !$0.isHidden && (260...420).contains($0.frame.width) }, "\(width)")
             #expect(inspector.allSatisfy { !$0.isHidden }, "\(width)")
+            if !hasBuiltFont && halfScreen {
+                let pane = try #require(inspector.first { (260...420).contains($0.frame.width) })
+                let field = try #require(PercentStepperFieldTests.textField(in: pane))
+                #expect(field.stringValue == "1000")
+                let font = try #require(field.font)
+                #expect(font.pointSize >= NSFont.systemFontSize * 1.9)
+                let digits = ("1000" as NSString).size(withAttributes: [.font: font]).width
+                let bounds = field.convert(field.bounds, to: pane)
+                #expect(bounds.width >= digits + 8)
+                #expect(bounds.minX >= 0 && bounds.maxX <= pane.bounds.width)
+                // The percent sign and native stepper also need room on the trailing edge.
+                #expect(pane.bounds.width - bounds.maxX >= 40)
+            }
             print("INSPECTOR_LAYOUT built=\(hasBuiltFont) requested=\(size) actual=\(host.bounds.size)")
             model.toggleAdvanced()
             try await settle(window, host: host)
