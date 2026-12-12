@@ -20,12 +20,13 @@ struct RegistryIdentities: Sendable {
         set { values[Data(path.utf8)] = newValue }
     }
 }
-private final class PathStatCache {
+final class PathStatCache {
     let statPath: FolderWalker.StatFunction
     // Swift String keys collapse canonically equivalent spellings. Only stat can tell
     // whether the volume treats them as the same file.
     private var entries: [Data: PathStatResult] = [:]
     init(statPath: @escaping FolderWalker.StatFunction) { self.statPath = statPath }
+    func invalidate() { entries.removeAll(keepingCapacity: true) }
     func stat(_ path: String) -> PathStatResult {
         let key = Data(path.utf8)
         if let cached = entries[key] { return cached }
