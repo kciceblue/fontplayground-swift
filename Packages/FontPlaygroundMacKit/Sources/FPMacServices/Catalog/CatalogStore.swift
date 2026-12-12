@@ -50,6 +50,11 @@ public actor CatalogStore: FontCataloging {
                 let key = Data(path.utf8)
                 let outcome = statPath(path)
                 if case .regular(let stamp) = outcome {
+                    if let previous = registryIdentities[path]?.identity, previous != stamp.identity {
+                        // A formerly equivalent alias can split off without changing
+                        // the winner. Reconciliation clears this only if represented.
+                        registryIssues[key] = FontDiscovery.discoveryFailure(path, status: -1, errno: EAGAIN)
+                    }
                     registryIdentities[path] = .found(stamp.identity)
                 } else {
                     if removing?.utf8.elementsEqual(path.utf8) == true {
@@ -72,6 +77,9 @@ public actor CatalogStore: FontCataloging {
                 let represented = Set(files.map(\.stamp.identity))
                 func unresolved(_ key: Data) -> Bool {
                     let path = String(decoding: key, as: UTF8.self)
+                    if skipped.contains(where: { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(key) }) {
+                        return false
+                    }
                     guard let identity = registryIdentities[path]?.identity else { return true }
                     return !represented.contains(identity)
                 }
@@ -379,8 +387,13 @@ public actor CatalogStore: FontCataloging {
             }
             try Task.checkCancellation()
             if !misses.isEmpty {
+                // All batches are now done. A cached winner displaced during
+                // recovery must also supersede its previous record on cancellation.
+                completed = working.files
                 let probes = PathStatCache(statPath: statPath)
-                await revalidateWinners(using: probes)
+                try await revalidateWinners(using: probes) { file in
+                    try await Self.scan([file], engine: engine, maxWorkers: 1)
+                }
                 try Task.checkCancellation()
                 working.refreshIdentities(using: probes.stat)
                 working.reconcileRegistrations()
@@ -492,15 +505,21 @@ public actor CatalogStore: FontCataloging {
     }
     // A scan can outlive a symlink target. Give displaced identities one chance to
     // recover under a live spelling, then surface continued churn without looping.
-    private func revalidateWinners(using probes: PathStatCache) async {
+    private func revalidateWinners(
+        using probes: PathStatCache, scan: (DiscoveredFile) async throws -> BatchResult
+    ) async rethrows {
         func changed(_ file: DiscoveredFile) -> Bool {
             guard case .regular(let stamp) = probes.stat(file.path) else { return true }
             return stamp != file.stamp
         }
         let displaced = working.files.filter { changed($0) }
         guard !displaced.isEmpty else { return }
-        _ = await removeRecords(displaced, replacing: nil, identity: nil, using: probes)
-        guard !Task.isCancelled else { return }
+        // Remove invalidated results before suspending. Cancellation can preserve
+        // completed batches, but must never resurrect a rejected winner.
+        let invalid = Set(displaced.map(\.path))
+        working.discard(invalid)
+        cache?.removeValues(forKeys: invalid)
+        _ = try await removeRecords(displaced, replacing: nil, identity: nil, using: probes, scan: scan)
         let unstable = working.files.filter { changed($0) }
         if !unstable.isEmpty {
             let paths = Set(unstable.map(\.path))
@@ -520,8 +539,9 @@ public actor CatalogStore: FontCataloging {
     // spelling in its own right before caching it, even if its inode and timestamp match.
     private func removeRecords(
         _ removed: [DiscoveredFile], replacing path: String?, identity: DiscoveredFileStamp.Identity?,
-        using probes: PathStatCache
-    ) async -> [String] {
+        using probes: PathStatCache, installation: DiscoveredFileStamp? = nil,
+        scan: (DiscoveredFile) async throws -> BatchResult
+    ) async rethrows -> [String] {
         let paths = Set(removed.map(\.path))
         guard !removed.isEmpty else { return [] }
         let affected = Set(removed.map(\.stamp.identity))
@@ -549,7 +569,7 @@ public actor CatalogStore: FontCataloging {
         var reserved = Set(working.files.map(\.path)).subtracting(paths)
         if identity != nil, let path { reserved.insert(path) }
         var result = BatchResult(files: [])
-        for old in removed where old.stamp.identity != identity {
+        recovery: for old in removed where old.stamp.identity != identity {
             let choices = groups[old.stamp.identity] ?? []
             for (offset, spelling) in choices.enumerated() {
                 let outcome = probes.stat(spelling)
@@ -562,6 +582,23 @@ public actor CatalogStore: FontCataloging {
                         FontDiscovery.discoveryFailure(spelling, status: -1, errno: EEXIST)
                     continue
                 }
+                // Even an unchanged inode can now contain an unsupported format.
+                switch FontDiscovery.probeFormat(spelling) {
+                case .sfnt:
+                    working.skipped.removeAll {
+                        $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(spelling.utf8)
+                    }
+                case .other:
+                    if !working.skipped.contains(where: {
+                        $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(spelling.utf8)
+                    }) {
+                        working.skipped.append((spelling, .unsupportedFormat))
+                    }
+                    continue recovery
+                case .unreadable(let code):
+                    working.reportChange(spelling, outcome: .failed(status: -1, errno: code))
+                    continue
+                }
                 let survivor = DiscoveredFile(
                     path: spelling,
                     origin: .classify(
@@ -569,14 +606,8 @@ public actor CatalogStore: FontCataloging {
                         isInsideUserFolder: DiscoveredFileStamp.inside(
                             URL(fileURLWithPath: spelling), folder: configuration.userFontsFolder), isRegistered: false),
                     stamp: stamp, registeredPostscriptNames: [], spellings: Array(choices[offset...]))
-                let scanned: BatchResult
-                do { scanned = try await Self.scan([survivor], engine: engine, maxWorkers: 1) } catch {
-                    scanned = BatchResult(
-                        files: [survivor],
-                        errors: [spelling: .init(code: "helper_failed", message: String(describing: error))])
-                }
+                let scanned = try await scan(survivor)
                 probes.invalidate()
-                if Task.isCancelled { return [] }
                 let live = probes.stat(spelling)
                 guard case .regular(let current) = live, current == stamp else {
                     // The helper read an unstable target. Try the next link, never cache
@@ -592,10 +623,15 @@ public actor CatalogStore: FontCataloging {
                 break
             }
         }
-        working.discard(paths)
-        // Clear the previous winners before caching promoted files, including a
-        // changed file rescanned under the same spelling.
-        cache?.removeValues(forKeys: paths.filter { $0 != path })
+        if let path {
+            // Installation may have vanished while we were reading other links.
+            // Leave the original records for revalidation instead of replacing them.
+            if let installation {
+                guard case .regular(let live) = probes.stat(path), live == installation else { return [] }
+            }
+            working.discard(paths)
+            cache?.removeValues(forKeys: paths.filter { $0 != path })
+        }
         working.files.append(contentsOf: result.files)
         merge(result)
         return identity.flatMap { groups[$0] } ?? []
@@ -623,6 +659,14 @@ public actor CatalogStore: FontCataloging {
         }
         return try result.get()
     }
+    // Notes report a failed helper as a file issue. Full refreshes instead pass
+    // the throwing scanner so a fatal failure restores the previous snapshot.
+    private func scanForNote(_ file: DiscoveredFile) async -> BatchResult {
+        do { return try await Self.scan([file], engine: engine, maxWorkers: 1) } catch {
+            return BatchResult(
+                files: [file], errors: [file.path: .init(code: "helper_failed", message: String(describing: error))])
+        }
+    }
     private func applyInstall(_ fileURL: URL) async throws -> CatalogSnapshot {
         let path = fileURL.standardizedFileURL.path
         let probes = PathStatCache(statPath: statPath)
@@ -649,10 +693,7 @@ public actor CatalogStore: FontCataloging {
             result = BatchResult(
                 files: [file], faces: [path: entry.faces], errors: entry.error.map { [path: $0] } ?? [:])
         } else {
-            do { result = try await Self.scan([file], engine: engine, maxWorkers: 1) } catch {
-                result = BatchResult(
-                    files: [file], errors: [path: .init(code: "helper_failed", message: String(describing: error))])
-            }
+            result = await scanForNote(file)
             probes.invalidate()
         }
         // Discovery may retain a registry symlink instead of this path. Follow it again: a
@@ -661,19 +702,24 @@ public actor CatalogStore: FontCataloging {
             old.stamp.identity == stamp.identity || old.path == path
                 || probes.stat(old.path).stamp?.identity == stamp.identity
         }
-        file.spellings = await removeRecords(replaced, replacing: path, identity: stamp.identity, using: probes)
+        if case .regular(let current) = probes.stat(path), current == stamp {
+            file.spellings = await removeRecords(
+                replaced, replacing: path, identity: stamp.identity, using: probes, installation: stamp,
+                scan: scanForNote)
+        }
         let key = Data(path.utf8)
         if working.pathRanks[key] == nil { working.pathRanks[key] = working.pathRanks.count }
         if !file.spellings.contains(where: { $0.utf8.elementsEqual(path.utf8) }) { file.spellings.append(path) }
         let live = probes.stat(path)
         if case .regular(let current) = live, current == stamp {
+            working.skipped.removeAll { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(path.utf8) }
             working.files.append(file); merge(result)
             working.menuVisible.formUnion((result.faces[path] ?? []).compactMap(\.postscriptName))
         } else {
             cache?.removeValues(forKeys: [path])
             working.reportChange(path, outcome: live)
         }
-        await revalidateWinners(using: probes)
+        await revalidateWinners(using: probes, scan: scanForNote)
         working.refreshIdentities(using: probes.stat)
         working.reconcileRegistrations()
         publish(buildSnapshot(complete: true, activity: .idle))
@@ -690,10 +736,14 @@ public actor CatalogStore: FontCataloging {
             old.path.utf8.elementsEqual(path.utf8) || old.stamp.identity == identity
                 || (old.orderedPaths.contains(path) && probes.stat(old.path).stamp == nil)
         }
-        _ = await removeRecords(removed, replacing: path, identity: identity, using: probes)
+        _ = await removeRecords(removed, replacing: path, identity: identity, using: probes, scan: scanForNote)
+        for index in working.files.indices {
+            working.files[index].spellings.removeAll { $0.utf8.elementsEqual(path.utf8) }
+        }
+        working.skipped.removeAll { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(path.utf8) }
         working.transientIssues.removeValue(forKey: Data(path.utf8))
         if !working.files.contains(where: { $0.path == path }) { cache?.removeValues(forKeys: [path]) }
-        await revalidateWinners(using: probes)
+        await revalidateWinners(using: probes, scan: scanForNote)
         working.refreshIdentities(using: probes.stat, removing: path)
         working.reconcileRegistrations()
         publish(buildSnapshot(complete: snapshot.isComplete, activity: .idle))

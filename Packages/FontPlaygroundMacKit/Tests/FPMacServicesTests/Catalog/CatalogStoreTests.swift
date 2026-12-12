@@ -782,6 +782,103 @@ struct CatalogStoreTests {
         #expect(recovered.counts.unreadableFiles == 0 && recovered.counts.files == 2)
     }
 
+    @Test func vanishedInstallationAliasDoesNotDisplaceTheOriginal() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = f.fonts.appendingPathComponent("B.ttf")
+        try FileManager.default.linkItem(at: a, to: b)
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.noteInstalled(b) }
+        try await eventually { await f.engine.calls.last == [b.path] }
+        try FileManager.default.removeItem(at: b)
+        await f.engine.release()
+        let result = try await pending.value
+        #expect(result.faces.map(\.path) == [a.path])
+        #expect(result.counts.unreadableFiles == 1)
+        #expect(try Set(f.entries().keys) == [a.path])
+    }
+
+    @Test(arguments: [false, true])
+    func failedSurvivorScanNeverCommitsTheInvalidatedWinner(cancel: Bool) async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), other = try f.stub("Other.ttf")
+        let link = f.root.appendingPathComponent("Link.ttf")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: a)
+        f.registry.files = [.init(path: link.path, postscriptNames: [])]
+        let store = await f.store()
+        let cacheFile = f.cache.appendingPathComponent("catalog-v1.json")
+        if !cancel { _ = try await store.refresh(.full) }
+        let original = try? Data(contentsOf: cacheFile)
+        await f.engine.resetCalls()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try FileManager.default.removeItem(at: link)
+        // Moving the barrier releases the discovery batch and holds the recovery scan.
+        await f.engine.blockScan(1)
+        try await eventually { await f.engine.calls.last == [a.path] }
+        if cancel {
+            await store.cancelRefresh()
+            await #expect(throws: CancellationError.self) { try await pending.value }
+            #expect(await store.retainedPaths == [other.path])
+            #expect(try Set(f.entries().keys) == [other.path])
+        } else {
+            await f.engine.setThrowAtStart(EngineError.launchFailed("unavailable"))
+            await f.engine.release()
+            await #expect(throws: CatalogError.self) { try await pending.value }
+            #expect(await store.retainedPaths == [link.path, other.path])
+            #expect(try Data(contentsOf: cacheFile) == original)
+        }
+    }
+
+    @Test func divergentNonwinningRegistrationIsReportedUntilScanned() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = f.root.appendingPathComponent("B.ttf")
+        try FileManager.default.linkItem(at: a, to: b)
+        f.registry.files = [a, b].map { .init(path: $0.path, postscriptNames: []) }
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try Data([0, 1, 0, 0, 8]).write(to: b, options: .atomic)
+        await f.engine.release()
+        let snapshot = try await pending.value
+        #expect(snapshot.counts.unreadableFiles == 1 && snapshot.counts.files == 1)
+        let recovered = try await store.noteInstalled(b)
+        #expect(recovered.counts.unreadableFiles == 0 && recovered.counts.files == 2)
+    }
+
+    @Test func rewrittenUnsupportedSurvivorIsSkippedAndNeverCached() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf")
+        _ = try f.stub("Other.ttf")
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try Data("unsupported data".utf8).write(to: a)
+        await f.engine.release()
+        let result = try await pending.value
+        #expect(result.counts.unreadableFiles == 0 && result.counts.skippedFiles == 1)
+        #expect(result.issues.contains(.skipped(path: a.path, reason: .unsupportedFormat)))
+        #expect(try f.entries()[a.path] == nil)
+        #expect(await f.engine.calls.count == 1)
+    }
+
+    @Test func explicitRemovalRetiresNonwinningSpelling() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = f.fonts.appendingPathComponent("B.ttf")
+        try FileManager.default.linkItem(at: a, to: b)
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        for path in [b, a] {
+            try FileManager.default.removeItem(at: path)
+            let result = await store.noteRemoved(path)
+            #expect(result.counts.unreadableFiles == 0)
+        }
+    }
+
     @Test func scanRetargetingWinningRegistryAliasRebindsSurvivingFile() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
