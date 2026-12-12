@@ -331,9 +331,9 @@ import Observation
     }
     /// A conflict check or save panel can still be pending while the build
     /// state is idle. Invalidate its continuation before yielding to AppKit.
-    func stopForTermination() async {
+    func beginTermination() {
         if isBusy {
-            await cancelAndWait()
+            cancel()
         } else {
             runID = UUID()
             Self.cancelOffMainThread(task)

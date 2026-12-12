@@ -202,7 +202,15 @@ final class HelperRun: @unchecked Sendable {
     private func receive(_ line: Data, decoder: EventDecoder) {
         let ignore = lock.withLock {
             if completed || terminal || cancelled || failure != nil || timedOut != nil { return true }
-            if command == "scan" { lastActivity = .now }
+            // After wake, stdout may beat the timer queue. A late line must
+            // never extend a deadline that had already expired.
+            guard
+                Self.acceptActivity(
+                    at: .now, since: &lastActivity, duration: deadlineDuration, sliding: command == "scan")
+            else {
+                expireLocked(duration: deadlineDuration)
+                return true
+            }
             return false
         }
         if ignore { return }
@@ -213,7 +221,8 @@ final class HelperRun: @unchecked Sendable {
                 log("ignored unknown event type")
                 return
             }
-            lock.withLock {
+            let accepted = lock.withLock {
+                guard !completed, !terminal, !cancelled, timedOut == nil, failure == nil else { return false }
                 switch event {
                 case .hello(let value): hello = value
                 case .result, .error:
@@ -228,8 +237,9 @@ final class HelperRun: @unchecked Sendable {
                         })
                 default: break
                 }
+                return true
             }
-            onEvent(event)
+            if accepted { onEvent(event) }
         } catch let error as EngineError { reject(error) } catch {
             reject(.protocolViolation(String(describing: error), stderrTail: ""))
         }
@@ -260,12 +270,15 @@ final class HelperRun: @unchecked Sendable {
         finishIfReady()
     }
 
-    private func startDeadlineLocked() {
-        deadlineTimer?.cancel()
-        let duration =
-            command == "scan"
+    private var deadlineDuration: Duration {
+        command == "scan"
             ? configuration.timeouts.scanIdle
             : command == "hello" ? configuration.timeouts.hello : configuration.timeouts.forge
+    }
+
+    private func startDeadlineLocked() {
+        deadlineTimer?.cancel()
+        let duration = deadlineDuration
         deadlineTimerCount += 1
         deadlineTimer = scheduleTimerLocked(after: duration) { [weak self] in
             self?.handleDeadlineFired(duration: duration)
@@ -279,11 +292,24 @@ final class HelperRun: @unchecked Sendable {
                 deadlineTimer?.schedule(after: remaining)
                 return
             }
-            timedOut = duration
-            deadlineTimer?.cancel()
-            deadlineTimer = nil
-            terminateLocked()
+            expireLocked(duration: duration)
         }
+    }
+
+    private func expireLocked(duration: Duration) {
+        timedOut = duration
+        deadlineTimer?.cancel()
+        deadlineTimer = nil
+        terminateLocked()
+    }
+
+    static func acceptActivity(
+        at now: ContinuousClock.Instant, since activity: inout ContinuousClock.Instant,
+        duration: Duration, sliding: Bool
+    ) -> Bool {
+        guard remaining(until: duration, since: activity, now: now) != nil else { return false }
+        if sliding { activity = now }
+        return true
     }
 
     static func remaining(

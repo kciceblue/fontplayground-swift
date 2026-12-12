@@ -295,13 +295,18 @@ extension AppModel {
             $0.previewPointSize = previewPointSize; $0.colourByFont = colourByFont
         }
     }
+    func beginTermination() {
+        guard !terminated else { return }
+        terminated = true
+        build.beginTermination()
+    }
     /// Stops a running scan and its helper, and system-change observation. Quitting awaits this before AppKit's
     /// reply (QuitCoordinator); the unstructured call in `prepareForTermination` is only a fallback.
     public func stopCatalog() async {
         // Quit has been confirmed. Fence folder-panel completions and rescan
         // commands before the first suspension, including while hello drains.
-        terminated = true
-        await build.stopForTermination()
+        beginTermination()
+        if build.isBusy { await build.cancelAndWait() }
         let catalog = services.catalog
         // The launch probe owns a separate hello process. AppKit must not exit during its grace period.
         let probe = helloTask, launch = launchTask
@@ -319,7 +324,7 @@ extension AppModel {
         await catalog.cancelRefresh()
     }
     public func prepareForTermination() {
-        terminated = true
+        beginTermination()
         finalFlushStarted = true
         observationTask?.cancel(); systemTask?.cancel()
         picker.cancel()

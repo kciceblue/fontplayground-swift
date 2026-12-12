@@ -179,6 +179,13 @@ struct ProcessTests {
     @Test func continuousDeadlineAccountsForSleepAndEarlyWakeups() {
         let start = ContinuousClock.now
         let timeout = Duration.seconds(20)
+        var activity = start
+        #expect(!HelperRun.acceptActivity(at: start + .seconds(30), since: &activity, duration: timeout, sliding: true))
+        #expect(activity == start)
+        #expect(HelperRun.acceptActivity(at: start + .seconds(4), since: &activity, duration: timeout, sliding: false))
+        #expect(activity == start)
+        #expect(HelperRun.acceptActivity(at: start + .seconds(4), since: &activity, duration: timeout, sliding: true))
+        #expect(activity == start + .seconds(4))
         #expect(HelperRun.remaining(until: timeout, since: start, now: start + .seconds(4)) == .seconds(16))
         #expect(HelperRun.remaining(until: timeout, since: start, now: start + timeout) == nil)
         #expect(HelperRun.remaining(until: timeout, since: start, now: start + .seconds(3600)) == nil)

@@ -17,7 +17,12 @@ extension BuildFlowIntegration {
             model.build.install()
             await shellEventually { await installer.waiting }
             #expect(!model.isBuilding)
-            await model.stopCatalog()
+            let coordinator = QuitCoordinator(
+                isBuilding: { model.isBuilding }, stopBuilding: {}, flush: {},
+                stopCatalog: { await model.stopCatalog() },
+                present: { _ in }, reply: { _ in }, closeWindow: {}, beginQuit: { model.beginTermination() })
+            _ = coordinator.shouldTerminate()
+            #expect(model.terminated)
             await installer.resume()
             await shellEventually { await installer.returned }
             model.build.build()

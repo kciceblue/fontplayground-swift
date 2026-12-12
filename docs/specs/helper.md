@@ -1281,7 +1281,7 @@ The embedded runtime wins over `FP_ENGINE_PYTHON` (architecture §3: "debug buil
 10. **Timeouts.**
     - Each helper owns a serial Dispatch queue for its deadline, termination and EOF grace timers. A blocked observer on one run cannot delay other runs' deadlines.
     - A monotonic Dispatch source keeps each timer independent of wall-clock changes and executor load. A continuous sleep wakes the same timer across system sleep. An early wake rearms the Dispatch source for the remaining interval. The first due wake claims the action. This applies to deadlines and all termination and EOF grace periods. Each scan line updates its timestamp without allocating timers or tasks.
-    - `hello` and `forge` use a whole-run deadline. Each scan line updates the last activity instant under the run lock. The watchdog reschedules itself for the remaining idle interval when it fires early.
+    - `hello` and `forge` use a whole-run deadline. A line arriving after the previous deadline cannot advance it, even if the watchdog has yet to run. Each timely scan line updates the last activity instant under the run lock. The watchdog reschedules itself for the remaining idle interval when it fires early.
     - On expiry the client marks the run timed out and starts the termination sequence.
 
 11. **Hello gate.** `scan` and `forge` first `await gate.verify(self)`. `gate` is an internal actor that runs `hello()` once per `EngineClient` and caches the outcome:
