@@ -86,6 +86,15 @@ struct FontDiscoveryTests {
         #expect(snapshot.counts.skippedFiles == 5); #expect(snapshot.counts.unreadableFiles == 0)
         #expect(snapshot.counts.files == 0); #expect(await f.engine.calls.isEmpty)
     }
+    @Test func fingerprintOrderIgnoresReorderingCanonicallyEquivalentPaths() {
+        let a = "/tmp/Caf\u{e9}.ttf", b = a.decomposedStringWithCanonicalMapping
+        func fingerprint(_ paths: [String]) -> String {
+            FontDiscovery.computeFingerprint(paths: paths, disabledNames: [], folders: [], stampForPath: { _ in nil })
+        }
+        #expect(fingerprint([a, b]) == fingerprint([b, a]))
+        #expect(fingerprint([a]) != fingerprint([b]))
+    }
+
     @Test func changeFingerprintUsesRegistryBaselineBeforeWalkingRoots() throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let file = try f.stub("Activated.ttf", in: f.root)

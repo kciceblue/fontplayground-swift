@@ -744,7 +744,7 @@ Serialize both notes with refreshes, including while waiting for the helper. If 
 
 - It increments a change generation.
 - It sleeps `changeDebounce`.
-- If no newer change arrived, it computes a **fingerprint**: SHA-256 (CryptoKit) over the UTF-8 of these lines, joined with `\n`: the sorted `path|size|mtime` of every `registeredFontFiles()` path (`-1|-1` when `stat` fails), then `root|mtime` of every standard-folder and extra-folder root, then the sorted PostScript names of `registeredFaces(includeDisabled: true)` entries with `enabled == false` (so enabling or disabling a font in Font Book counts as a change, CRIT-9).
+- If no newer change arrived, it computes a **fingerprint**: SHA-256 (CryptoKit) over the UTF-8 of these lines, joined with `\n`: the `path|size|mtime` of every `registeredFontFiles()` path in UTF-8 byte order (`-1|-1` when `stat` fails), then `root|mtime` of every standard-folder and extra-folder root, then the sorted PostScript names of `registeredFaces(includeDisabled: true)` entries with `enabled == false` (so enabling or disabling a font in Font Book counts as a change, CRIT-9).
 - It runs `refresh(.incremental)` only if the fingerprint differs from the one kept by the last completed refresh (§7 step 2). Before the first completed refresh, every change runs a refresh. An error thrown by that refresh is logged and dropped (the published snapshot already tells the UI what happened).
 
 The store never observes `NSFontSetChangedNotification` or any per-process font-loading signal. The renderer never registers fonts, so it cannot trigger a refresh storm (§AC-401-19).

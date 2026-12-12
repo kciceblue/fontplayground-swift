@@ -748,7 +748,48 @@ struct CatalogStoreTests {
         #expect(await f.engine.calls.count == 2)
     }
 
-    @Test func cancelledFormatSkipSupersedesOldFaceAndSurvivesAnUnrelatedInstall() async throws {
+    @Test func cancelledProbeFailureNeedsASuccessfulReadToClear() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("Locked.ttf")
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        #expect(chmod(file.path, 0) == 0); defer { chmod(file.path, 0o600) }
+        _ = try f.stub("Other.ttf")
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 2 }
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        let snapshot = await store.currentSnapshot()
+        #expect(snapshot.issues.contains(FontDiscovery.discoveryFailure(file.path, status: -1, errno: EACCES)))
+        #expect(try f.entries()[file.path] == nil)
+        #expect(chmod(file.path, 0o600) == 0)
+        #expect(try await store.noteInstalled(file).counts.unreadableFiles == 0)
+        #expect(await f.engine.calls.last == [file.path])
+    }
+
+    @Test func cancelledRecoveryIncludesOriginallyUnsupportedGroups() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf", bytes: Data("invalid".utf8))
+        let b = try f.stub("B.ttf", bytes: Data("invalid".utf8))
+        let other = try f.stub("C.ttf")
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls == [[other.path]] }
+        for path in [a, b] { try Data([0, 1, 0, 0, 7]).write(to: path) }
+        await f.engine.blockScan(2)
+        try await eventually { await f.engine.calls.count == 3 }
+        let recovered = await f.engine.calls[1][0]
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        let result = await store.currentSnapshot()
+        #expect(Set(result.faces.map(\.path)) == [other.path, recovered])
+        #expect(try Set(f.entries().keys) == [other.path, recovered])
+    }
+
+    @Test(arguments: [false, true])
+    func cancelledFormatSkipSupersedesOldFaceAndSurvivesAnUnrelatedInstall(registeredAlias: Bool) async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let old = try f.stub("A.ttf")
         let date = Date(timeIntervalSince1970: 12345)
@@ -758,6 +799,11 @@ struct CatalogStoreTests {
         _ = try await store.refresh(.full)
         try Data(repeating: 1, count: size).write(to: old, options: .atomic)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: old.path)
+        let winner = registeredAlias ? f.root.appendingPathComponent("Registry.ttf") : old
+        if registeredAlias {
+            try FileManager.default.linkItem(at: old, to: winner)
+            f.registry.files = [.init(path: winner.path, postscriptNames: [])]
+        }
         let other = try f.stub("Other.ttf")
         await f.engine.blockNextScan()
         let pending = Task { try await store.refresh(.full) }
@@ -769,7 +815,7 @@ struct CatalogStoreTests {
         #expect(try f.entries()[old.path] == nil)
         let installed = try await store.noteInstalled(other)
         #expect(installed.faces.map(\.path) == [other.path])
-        #expect(installed.issues == [.skipped(path: old.path, reason: .unsupportedFormat)])
+        #expect(installed.issues == [.skipped(path: winner.path, reason: .unsupportedFormat)])
         let warm = try await store.refresh(.incremental)
         #expect(warm.faces.map(\.path) == [other.path] && warm.counts.skippedFiles == 1)
     }

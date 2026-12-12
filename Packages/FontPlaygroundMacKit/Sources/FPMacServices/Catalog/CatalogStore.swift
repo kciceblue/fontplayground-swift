@@ -23,6 +23,7 @@ public actor CatalogStore: FontCataloging {
         var records: [DiscoveredFile] { unsupported.isEmpty ? files : files + unsupported.values }
         mutating func skipUnsupported(_ file: DiscoveredFile) {
             let key = Data(file.path.utf8)
+            clearTransientIssue(file.path)
             if !skipped.contains(where: { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(key) }) {
                 skipped.append((file.path, .unsupportedFormat))
             }
@@ -41,6 +42,18 @@ public actor CatalogStore: FontCataloging {
         var pathRanks: [Data: Int] = [:]
         var registryIssues: [Data: CatalogIssue] = [:]
         var transientIssues: [Data: CatalogIssue] = [:]
+        // Stat can succeed while open/read fails. Identity reconciliation
+        // alone is never evidence that such a failure has been resolved.
+        var failedReads: Set<Data> = []
+        mutating func recordReadFailure(_ path: String, code: Int32) {
+            failedReads.insert(Data(path.utf8))
+            reportChange(path, outcome: .failed(status: -1, errno: code))
+        }
+        mutating func clearTransientIssue(_ path: String) {
+            let key = Data(path.utf8)
+            failedReads.remove(key)
+            transientIssues.removeValue(forKey: key)
+        }
         mutating func reportChange(_ path: String, outcome: PathStatResult) {
             let key = Data(path.utf8)
             switch outcome {
@@ -136,6 +149,7 @@ public actor CatalogStore: FontCataloging {
                 let represented = Set(records.map(\.stamp))
                 let identities = Set(represented.map(\.identity))
                 func unresolved(_ key: Data) -> Bool {
+                    if failedReads.contains(key) { return true }
                     let path = String(decoding: key, as: UTF8.self)
                     if unsupported[key] != nil { return false }
                     if let registered = registryIdentities[path] {
@@ -382,7 +396,7 @@ public actor CatalogStore: FontCataloging {
     }
     private func merge(_ batch: BatchResult) {
         for file in batch.files {
-            working.transientIssues.removeValue(forKey: Data(file.path.utf8))
+            working.clearTransientIssue(file.path)
             working.faces[file.path] = batch.faces[file.path] ?? []
             working.errors[file.path] = batch.errors[file.path]
             cache?.put(file, faces: batch.faces[file.path] ?? [], error: batch.errors[file.path])
@@ -419,7 +433,7 @@ public actor CatalogStore: FontCataloging {
                 case .other:
                     working.skipUnsupported(file)
                 case .unreadable(let code):
-                    working.reportChange(file.path, outcome: .failed(status: -1, errno: code))
+                    working.recordReadFailure(file.path, code: code)
                 }
             }
             var initial = previous
@@ -466,7 +480,9 @@ public actor CatalogStore: FontCataloging {
             if !misses.isEmpty {
                 // All batches are now done. A cached winner displaced during
                 // recovery must also supersede its previous record on cancellation.
-                completed = working.files
+                // Include skipped groups: recovery can discover that one of
+                // them became a supported font and finish reading it.
+                completed = working.records
                 let probes = PathStatCache(statPath: statPath)
                 try await revalidateWinners(using: probes) { file in
                     try await Self.scan([file], engine: engine, maxWorkers: 1)
@@ -508,6 +524,7 @@ public actor CatalogStore: FontCataloging {
             }
             working.registryIssues = partial.registryIssues
             working.transientIssues = partial.transientIssues
+            working.failedReads = partial.failedReads
             // A file can change while a batch is blocked. Compare retained records to the current
             // target of each registry path, including aliases of the path chosen by discovery.
             let probes = PathStatCache(statPath: statPath)
@@ -530,9 +547,20 @@ public actor CatalogStore: FontCataloging {
             // just as a completed scan does. Never retain both incarnations.
             // This is targeted invalidation, not pruning. Even with no complete
             // batches a later size/mtime hit must not restore a rejected font.
-            let invalidated = cache?.removeValues(forKeys: working.unsupported.values.flatMap(\.orderedPaths)) ?? 0
+            let unreadablePaths = working.failedReads.map { String(decoding: $0, as: UTF8.self) }
+            let invalidated =
+                cache?.removeValues(
+                    forKeys: working.unsupported.values.flatMap(\.orderedPaths) + unreadablePaths) ?? 0
             let resolved = finished + working.unsupported.values
             let finishedPaths = Set(resolved.map(\.path))
+            var confirmedAliases: Set<Data> = []
+            for file in resolved {
+                for path in file.orderedPaths where !path.utf8.elementsEqual(file.path.utf8) {
+                    if case .regular(let current) = probes.stat(path), current == file.stamp {
+                        confirmedAliases.insert(Data(path.utf8))
+                    }
+                }
+            }
             let recoveredIDs = Set(resolved.map(\.stamp.identity))
             working.discard(
                 Set(
@@ -540,11 +568,12 @@ public actor CatalogStore: FontCataloging {
                         // Keep an earlier live spelling when recovery of a
                         // different spelling of this file was interrupted.
                         finishedPaths.contains($0.path) || recoveredIDs.contains($0.stamp.identity)
+                            || confirmedAliases.contains(Data($0.path.utf8))
                             || ((attemptedPaths.contains($0.path) || finishedIDs.contains($0.stamp.identity))
                                 && probes.stat($0.path).stamp != $0.stamp)
                     }.map(\.path)))
             for file in finished {
-                working.transientIssues.removeValue(forKey: Data(file.path.utf8))
+                working.clearTransientIssue(file.path)
                 working.files.append(file)
                 working.faces[file.path] = partial.faces[file.path];
                 working.errors[file.path] = partial.errors[file.path]
@@ -719,7 +748,7 @@ public actor CatalogStore: FontCataloging {
                     }
                     continue recovery
                 case .unreadable(let code):
-                    working.reportChange(spelling, outcome: .failed(status: -1, errno: code))
+                    working.recordReadFailure(spelling, code: code)
                     continue
                 }
                 let scanned = try await scan(survivor)
@@ -857,7 +886,7 @@ public actor CatalogStore: FontCataloging {
         for key in keys {
             let path = String(decoding: key, as: UTF8.self)
             guard case .failed(_, ENOENT) = probes.stat(path) else { continue }
-            working.transientIssues.removeValue(forKey: key)
+            working.clearTransientIssue(path)
             working.registryIssues.removeValue(forKey: key)
             working.clearUnsupported(path)
         }
@@ -944,7 +973,7 @@ public actor CatalogStore: FontCataloging {
             working.unsupported[key]?.spellings.removeAll { $0.utf8.elementsEqual(path.utf8) }
         }
         working.clearUnsupported(path)
-        working.transientIssues.removeValue(forKey: Data(path.utf8))
+        working.clearTransientIssue(path)
         if !working.files.contains(where: { $0.path == path }) { cache?.removeValues(forKeys: [path]) }
         await revalidateWinners(using: probes, scan: scanForNote)
         guard !shuttingDown, !Task.isCancelled else { return snapshot }

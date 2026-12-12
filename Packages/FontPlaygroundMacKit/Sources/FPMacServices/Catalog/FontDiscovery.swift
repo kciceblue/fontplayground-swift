@@ -174,7 +174,7 @@ struct FontDiscovery: Sendable {
     static func computeFingerprint(
         paths: [String], disabledNames: [String], folders: [URL], stampForPath: (String) -> DiscoveredFileStamp?
     ) -> String {
-        var lines = paths.sorted().map { path in
+        var lines = paths.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }.map { path in
             guard let stamp = stampForPath(path) else { return "\(path)|-1|-1" }
             return "\(path)|\(stamp.size)|\(stamp.mtime)"
         }
