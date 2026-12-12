@@ -86,6 +86,23 @@ struct FontDiscoveryTests {
         #expect(snapshot.counts.skippedFiles == 5); #expect(snapshot.counts.unreadableFiles == 0)
         #expect(snapshot.counts.files == 0); #expect(await f.engine.calls.isEmpty)
     }
+    @Test func changeFingerprintUsesRegistryBaselineBeforeWalkingRoots() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("Activated.ttf", in: f.root)
+        let trigger = try f.stub("trigger.txt")
+        f.registry.files = [.init(path: file.path, postscriptNames: ["Original"])]
+        let normal = FontDiscovery(registry: f.registry, configuration: f.configuration)
+        let baseline = normal.discover(extraFolders: [f.fonts]).changeFingerprint
+        let changing = FontDiscovery(registry: f.registry, configuration: f.configuration) { path in
+            if path == trigger.path {
+                do { try Data([0, 1, 0, 0, 1]).write(to: file, options: .atomic) } catch { Issue.record(error) }
+            }
+            return FolderWalker.defaultStat(path)
+        }
+        #expect(changing.discover(extraFolders: [f.fonts]).changeFingerprint == baseline)
+        #expect(normal.discover(extraFolders: [f.fonts]).changeFingerprint != baseline)
+    }
+
     @Test func discoverStatsEachUniqueFontFileAtMostOnceAndPopulatesRegistryIdentities() throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let walkedAndRegistered = try f.stub("Shared.ttf")

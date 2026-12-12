@@ -153,9 +153,10 @@ extension InstallationIntegration {
             let family = "FPBench" + TestEnv.tag()
             let fixtureName = family + ".ttf"
             var hooks = registryCounter.hooks
-            let fixtureFolder = f.fonts.standardizedFileURL.path + "/"
             hooks.includePath = { path in
-                path.hasPrefix("/System/Library/Fonts/") || path == fixtureFolder + fixtureName
+                path.hasPrefix("/System/Library/Fonts/")
+                    || (path.hasSuffix("/" + fixtureName)
+                        && DiscoveredFileStamp.inside(URL(fileURLWithPath: path), folder: f.fonts))
             }
             let registry = CoreTextFontRegistry(hooks: hooks)
             let center = NotificationCenter()

@@ -549,7 +549,7 @@ struct CatalogStoreTests {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let file = try f.stub("sub/A.ttf")
         let later = f.root.appendingPathComponent("Later")
-        try FileManager.default.createDirectory(at: later, withIntermediateDirectories: true)
+        let trigger = try f.stub("trigger.txt", in: later)
         if registered {
             f.registry.files = [.init(path: file.path, postscriptNames: ["Stub-A"])]
             f.registry.faces = [.init(postscriptName: "Stub-A", path: file.path, priority: 100, enabled: false)]
@@ -558,7 +558,7 @@ struct CatalogStoreTests {
         await store.setExtraFolders([f.fonts, later])
         #expect(try await store.refresh(.incremental).counts.files == 1)
         await store.setStatPath { path in
-            if path == later.path { try? FileManager.default.removeItem(at: file) }
+            if path == trigger.path { try? FileManager.default.removeItem(at: file) }
             return FolderWalker.defaultStat(path)
         }
         let result = try await store.refresh(.incremental)
@@ -567,6 +567,69 @@ struct CatalogStoreTests {
         #expect(result.issues.contains(.unreadable(path: file.path, code: "not_found", message: "File not found.")))
         #expect(try f.entries()[file.path] == nil)
     }
+    @Test func inPlaceWriteDuringLaterWalkRescansBeforeCacheReuse() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf")
+        let later = f.root.appendingPathComponent("Later")
+        let trigger = try f.stub("trigger.txt", in: later)
+        let store = await f.store()
+        await store.setExtraFolders([f.fonts, later])
+        _ = try await store.refresh(.incremental)
+        await f.engine.resetCalls()
+        let parent = DiscoveredFileStamp(f.fonts.path)
+        await store.setStatPath { path in
+            if path == trigger.path {
+                // Simulate another app rewriting the existing inode during a long walk.
+                do { try Data([0, 1, 0, 0, 1]).write(to: file) } catch { Issue.record(error) }
+            }
+            return FolderWalker.defaultStat(path)
+        }
+        let refreshed = try await store.refresh(.incremental)
+        #expect(DiscoveredFileStamp(f.fonts.path) == parent)
+        #expect(await f.engine.calls == [[file.path]])
+        #expect(refreshed.faces.first?.size == 5)
+    }
+
+    @Test func vanishedExternalTargetCannotHitCacheThroughSymlink() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let target = try f.stub("original.ttf", in: f.root)
+        let link = f.fonts.appendingPathComponent("Alias.ttf")
+        try FileManager.default.createDirectory(at: f.fonts, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let later = f.root.appendingPathComponent("Later")
+        let trigger = try f.stub("trigger.txt", in: later)
+        let store = await f.store()
+        await store.setExtraFolders([f.fonts, later])
+        #expect(try await store.refresh(.incremental).counts.files == 1)
+        await store.setStatPath { path in
+            if path == trigger.path { try? FileManager.default.removeItem(at: target) }
+            return FolderWalker.defaultStat(path)
+        }
+        let refreshed = try await store.refresh(.incremental)
+        #expect(refreshed.faces.isEmpty && refreshed.counts.unreadableFiles == 1)
+        #expect(refreshed.issues.contains(.unreadable(path: link.path, code: "not_found", message: "File not found.")))
+    }
+
+    @Test func successfulRescanRevalidatesRetargetedRegistryAlias() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let alias = f.root.appendingPathComponent("Alias.ttf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: a)
+        f.registry.files = [a, b].map { .init(path: $0.path, postscriptNames: []) }
+        f.registry.faces = [.init(postscriptName: "Stub-B", path: alias.path, priority: 100, enabled: false)]
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let rescan = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try FileManager.default.removeItem(at: alias)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: b)
+        await f.engine.release()
+        let refreshed = try await rescan.value
+        #expect(refreshed.isComplete && refreshed.counts.disabledFaces == 1)
+        let face = try #require(refreshed.face(postscriptName: "Stub-B"))
+        #expect(refreshed.annotations[face.key]?.disabledInFontBook == true)
+    }
+
     @Test func replacementAndCancelledRescanRevalidateRegistryAlias() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let file = try f.stub("A.ttf")
@@ -650,7 +713,8 @@ struct CatalogStoreTests {
         #expect(warm.faces.count == 120)
         #expect(f.registry.calls == ["files", "faces", "menu"])
         #expect(fallbackCounter.total == 0)
-        for file in files { #expect(statCounter.count(for: file.path) == 1) }
+        // One shared discovery stamp, then one fresh check immediately before a cache hit.
+        for file in files { #expect(statCounter.count(for: file.path) == 2) }
 
         statCounter.reset()
         f.registry.resetCalls()
@@ -673,7 +737,8 @@ struct CatalogStoreTests {
         )
         #expect(f.registry.calls == ["files", "faces", "menu"])
         #expect(fallbackCounter.total == 0)
-        for file in files + [added] { #expect(statCounter.count(for: file.path) == 1) }
+        for file in files { #expect(statCounter.count(for: file.path) == 2) }
+        #expect(statCounter.count(for: added.path) == 1)
     }
 }
 

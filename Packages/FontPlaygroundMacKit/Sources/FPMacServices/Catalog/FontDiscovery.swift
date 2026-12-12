@@ -65,6 +65,11 @@ struct FontDiscovery: Sendable {
             face.path.map { (URL(fileURLWithPath: $0), [], nil) }
         }
         let allFolders = configuration.standardFolders + extraFolders
+        // The notification baseline belongs to this enumeration. Later file changes must
+        // still compare different, even if we see their new stamps during the walk.
+        result.changeFingerprint = Self.computeFingerprint(
+            paths: snapshot.fingerprintPaths, disabledNames: snapshot.disabledNames, folders: allFolders,
+            stampForPath: { cache.stat($0).stamp })
         // A mixed folder may have millions of unrelated files. Retain only stamps another pass will need.
         let reused = Set(
             candidates.map { $0.url.path } + snapshot.registeredFaces.compactMap(\.path) + allFolders.map(\.path))
@@ -145,9 +150,6 @@ struct FontDiscovery: Sendable {
             }
         }
         result.registryIdentities = registryIdentities
-        result.changeFingerprint = Self.computeFingerprint(
-            paths: snapshot.fingerprintPaths, disabledNames: snapshot.disabledNames, folders: allFolders,
-            stampForPath: { cache.stat($0).stamp })
         // Aliased roots may report the same skipped entry more than once.
         var skipped: Set<String> = []
         result.skipped = result.skipped.filter { skipped.insert($0.path + "|" + $0.reason.rawValue).inserted }

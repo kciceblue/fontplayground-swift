@@ -217,22 +217,36 @@ public actor CatalogStore: FontCataloging {
                 menuVisible: discovery.menuVisible, registeredFaces: discovery.registeredFaces,
                 registryIdentities: discovery.registryIdentities)
             var misses: [DiscoveredFile] = []
-            for file in discovery.files {
+            for var file in discovery.files {
                 if mode == .incremental, let hit = cache?.hit(file) {
-                    working.files.append(file); working.faces[file.path] = hit.faces;
-                    working.errors[file.path] = hit.error
-                } else {
-                    switch FontDiscovery.probeFormat(file.path) {
-                    case .sfnt:
-                        working.files.append(file); misses.append(file)
-                    case .other:
-                        if !working.skipped.contains(where: { $0.path == file.path && $0.reason == .unsupportedFormat })
-                        {
-                            working.skipped.append((file.path, .unsupportedFormat))
+                    // An in-place write or an external symlink target change leaves the
+                    // containing directory untouched. Validate at the point of reuse.
+                    switch statPath(file.path) {
+                    case .regular(let current):
+                        if current == file.stamp {
+                            working.files.append(file); working.faces[file.path] = hit.faces
+                            working.errors[file.path] = hit.error
+                            continue
                         }
-                    case .unreadable(let code):
-                        working.folderIssues.append(FontDiscovery.discoveryFailure(file.path, status: -1, errno: code))
+                        file.stamp = current
+                    case .failed(let status, let code):
+                        working.folderIssues.append(
+                            FontDiscovery.discoveryFailure(file.path, status: status, errno: code))
+                        continue
+                    case .directory, .other:
+                        working.folderIssues.append(FontDiscovery.discoveryFailure(file.path, status: 0, errno: 0))
+                        continue
                     }
+                }
+                switch FontDiscovery.probeFormat(file.path) {
+                case .sfnt:
+                    working.files.append(file); misses.append(file)
+                case .other:
+                    if !working.skipped.contains(where: { $0.path == file.path && $0.reason == .unsupportedFormat }) {
+                        working.skipped.append((file.path, .unsupportedFormat))
+                    }
+                case .unreadable(let code):
+                    working.folderIssues.append(FontDiscovery.discoveryFailure(file.path, status: -1, errno: code))
                 }
             }
             var initial = previous
@@ -278,6 +292,10 @@ public actor CatalogStore: FontCataloging {
             try Task.checkCancellation()
             let paths = Set(working.files.map(\.path))
             cache?.prune(keeping: paths)
+            // Scanning can suspend for seconds. A registry alias may have changed targets
+            // since discovery. A hit-only refresh already checked each primary path above.
+            let registryPaths = Set(working.registryIdentities.keys)
+            working.refreshIdentities(paths: misses.isEmpty ? registryPaths.subtracting(paths) : registryPaths)
             let final = buildSnapshot(complete: true, activity: .idle)
             if !misses.isEmpty {
                 // AC-401-14: subscribers need a terminal N/N tick even when a single batch finishes immediately.
