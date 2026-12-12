@@ -86,4 +86,89 @@ struct FontDiscoveryTests {
         #expect(snapshot.counts.skippedFiles == 5); #expect(snapshot.counts.unreadableFiles == 0)
         #expect(snapshot.counts.files == 0); #expect(await f.engine.calls.isEmpty)
     }
+    @Test func changeFingerprintUsesRegistryBaselineBeforeWalkingRoots() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("Activated.ttf", in: f.root)
+        let trigger = try f.stub("trigger.txt")
+        f.registry.files = [.init(path: file.path, postscriptNames: ["Original"])]
+        let normal = FontDiscovery(registry: f.registry, configuration: f.configuration)
+        let baseline = normal.baseline(extraFolders: [f.fonts]).fingerprint
+        let changing = FontDiscovery(registry: f.registry, configuration: f.configuration) { path in
+            if path == trigger.path {
+                do { try Data([0, 1, 0, 0, 1]).write(to: file, options: .atomic) } catch { Issue.record(error) }
+            }
+            return FolderWalker.defaultStat(path)
+        }
+        let captured = changing.baseline(extraFolders: [f.fonts])
+        let result = changing.discover(extraFolders: [f.fonts], registrySnapshot: captured.snapshot)
+        #expect(captured.fingerprint == baseline)
+        #expect(result.files.first?.stamp == DiscoveredFileStamp(file.path))
+        #expect(normal.baseline(extraFolders: [f.fonts]).fingerprint != baseline)
+    }
+
+    @Test func externalTargetsCanDivergeBeforeDeduplication() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf", in: f.root)
+        let b = f.root.appendingPathComponent("B.ttf")
+        try FileManager.default.linkItem(at: a, to: b)
+        try FileManager.default.createDirectory(at: f.fonts, withIntermediateDirectories: true)
+        for url in [a, b] {
+            try FileManager.default.createSymbolicLink(
+                at: f.fonts.appendingPathComponent(url.lastPathComponent), withDestinationURL: url)
+        }
+        let later = f.root.appendingPathComponent("Later")
+        let trigger = try f.stub("trigger.txt", in: later)
+        let discovery = FontDiscovery(registry: f.registry, configuration: f.configuration) { path in
+            if path == trigger.path {
+                do { try Data([0, 1, 0, 0, 1]).write(to: b, options: .atomic) } catch { Issue.record(error) }
+            }
+            return FolderWalker.defaultStat(path)
+        }
+        let result = discovery.discover(extraFolders: [f.fonts, later])
+        #expect(result.files.count == 2)
+        #expect(result.files.map(\.stamp) == [a, b].compactMap { DiscoveredFileStamp($0.path) })
+    }
+
+    @Test func discoverStatsEachUniqueFontFileAtMostOnceAndPopulatesRegistryIdentities() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let walkedAndRegistered = try f.stub("Shared.ttf")
+        let outside = try f.stub("outside/Activated.ttf", in: f.root)
+        let disabled = try f.stub("outside/Disabled.ttf", in: f.root)
+        let missingPath = f.root.appendingPathComponent("outside/Missing.ttf").path
+        f.registry.files = [
+            .init(path: walkedAndRegistered.path, postscriptNames: ["Shared-Regular"]),
+            .init(path: outside.path, postscriptNames: ["Activated-Regular"]),
+        ]
+        f.registry.faces = [
+            .init(postscriptName: "Shared-Regular", path: walkedAndRegistered.path, priority: 100, enabled: true),
+            .init(postscriptName: "Activated-Regular", path: outside.path, priority: 100, enabled: true),
+            .init(postscriptName: "Disabled-Regular", path: disabled.path, priority: 100, enabled: false),
+            .init(postscriptName: "Missing-Regular", path: missingPath, priority: 100, enabled: false),
+        ]
+        let counter = DiscoveryStatCounter()
+        let discovery = FontDiscovery(
+            registry: f.registry, configuration: f.configuration, statPath: { counter.stat($0) })
+        let result = discovery.discover(extraFolders: [f.fonts])
+        for path in [walkedAndRegistered.path, outside.path, disabled.path, missingPath] {
+            #expect(counter.count(for: path) == 1)
+        }
+        #expect(result.files.count == 3)
+        #expect(
+            result.registryIdentities[walkedAndRegistered.path]?.identity
+                == DiscoveredFileStamp(walkedAndRegistered.path)?.identity)
+        #expect(result.registryIdentities[outside.path]?.identity == DiscoveredFileStamp(outside.path)?.identity)
+        #expect(result.registryIdentities[disabled.path]?.identity == DiscoveredFileStamp(disabled.path)?.identity)
+        #expect(result.registryIdentities[missingPath] == .missing)
+        #expect(!discovery.baseline(extraFolders: [f.fonts]).fingerprint.isEmpty)
+    }
+}
+
+private final class DiscoveryStatCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    func stat(_ path: String) -> PathStatResult {
+        lock.withLock { counts[path, default: 0] += 1 }
+        return FolderWalker.defaultStat(path)
+    }
+    func count(for path: String) -> Int { lock.withLock { counts[path] ?? 0 } }
 }

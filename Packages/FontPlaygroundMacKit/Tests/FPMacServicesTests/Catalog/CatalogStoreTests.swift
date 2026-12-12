@@ -1,3 +1,4 @@
+import CoreText
 import Darwin
 import FPCore
 import FPEngineClient
@@ -28,6 +29,7 @@ struct CatalogStoreTests {
             if case .refreshing(let p) = $0.1.activity { return p.fraction }; return nil
         }
         #expect(fractions == fractions.sorted()); #expect(fractions.last == 1)
+        #expect(fractions.contains { $0 > 0 && $0 < 1 })
         #expect(intermediate.allSatisfy { !$0.1.isComplete })
         for (a, b) in zip(intermediate, intermediate.dropFirst()) {
             #expect(a.0.duration(to: b.0) >= .milliseconds(18))
@@ -47,6 +49,7 @@ struct CatalogStoreTests {
         try await eventually { await log.values.last?.1.isComplete == true }
         #expect(snapshot.faces.count == 7);
         #expect(snapshot.issues == [.unreadable(path: broken, code: "io_error", message: "broken")])
+        #expect(await log.values.contains { $0.1.activity == .refreshing(.init(filesDone: 0, filesTotal: 7)) })
         #expect(await log.values.contains { $0.1.activity == .refreshing(.init(filesDone: 7, filesTotal: 7)) })
     }
     @Test func helperFailuresAreIsolated() async throws {
@@ -487,6 +490,293 @@ struct CatalogStoreTests {
         let snapshot = await store.currentSnapshot()
         #expect(!snapshot.isComplete && snapshot.activity == .idle)
         #expect(snapshot.faces.count == 2 && snapshot.facesRevision == 1)
+    }
+    @Test func finalBatchCompletesWithoutSleepAndBuildsSnapshotOnce() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        for i in 0..<5 { _ = try f.stub("F\(i).ttf") }
+        var config = f.configuration
+        config.publishInterval = .seconds(5)
+        let store = await f.store(config: config)
+        let start = ContinuousClock.now
+        let snapshot = try await store.refresh(.incremental)
+        let elapsed = start.duration(to: .now)
+        #expect(snapshot.faces.count == 5 && snapshot.isComplete)
+        #expect(elapsed < .seconds(1))
+        #expect(await store.snapshotBuildCount == 1)
+    }
+    @Test func incrementalInstallUpdatesMissingAndReplacedRegistryIdentities() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = f.fonts.appendingPathComponent("A.ttf")
+        f.registry.faces = [.init(postscriptName: "Stub-A", path: file.path, priority: 100, enabled: false)]
+        let store = await f.store()
+        _ = try await store.refresh(.incremental)
+        _ = try f.stub("A.ttf")
+        let added = try await store.noteInstalled(file)
+        #expect(added.counts.disabledFaces == 1)
+        try FileManager.default.moveItem(at: file, to: f.root.appendingPathComponent("old.ttf"))
+        _ = try f.stub("A.ttf", bytes: Data([0, 1, 0, 0, 1, 2]))
+        let replaced = try await store.noteInstalled(file)
+        #expect(replaced.counts.disabledFaces == 1)
+        try FileManager.default.removeItem(at: file)
+        let removed = await store.noteRemoved(file)
+        #expect(removed.counts.disabledUnlocated == 1)
+        _ = try f.stub("A.ttf")
+        #expect(try await store.noteInstalled(file).counts.disabledFaces == 1)
+    }
+    @Test func replacingWalkedPathDropsWinningRegistrySymlinkAndUpdatesItsDisabledState() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf")
+        let alias = f.root.appendingPathComponent("A.ttf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file)
+        f.registry.files = [.init(path: alias.path, postscriptNames: ["Stub-A"])]
+        f.registry.faces = [.init(postscriptName: "Stub-A", path: alias.path, priority: 100, enabled: false)]
+        let store = await f.store()
+        let first = try await store.refresh(.incremental)
+        #expect(first.faces.map(\.path) == [alias.path])
+        try FileManager.default.moveItem(at: file, to: f.root.appendingPathComponent("original.ttf"))
+        _ = try f.stub("A.ttf")
+        let installed = try await store.noteInstalled(file)
+        #expect(installed.faces.map(\.path) == [file.path])
+        #expect(installed.counts.files == 1 && installed.counts.disabledFaces == 1)
+        #expect(await store.retainedPaths == [file.path])
+        #expect(try f.entries()[alias.path] == nil)
+        _ = try await store.refresh(.incremental)
+        try FileManager.default.removeItem(at: file)
+        let removed = await store.noteRemoved(file)
+        #expect(removed.faces.isEmpty && removed.counts.disabledUnlocated == 1)
+    }
+    @Test(arguments: [false, true]) func vanishedDuringLaterWalkCannotHitCache(registered: Bool) async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("sub/A.ttf")
+        let later = f.root.appendingPathComponent("Later")
+        let trigger = try f.stub("trigger.txt", in: later)
+        if registered {
+            f.registry.files = [.init(path: file.path, postscriptNames: ["Stub-A"])]
+            f.registry.faces = [.init(postscriptName: "Stub-A", path: file.path, priority: 100, enabled: false)]
+        }
+        let store = await f.store()
+        await store.setExtraFolders([f.fonts, later])
+        #expect(try await store.refresh(.incremental).counts.files == 1)
+        await store.setStatPath { path in
+            if path == trigger.path { try? FileManager.default.removeItem(at: file) }
+            return FolderWalker.defaultStat(path)
+        }
+        let result = try await store.refresh(.incremental)
+        #expect(result.isComplete && result.faces.isEmpty)
+        #expect(result.counts.files == 0 && result.counts.unreadableFiles == 1)
+        #expect(result.issues.contains(.unreadable(path: file.path, code: "not_found", message: "File not found.")))
+        #expect(try f.entries()[file.path] == nil)
+    }
+    @Test func inPlaceWriteDuringLaterWalkRescansBeforeCacheReuse() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf")
+        let later = f.root.appendingPathComponent("Later")
+        let trigger = try f.stub("trigger.txt", in: later)
+        let store = await f.store()
+        await store.setExtraFolders([f.fonts, later])
+        _ = try await store.refresh(.incremental)
+        await f.engine.resetCalls()
+        let parent = DiscoveredFileStamp(f.fonts.path)
+        await store.setStatPath { path in
+            if path == trigger.path {
+                // Simulate another app rewriting the existing inode during a long walk.
+                do { try Data([0, 1, 0, 0, 1]).write(to: file) } catch { Issue.record(error) }
+            }
+            return FolderWalker.defaultStat(path)
+        }
+        let refreshed = try await store.refresh(.incremental)
+        #expect(DiscoveredFileStamp(f.fonts.path) == parent)
+        #expect(await f.engine.calls == [[file.path]])
+        #expect(refreshed.faces.first?.size == 5)
+    }
+
+    @Test func vanishedExternalTargetCannotHitCacheThroughSymlink() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let target = try f.stub("original.ttf", in: f.root)
+        let link = f.fonts.appendingPathComponent("Alias.ttf")
+        try FileManager.default.createDirectory(at: f.fonts, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        let later = f.root.appendingPathComponent("Later")
+        let trigger = try f.stub("trigger.txt", in: later)
+        let store = await f.store()
+        await store.setExtraFolders([f.fonts, later])
+        #expect(try await store.refresh(.incremental).counts.files == 1)
+        await store.setStatPath { path in
+            if path == trigger.path { try? FileManager.default.removeItem(at: target) }
+            return FolderWalker.defaultStat(path)
+        }
+        let refreshed = try await store.refresh(.incremental)
+        #expect(refreshed.faces.isEmpty && refreshed.counts.unreadableFiles == 1)
+        #expect(refreshed.issues.contains(.unreadable(path: link.path, code: "not_found", message: "File not found.")))
+    }
+
+    @Test func installRevalidatesAliasThatPreviouslyNamedAnUnrelatedFile() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let alias = f.root.appendingPathComponent("Alias.ttf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: a)
+        f.registry.files = [a, b].map { .init(path: $0.path, postscriptNames: []) }
+        f.registry.faces = [.init(postscriptName: "Stub-B", path: alias.path, priority: 100, enabled: false)]
+        let store = await f.store()
+        #expect(try await store.refresh(.incremental).counts.disabledFaces == 0)
+        try FileManager.default.removeItem(at: alias)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: b)
+        let installed = try await store.noteInstalled(b)
+        #expect(installed.counts.disabledFaces == 1 && installed.counts.files == 2)
+        let face = try #require(installed.face(postscriptName: "Stub-B"))
+        #expect(installed.annotations[face.key]?.disabledInFontBook == true)
+    }
+
+    @Test func successfulRescanRevalidatesRetargetedRegistryAlias() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let alias = f.root.appendingPathComponent("Alias.ttf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: a)
+        f.registry.files = [a, b].map { .init(path: $0.path, postscriptNames: []) }
+        f.registry.faces = [.init(postscriptName: "Stub-B", path: alias.path, priority: 100, enabled: false)]
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let rescan = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try FileManager.default.removeItem(at: alias)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: b)
+        await f.engine.release()
+        let refreshed = try await rescan.value
+        #expect(refreshed.isComplete && refreshed.counts.disabledFaces == 1)
+        let face = try #require(refreshed.face(postscriptName: "Stub-B"))
+        #expect(refreshed.annotations[face.key]?.disabledInFontBook == true)
+    }
+
+    @Test func replacementAndCancelledRescanRevalidateRegistryAlias() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf")
+        let alias = f.root.appendingPathComponent("Alias.ttf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file)
+        f.registry.files = [.init(path: file.path, postscriptNames: ["Stub-A"])]
+        f.registry.faces = [.init(postscriptName: "Stub-A", path: alias.path, priority: 100, enabled: false)]
+        let store = await f.store()
+        #expect(try await store.refresh(.incremental).counts.disabledFaces == 1)
+        try FileManager.default.moveItem(at: file, to: f.root.appendingPathComponent("first.ttf"))
+        _ = try f.stub("A.ttf", bytes: Data([0, 1, 0, 0, 1, 2]))
+        #expect(try await store.noteInstalled(file).counts.disabledFaces == 1)
+        await f.engine.resetCalls()
+        await f.engine.blockNextScan()
+        let rescan = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try FileManager.default.moveItem(at: file, to: f.root.appendingPathComponent("second.ttf"))
+        _ = try f.stub("A.ttf")
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await rescan.value }
+        let retained = await store.currentSnapshot()
+        #expect(retained.faces.count == 1 && retained.counts.disabledFaces == 0)
+        #expect(retained.counts.disabledUnlocated == 1)
+    }
+    @Test func cachedRegistryIdentitiesAvoidFallbackStatsAcrossOperations() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let missingPath = f.root.appendingPathComponent("missing.ttf").path
+        f.registry.files = [
+            .init(path: a.path, postscriptNames: ["Stub-A"]),
+            .init(path: b.path, postscriptNames: ["Stub-B"]),
+        ]
+        f.registry.faces = [
+            .init(postscriptName: "Stub-A", path: a.path, priority: 100, enabled: true),
+            .init(postscriptName: "Stub-B", path: b.path, priority: 100, enabled: false),
+            .init(postscriptName: "Missing", path: missingPath, priority: 100, enabled: false),
+        ]
+        let fallbackCounter = StoreFallbackCounter()
+        let store = await f.store()
+        await store.setFallbackResolveIdentity { path in fallbackCounter.resolve(path) }
+        let snapshot = try await store.refresh(.incremental)
+        #expect(snapshot.faces.count == 2)
+        #expect(snapshot.counts.disabledFaces == 1)
+        #expect(fallbackCounter.total == 0)
+
+        let c = try f.stub("C.ttf")
+        _ = try await store.noteInstalled(c)
+        _ = await store.noteRemoved(c)
+        #expect(fallbackCounter.total == 0)
+    }
+    @Test func benchmarkWarmIncrementalAndSystemChangeRefreshes() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        var files: [URL] = []
+        for i in 0..<120 { files.append(try f.stub(String(format: "%03d.ttf", i))) }
+        f.registry.files = files.map {
+            .init(path: $0.path, postscriptNames: ["Stub-\($0.deletingPathExtension().lastPathComponent)"])
+        }
+        f.registry.faces = files.map {
+            .init(
+                postscriptName: "Stub-\($0.deletingPathExtension().lastPathComponent)", path: $0.path, priority: 100,
+                enabled: true)
+        }
+        var config = f.configuration
+        config.changeDebounce = .milliseconds(40)
+        let center = NotificationCenter()
+        let name = Notification.Name(kCTFontManagerRegisteredFontsChangedNotification as String)
+        let store = CatalogStore(
+            engine: f.engine, registry: f.registry, configuration: config, notificationCenters: [center])
+        await store.setExtraFolders([f.fonts])
+        _ = try await store.refresh(.incremental)
+
+        let statCounter = StoreStatCounter()
+        let fallbackCounter = StoreFallbackCounter()
+        await store.setStatPath { statCounter.stat($0) }
+        await store.setFallbackResolveIdentity { fallbackCounter.resolve($0) }
+        f.registry.resetCalls()
+
+        let warmStart = ContinuousClock.now
+        let warm = try await store.refresh(.incremental)
+        let warmElapsed = warmStart.duration(to: .now)
+        #expect(warm.faces.count == 120)
+        #expect(f.registry.calls == ["files", "faces", "menu"])
+        #expect(fallbackCounter.total == 0)
+        // One notification baseline and one post-walk validation before deduplication.
+        for file in files { #expect(statCounter.count(for: file.path) == 2) }
+
+        statCounter.reset()
+        f.registry.resetCalls()
+        let added = try f.stub("added.ttf")
+        f.registry.files.append(.init(path: added.path, postscriptNames: ["Stub-added"]))
+        f.registry.faces.append(.init(postscriptName: "Stub-added", path: added.path, priority: 100, enabled: true))
+        await store.startObservingSystemChanges()
+        let changeStart = ContinuousClock.now
+        center.post(name: name, object: nil)
+        try await eventually(timeout: .seconds(2)) {
+            let snapshot = await store.currentSnapshot()
+            return snapshot.isComplete && snapshot.faces.count == 121
+        }
+        let changeElapsed = changeStart.duration(to: .now)
+        await store.stopObservingSystemChanges()
+
+        print(
+            "Catalog benchmark (120 faces): warm=\(warmElapsed), systemChange=\(changeElapsed), "
+                + "registryCalls=\(f.registry.calls.count), builderFallbackStats=\(fallbackCounter.total)"
+        )
+        #expect(f.registry.calls == ["files", "faces", "menu"])
+        #expect(fallbackCounter.total == 0)
+        // The helper suspended. All registry paths get one additional reconciliation.
+        for file in files + [added] { #expect(statCounter.count(for: file.path) == 3) }
+    }
+}
+
+private final class StoreStatCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    func stat(_ path: String) -> PathStatResult {
+        lock.withLock { counts[path, default: 0] += 1 }
+        return FolderWalker.defaultStat(path)
+    }
+    func count(for path: String) -> Int { lock.withLock { counts[path] ?? 0 } }
+    func reset() { lock.withLock { counts = [:] } }
+}
+
+private final class StoreFallbackCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    var total: Int { lock.withLock { calls } }
+    func resolve(_ path: String) -> DiscoveredFileStamp.Identity? {
+        lock.withLock { calls += 1 }
+        return DiscoveredFileStamp(path)?.identity
     }
 }
 
