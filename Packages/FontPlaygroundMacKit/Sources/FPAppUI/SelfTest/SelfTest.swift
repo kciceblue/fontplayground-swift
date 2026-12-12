@@ -103,7 +103,13 @@ final class SelfTestRoots: Sendable {
             let descriptor = open(root.appendingPathComponent(marker).path, flags, 0o600)
             guard descriptor >= 0 else {
                 let error = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
-                try? FileManager.default.removeItem(at: root)
+                do {
+                    try FileManager.default.removeItem(at: root)
+                } catch {
+                    AppLog.selfTest.error(
+                        "Couldn't remove an unmarked self-test directory: \(error.localizedDescription, privacy: .public)"
+                    )
+                }
                 throw error
             }
             lease.withLock { $0 = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true) }

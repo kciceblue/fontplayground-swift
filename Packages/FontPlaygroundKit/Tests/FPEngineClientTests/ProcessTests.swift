@@ -535,6 +535,55 @@ struct ProcessTests {
         #expect(exited.read())
     }
 
+    @Test func native7BlockedCallbackRequestsTerminationBeforeReturning() async throws {
+        let area = try TestArea()
+        defer { area.remove() }
+        let started = Locked(false), timedOut = Locked(false)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let client = EngineClient(configuration: area.configuration("slow"))
+        let operation = client.startScan(files: [], maxWorkers: 1)
+        let consumer = Task.detached {
+            try await operation.consume { event in
+                if case .progress = event {
+                    started.update { $0 = true }
+                    if release.wait(timeout: .now() + 3) == .timedOut { timedOut.update { $0 = true } }
+                }
+            }
+        }
+        try await eventually { started.read() }
+        consumer.cancel()
+        try await eventually { area.recorded().contains("TERM") }
+        #expect(!timedOut.read())
+        release.signal()
+        await #expect(throws: CancellationError.self) { try await consumer.value }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: area.temporary.path).isEmpty)
+    }
+
+    @Test func native7ForwarderCancelsSlowSourcesOffTheDeadlineThread() async throws {
+        let held = Locked(false), received = Locked(false)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let pair = AsyncThrowingStream<Int, any Error>.makeStream()
+        pair.continuation.onTermination = { _ in
+            held.update { $0 = true }
+            _ = release.wait(timeout: .now() + 2)
+        }
+        let operation = EngineOperation(forwarding: pair.stream)
+        let consumer = Task {
+            try await operation.consume { _ in received.update { $0 = true } }
+        }
+        pair.continuation.yield(1)
+        try await eventually { received.read() }
+        let start = ContinuousClock.now
+        consumer.cancel()
+        #expect(start.duration(to: .now) < .milliseconds(50))
+        try await eventually { held.read() }
+        release.signal()
+        await #expect(throws: CancellationError.self) { try await consumer.value }
+        await operation.cancelAndWait()
+    }
+
     @Test func native7CancellationWhileHandlingAnEventWaitsForCleanup() async throws {
         let area = try TestArea()
         defer { area.remove() }

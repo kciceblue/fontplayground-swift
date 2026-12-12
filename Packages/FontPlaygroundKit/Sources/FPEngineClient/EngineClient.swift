@@ -1,15 +1,40 @@
 import FPCore
 import Foundation
 
+/// A cancellation handler cannot wait for the callback it interrupted. Start
+/// cleanup once, and let the consumer or another owner join the same task.
+private final class OperationCleanup: @unchecked Sendable {
+    private let lock = NSLock()
+    private let cleanup: @Sendable () async -> Void
+    private var task: Task<Void, Never>?
+
+    init(_ cleanup: @escaping @Sendable () async -> Void) { self.cleanup = cleanup }
+
+    func start() -> Task<Void, Never> {
+        lock.withLock {
+            if let task { return task }
+            let started = Task.detached(priority: .userInitiated, operation: cleanup)
+            task = started
+            return started
+        }
+    }
+}
+
 /// A cancelled AsyncThrowingStream iterator may stop without invoking its unfolding closure again.
 /// Callers that own files or promise to wait for helper exit need a separate cleanup handle.
 public struct EngineOperation<Event: Sendable>: Sendable {
     public let events: AsyncThrowingStream<Event, any Error>
     public let cancelAndWait: @Sendable () async -> Void
+    private let cleanup: OperationCleanup
 
     public init(events: AsyncThrowingStream<Event, any Error>, cancelAndWait: @escaping @Sendable () async -> Void) {
+        self.init(events: events, cleanup: OperationCleanup(cancelAndWait))
+    }
+
+    private init(events: AsyncThrowingStream<Event, any Error>, cleanup: OperationCleanup) {
         self.events = events
-        self.cancelAndWait = cancelAndWait
+        self.cleanup = cleanup
+        self.cancelAndWait = { await cleanup.start().value }
     }
 
     /// Adapt stream-only engines. Decorators of a process-backed engine must forward its operation.
@@ -22,26 +47,41 @@ public struct EngineOperation<Event: Sendable>: Sendable {
                 continuation.finish()
             } catch { continuation.finish(throwing: error) }
         }
-        continuation.onTermination = { _ in pump.cancel() }
-        self.init(events: pair.stream) {
-            pump.cancel()
+        // Cancelling the pump can synchronously invoke a source's termination
+        // handler. Keep that work off both the watchdog and cooperative executor.
+        let stop = OperationCleanup {
+            await withCheckedContinuation { done in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    pump.cancel()
+                    done.resume()
+                }
+            }
             await pump.value
         }
+        continuation.onTermination = { reason in
+            if case .cancelled = reason { _ = stop.start() }
+        }
+        self.init(events: pair.stream, cleanup: stop)
     }
 
     /// Cancellation between deliveries can bypass the iterator's cancellation handler.
     public func consume(
         isolation: isolated (any Actor)? = #isolation, _ receive: (Event) throws -> Void
     ) async throws {
-        do {
-            for try await event in events {
+        try await withTaskCancellationHandler {
+            do {
+                for try await event in events {
+                    try Task.checkCancellation()
+                    try receive(event)
+                    try Task.checkCancellation()
+                }
                 try Task.checkCancellation()
-                try receive(event)
+            } catch {
+                await cancelAndWait()
+                throw error
             }
-            try Task.checkCancellation()
-        } catch {
-            await cancelAndWait()
-            throw error
+        } onCancel: {
+            _ = cleanup.start()
         }
     }
 }
