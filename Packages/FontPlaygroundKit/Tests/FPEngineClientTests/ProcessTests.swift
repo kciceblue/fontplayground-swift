@@ -163,12 +163,16 @@ struct ProcessTests {
         let calls = Locked(0)
         let timer = HelperRun.RunTimer(queue: DispatchQueue(label: "test.run-timer")) { calls.update { $0 += 1 } }
         timer.schedule(after: .seconds(10))
+        let rearmed = try #require(timer.fireIfDue())
+        #expect(rearmed > .zero && rearmed <= .seconds(10))
+        #expect(calls.read() == 0)
         timer.schedule(after: .milliseconds(20))
         try await eventually { calls.read() >= 1 }
         try await Task.sleep(for: .milliseconds(30))
         #expect(calls.read() == 1)
         timer.schedule(after: .seconds(10))
         timer.cancel()
+        #expect(timer.fireIfDue() == nil)
         #expect(calls.read() == 1)
     }
 

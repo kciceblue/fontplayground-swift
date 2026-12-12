@@ -348,15 +348,27 @@ final class HelperRun: @unchecked Sendable {
             }
         }
 
-        private func fireIfDue() {
+        /// Return the new delay when a one-shot callback arrived early. Even if
+        /// cooperative threads are busy, Dispatch must still own a pending wakeup.
+        @discardableResult
+        func fireIfDue() -> Duration? {
+            var rearmed: Duration?
             let claimed = lock.withLock {
-                guard let deadline, ContinuousClock.now >= deadline else { return false }
+                guard let deadline else { return false }
+                let now = ContinuousClock.now
+                if now < deadline {
+                    let remaining = now.duration(to: deadline)
+                    source.schedule(deadline: .now() + HelperRun.dispatchInterval(remaining), leeway: .milliseconds(5))
+                    rearmed = remaining
+                    return false
+                }
                 self.deadline = nil
                 sleep?.cancel()
                 sleep = nil
                 return true
             }
             if claimed { work() }
+            return rearmed
         }
 
         func cancel() {

@@ -839,7 +839,7 @@ The live `QuitCoordinator` closures: `isBuilding = { model.isBuilding }`, `stopB
 ```
 
 - `shouldTerminate()`:
-  - If nothing is building, it calls `flush()` and returns `.terminateLater`. It awaits `model.stopCatalog()` before calling `reply(true)`. This cancels the launch probe and initial refresh task, stops observation, cancels the running refresh and waits for both the scan helper and independent hello probe to exit. While this is pending, `shouldTerminate()` returns `.terminateCancel`.
+  - If nothing is building, it calls `flush()` and returns `.terminateLater`. It awaits `model.stopCatalog()` before calling `reply(true)`. The model rejects further rescans and late folder changes immediately. It cancels the launch probe and initial refresh, joins the launch task, stops observation, and drains the catalog again after the independent hello probe exits. While this is pending, `shouldTerminate()` returns `.terminateCancel`.
   - Otherwise it presents the quit alert and returns `.terminateLater`. **Quit** runs `await stopBuilding()`, then `flush()`, then `await stopCatalog()`, then `reply(true)`. **Keep Building** runs `reply(false)`.
 - `windowShouldClose()`:
   - If nothing is building, it returns true.

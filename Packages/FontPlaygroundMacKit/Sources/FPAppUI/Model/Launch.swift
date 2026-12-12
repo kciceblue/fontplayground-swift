@@ -276,6 +276,9 @@ extension AppModel {
     /// Stops a running scan and its helper, and system-change observation. Quitting awaits this before AppKit's
     /// reply (QuitCoordinator); the unstructured call in `prepareForTermination` is only a fallback.
     public func stopCatalog() async {
+        // Quit has been confirmed. Fence folder-panel completions and rescan
+        // commands before the first suspension, including while hello drains.
+        terminated = true
         let catalog = services.catalog
         // The launch probe owns a separate hello process. AppKit must not exit during its grace period.
         let probe = helloTask, launch = launchTask
@@ -284,9 +287,13 @@ extension AppModel {
             launch?.cancel()
             probe?.cancel()
         }.value
-        await catalog.stopObservingSystemChanges()
         await catalog.cancelRefresh()
+        await launch?.value
+        await catalog.stopObservingSystemChanges()
         await probe?.value
+        // The launch task may have reached startObservingSystemChanges just
+        // before cancellation. Join any refresh admitted before observation stopped.
+        await catalog.cancelRefresh()
     }
     public func prepareForTermination() {
         terminated = true
