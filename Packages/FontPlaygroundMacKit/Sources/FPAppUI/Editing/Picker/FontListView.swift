@@ -61,9 +61,16 @@ struct FontListView: NSViewRepresentable {
             update(); return scroll
         }
         func update() {
-            let changed = previousRowsVersion != model.rowsVersion || previousLanguage != model.languageID
+            // SwiftUI can coalesce a filter change and its reversal. Compare snapshots only when
+            // revisions were skipped. Navigation and a single changed revision both stay constant-time.
+            let rowsChanged =
+                previousRowsVersion.map { version in
+                    version != model.rowsVersion && (version &+ 1 == model.rowsVersion || previousRows != model.rows)
+                } ?? true
+            let changed = rowsChanged || previousLanguage != model.languageID
+            previousRowsVersion = model.rowsVersion
             if changed {
-                previousRows = model.rows; previousRowsVersion = model.rowsVersion
+                previousRows = model.rows
                 previousLanguage = model.languageID
                 synchronizing = true; table.reloadData(); synchronizing = false
             }

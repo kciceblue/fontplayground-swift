@@ -71,6 +71,11 @@ import Testing
         rig.coordinator.update()
         #expect(rig.table.reloadCount == reloads)
         #expect(rig.table.visibleRect.origin == origin)
+        rig.model.query = "Family 0"
+        rig.model.query = ""
+        rig.coordinator.update()
+        #expect(rig.table.reloadCount == reloads)
+        #expect(rig.table.visibleRect.origin == origin)
     }
     @Test func arrowMovesSkipTableReloadData() {
         let emptyModel = PickerModel(locale: Locale(identifier: "en_US"))
