@@ -28,6 +28,9 @@ public enum PreviewText {
         }
         return ModelText.samplePresetLabel(preset.id)
     }
+    /// WCAG 2.5.3 (Label in Name): Voice Control users say the visible title, so it is an input label too. The
+    /// accessibility label stays "Sample Text" and the title stays its value (AC-504-M6).
+    public static func sampleInputLabels(_ selectionLabel: String) -> [String] { [selectionLabel, sampleText] }
     public static var sampleHelp: String {
         String(
             localized: "Replace the text with a sample (⌘Z brings yours back)", bundle: .module,
