@@ -9,12 +9,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fontTools.fontBuilder import FontBuilder
+from fontTools.misc.fixedTools import otRound
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.cu2quPen import Cu2QuPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.subset import Options, Subsetter
 from fontTools.ttLib import TTFont, newTable
-from fontTools.ttLib.scaleUpem import scale_upem
+from fontTools.ttLib.scaleUpem import ScalerVisitor, scale_upem
 from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
 from fontTools.ttLib.tables._p_o_s_t import standardGlyphOrder
 from fontTools.ttLib.tables.otBase import USE_HARFBUZZ_REPACKER
@@ -472,12 +473,143 @@ def cff_to_glyf(font: TTFont) -> None:
     font.sfntVersion = "\x00\x01\x00\x00"
 
 
+_SCALED_TABLE_ATTRS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("head", ("unitsPerEm", "xMin", "yMin", "xMax", "yMax")),
+    (
+        "hhea",
+        (
+            "ascent",
+            "descent",
+            "lineGap",
+            "advanceWidthMax",
+            "minLeftSideBearing",
+            "minRightSideBearing",
+            "xMaxExtent",
+            "caretOffset",
+        ),
+    ),
+    (
+        "OS/2",
+        (
+            "xAvgCharWidth",
+            "ySubscriptXSize",
+            "ySubscriptYSize",
+            "ySubscriptXOffset",
+            "ySubscriptYOffset",
+            "ySuperscriptXSize",
+            "ySuperscriptYSize",
+            "ySuperscriptXOffset",
+            "ySuperscriptYOffset",
+            "yStrikeoutSize",
+            "yStrikeoutPosition",
+            "sTypoAscender",
+            "sTypoDescender",
+            "sTypoLineGap",
+            "usWinAscent",
+            "usWinDescent",
+            "sxHeight",
+            "sCapHeight",
+        ),
+    ),
+    ("post", ("underlinePosition", "underlineThickness")),
+)
+
+
+class _CachedScalerVisitor(ScalerVisitor):
+    """ScalerVisitor that caches MRO visitor lookups by concrete object type."""
+
+    _visitors_cache: dict[type, dict] = {}
+
+    @classmethod
+    def _visitorsFor(cls, thing):
+        typ = type(thing)
+        cached = cls._visitors_cache.get(typ)
+        if cached is not None:
+            return cached
+        result = super()._visitorsFor(thing)
+        cls._visitors_cache[typ] = result
+        return result
+
+
+def _scale_table_attrs(font: TTFont, factor: float) -> None:
+    round_fn = otRound
+    for tag, attrs in _SCALED_TABLE_ATTRS:
+        if tag not in font:
+            continue
+        table = font[tag]
+        for attr in attrs:
+            value = getattr(table, attr, None)
+            if value is not None:
+                setattr(table, attr, round_fn(value * factor))
+
+
+def _scale_glyf(font: TTFont, factor: float) -> None:
+    if "glyf" not in font:
+        return
+    glyf = font["glyf"]
+    glyf.ensureDecompiled()
+    round_fn = otRound
+    for glyph in glyf.glyphs.values():
+        for attr in ("xMin", "xMax", "yMin", "yMax"):
+            value = getattr(glyph, attr, None)
+            if value is not None:
+                setattr(glyph, attr, round_fn(value * factor))
+        if glyph.isComposite():
+            for component in glyph.components:
+                # Point-matched components carry firstPt/secondPt instead of x/y; point indices survive
+                # uniform scaling unchanged (fontTools' scale_upem raises AttributeError on them).
+                x = getattr(component, "x", None)
+                if x is not None:
+                    component.x = round_fn(x * factor)
+                y = getattr(component, "y", None)
+                if y is not None:
+                    component.y = round_fn(y * factor)
+            continue
+        coordinates = getattr(glyph, "coordinates", None)
+        if coordinates is not None:
+            coords = coordinates.array
+            for i, value in enumerate(coords):
+                coords[i] = round_fn(value * factor)
+
+
+def _scale_prepared_ttf(font: TTFont, factor: float) -> None:
+    """Scale prepared TrueType tables directly without walking unscaled tables via TTVisitor."""
+    round_fn = otRound
+    _scale_table_attrs(font, factor)
+    if "hmtx" in font:
+        metrics = font["hmtx"].metrics
+        for name, (advance, lsb) in metrics.items():
+            metrics[name] = (round_fn(advance * factor), round_fn(lsb * factor))
+    if "kern" in font:
+        for subtable in font["kern"].kernTables:
+            # Unparsed (format 2/3) subtables stay raw: the merger drops 'kern', and kerning_source
+            # in prepare() already reports their loss.
+            kern_table = getattr(subtable, "kernTable", None)
+            if kern_table is not None:
+                for pair, value in kern_table.items():
+                    kern_table[pair] = round_fn(value * factor)
+    _scale_glyf(font, factor)
+    if "GPOS" in font or "GDEF" in font:
+        visitor = _CachedScalerVisitor(factor)
+        visitor.font = font
+        try:
+            for tag in ("GPOS", "GDEF"):
+                if tag in font:
+                    visitor.visit(font[tag])
+        finally:
+            del visitor.font
+
+
 def scale_font(font: TTFont, target_upem: int, scale: float) -> bool:
     """Scale outlines and metrics by `scale`, expressed in `target_upem` units. Return whether outlines were scaled."""
     new_upem = round(target_upem * scale)
-    scaled = font["head"].unitsPerEm != new_upem
+    upem = font["head"].unitsPerEm
+    scaled = upem != new_upem
     if scaled:
-        scale_upem(font, new_upem)
+        if set(font.keys()) - {"GlyphOrder"} <= KEEP_TABLES:
+            _scale_prepared_ttf(font, new_upem / upem)
+        else:
+            scale_upem(font, new_upem)
     font["head"].unitsPerEm = target_upem
     return scaled
 
