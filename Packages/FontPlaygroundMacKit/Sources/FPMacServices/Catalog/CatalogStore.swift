@@ -60,6 +60,7 @@ public actor CatalogStore: FontCataloging {
             case .failed(let status, let code):
                 transientIssues[key] = FontDiscovery.discoveryFailure(path, status: status, errno: code)
             case .regular:
+                if failedReads.contains(key) { return }
                 transientIssues[key] = FontDiscovery.discoveryFailure(path, status: -1, errno: EAGAIN)
             case .directory, .other:
                 transientIssues[key] = FontDiscovery.discoveryFailure(path, status: 0, errno: 0)
@@ -548,9 +549,13 @@ public actor CatalogStore: FontCataloging {
             // This is targeted invalidation, not pruning. Even with no complete
             // batches a later size/mtime hit must not restore a rejected font.
             let unreadablePaths = working.failedReads.map { String(decoding: $0, as: UTF8.self) }
-            let invalidated =
-                cache?.removeValues(
-                    forKeys: working.unsupported.values.flatMap(\.orderedPaths) + unreadablePaths) ?? 0
+            var rejectedPaths = unreadablePaths
+            for file in working.unsupported.values {
+                for path in file.orderedPaths where probes.stat(path).stamp == file.stamp {
+                    rejectedPaths.append(path)
+                }
+            }
+            let invalidated = cache?.removeValues(forKeys: rejectedPaths) ?? 0
             let resolved = finished + working.unsupported.values
             let finishedPaths = Set(resolved.map(\.path))
             var confirmedAliases: Set<Data> = []
@@ -689,15 +694,11 @@ public actor CatalogStore: FontCataloging {
         var groups: [DiscoveredFileStamp.Identity: [String]] = [:]
         // Use the original discovery order across groups. A previously missing registry
         // path may now resolve to an existing file, even before its next metadata update.
-        var ranked = working.pathRanks
         let known = Set(removed.flatMap(\.orderedPaths).map { Data($0.utf8) })
         let represented = Set(working.records.map(\.stamp.identity))
-        for file in removed {
-            for spelling in file.orderedPaths where ranked[Data(spelling.utf8)] == nil {
-                ranked[Data(spelling.utf8)] = ranked.count
-            }
-        }
-        for (key, _) in ranked.sorted(by: { $0.value < $1.value }) {
+        // A retained face from a cancelled scan can still be displayed, but
+        // only current candidates or explicit installs are eligible for recovery.
+        for (key, _) in working.pathRanks.sorted(by: { $0.value < $1.value }) {
             let candidate = String(decoding: key, as: UTF8.self)
             if path?.utf8.elementsEqual(candidate.utf8) == true { continue }
             let outcome = probes.stat(candidate)

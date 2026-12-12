@@ -748,6 +748,62 @@ struct CatalogStoreTests {
         #expect(await f.engine.calls.count == 2)
     }
 
+    @Test func cancellationNeverRecoversAWinnerOutsideTheSelectedRoots() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), folder = f.root.appendingPathComponent("Other")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let b = folder.appendingPathComponent("B.ttf")
+        try FileManager.default.linkItem(at: a, to: b)
+        let store = await f.store()
+        await store.setExtraFolders([f.fonts, folder])
+        _ = try await store.refresh(.full)
+        await store.setExtraFolders([folder])
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 2 }
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        _ = try await store.noteInstalled(b)
+        try FileManager.default.removeItem(at: b)
+        let removed = await store.noteRemoved(b)
+        #expect(removed.faces.isEmpty)
+        #expect(await f.engine.calls.last == [b.path])
+    }
+
+    @Test func failedSurvivorReadKeepsTheSpecificFileError() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf")
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try Data([0, 1, 0, 0, 4]).write(to: file)
+        #expect(chmod(file.path, 0) == 0); defer { chmod(file.path, 0o600) }
+        await f.engine.release()
+        let result = try await pending.value
+        #expect(result.issues == [FontDiscovery.discoveryFailure(file.path, status: -1, errno: EACCES)])
+    }
+
+    @Test func cancellationRevalidatesSkippedAliasesBeforeInvalidatingCachedFaces() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf", bytes: Data("unsupported".utf8)), b = try f.stub("B.ttf")
+        let backup = f.root.appendingPathComponent("Original.ttf")
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        try FileManager.default.moveItem(at: b, to: backup)
+        try FileManager.default.linkItem(at: a, to: b)
+        _ = try f.stub("Other.ttf")
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 2 }
+        try FileManager.default.removeItem(at: b)
+        try FileManager.default.moveItem(at: backup, to: b)
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        #expect(try Set(f.entries().keys) == [b.path])
+        #expect(await store.retainedPaths == [b.path])
+    }
+
     @Test func cancelledProbeFailureNeedsASuccessfulReadToClear() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let file = try f.stub("Locked.ttf")
