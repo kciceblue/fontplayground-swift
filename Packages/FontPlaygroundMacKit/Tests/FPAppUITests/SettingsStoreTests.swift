@@ -15,8 +15,11 @@ import Testing
         let restored = AppModel(services: rig.services)
         #expect(restored.settings.editingTextSize.scale == 2)
         #expect(restored.previewPointSize == model.previewPointSize)
-        rig.temp.defaults.set(9999, forKey: "editingTextSize")
-        #expect(AppModel(services: rig.services).settings.editingTextSize == .standard)
+        for malformed in [9999, true, "200", 150.5] as [Any] {
+            rig.temp.defaults.set(malformed, forKey: "editingTextSize")
+            #expect(AppModel(services: rig.services).settings.editingTextSize == .standard)
+            #expect(rig.temp.defaults.object(forKey: "editingTextSize") as? Int == 100)
+        }
     }
     @Test func invalidValuesFallBackToDefaults() throws {
         let rig = try ShellRig(), d = rig.temp.defaults

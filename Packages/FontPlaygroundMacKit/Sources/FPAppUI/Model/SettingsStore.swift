@@ -29,7 +29,13 @@ enum EditingTextSize: Int, CaseIterable {
     private let defaults: UserDefaults
     public init(defaults: UserDefaults, probe: any FileSystemProbe) {
         self.defaults = defaults
-        editingTextSize = EditingTextSize(rawValue: defaults.integer(forKey: "editingTextSize")) ?? .standard
+        func integer(_ key: String) -> Int? {
+            guard let n = defaults.object(forKey: key) as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                n.doubleValue == Double(n.intValue)
+            else { return nil }
+            return n.intValue
+        }
+        editingTextSize = integer("editingTextSize").flatMap(EditingTextSize.init(rawValue:)) ?? .standard
         func bool(_ key: String) -> Bool {
             guard let n = defaults.object(forKey: key) as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else {
                 return false
@@ -42,11 +48,7 @@ enum EditingTextSize: Int, CaseIterable {
             (defaults.object(forKey: "appearance") as? String).flatMap(AppSettings.Appearance.init(rawValue:))
             ?? .system
         raw.extraFolders = defaults.object(forKey: "extraFontFolders") as? [String] ?? []
-        if let n = defaults.object(forKey: "previewPointSize") as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
-            n.doubleValue == Double(n.intValue)
-        {
-            raw.previewPointSize = n.intValue
-        }
+        if let size = integer("previewPointSize") { raw.previewPointSize = size }
         raw.colourByFont = bool("colourByFont")
         raw.lastSaveDirectory = defaults.object(forKey: "lastSaveDirectory") as? String
         raw.legacyImportDone = bool("legacyImportDone")
@@ -57,6 +59,7 @@ enum EditingTextSize: Int, CaseIterable {
         value = normalized.settings; loadIssues = normalized.issues
         persist(value, comparedTo: nil)
         defaults.set(1, forKey: "settingsVersion")
+        defaults.set(editingTextSize.rawValue, forKey: "editingTextSize")
         defaults.set(inspectorPresented, forKey: "inspectorPresented")
         defaults.set(showAllScriptGroups, forKey: "showAllScriptGroups")
     }

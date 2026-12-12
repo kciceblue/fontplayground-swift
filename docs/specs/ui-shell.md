@@ -364,7 +364,7 @@ public enum EngineStatus: Equatable, Sendable { case unknown, available(EngineHe
 
 ### S4. Settings (UserDefaults, domain = bundle id)
 
-`SettingsStore` (`@MainActor @Observable`) holds FPCore's `AppSettings` value (core.md WP-305 §3) plus three FPAppUI-only values. How it loads and saves:
+`SettingsStore` (`@MainActor @Observable`) holds FPCore's `AppSettings` value (core.md WP-305 §3) plus four FPAppUI-only values.
 
 - It takes a `UserDefaults` in its initialiser. Tests pass `UserDefaults(suiteName: "fp-test-<uuid>")` and remove the suite afterwards.
 - It reads every key once with `defaults.object(forKey:)` and builds `AppSettings`. A value of the wrong type reads as the default; for example `"yes"` for a Bool, or `true` for an Int. Pitfall: `UserDefaults` stores Bools as `NSNumber`, so `integer(forKey:)` and `bool(forKey:)` can't tell them apart. An Int key accepts an `NSNumber` only when `CFGetTypeID(n) != CFBooleanGetTypeID()`; a Bool key accepts only a CFBoolean.
@@ -383,6 +383,7 @@ This ports `app.py:61-72` and its test `test_preference_helpers_fall_back_to_def
 | `lastSaveDirectory` | String | none | `AppSettings.lastSaveDirectory` | 505 |
 | `legacyImportDone` | Bool | false | `AppSettings.legacyImportDone` | 501 |
 | `inspectorPresented` | Bool | false | FPAppUI only | 501 |
+| `editingTextSize` | Int | 100 | FPAppUI only, 100, 125, 150 or 200 | 507 |
 | `showAllScriptGroups` | Bool | false | FPAppUI only | 506 |
 | `donationOffered` | Bool | false | FPAppUI only: the one-time donation offer has been shown | 501 D8 |
 | `NSWindow Frame FPMainWindow` | AppKit frame string | none | window frame | AppKit autosave |

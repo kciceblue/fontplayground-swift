@@ -91,7 +91,7 @@ import Testing
                     negative: "model.announcements.announce(message, priority: .medium, channel: .notice)"),
                 LintRule(
                     id: "L16", pattern: try Regex(#"\.\s*system\s*\(\s*size\s*:"#),
-                    allowedFiles: ["Shared/AccessibilityPrimitives.swift"],
+                    allowedFiles: ["Shared/ScaledSystemFont.swift"],
                     positive: "Text(name).font(.system(size: 17))",
                     negative: "Text(name).font(.scaledSystem(size: familyNameSize))"),
                 // L17's pattern only finds `Text(` / `TextField(`; `matches` reads the balanced call and its chain.
@@ -229,6 +229,8 @@ import Testing
     }
     @Test func unscaledFontsAndFixedWidthTextControlsAreFlagged() throws {
         let systemSize = try #require(Self.rules.first { $0.id == "L16" })
+        #expect(!systemSize.allowedFiles.contains("Shared/AccessibilityPrimitives.swift"))
+        #expect(Self.matches(systemSize, text: "TextField(title, text: $draft).font(.system(size: 13))"))
         for forbidden in [
             "Text(name).font(.system(size: 17))",
             "font = .system(size: size)",

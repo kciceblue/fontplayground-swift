@@ -13,14 +13,6 @@ extension EnvironmentValues {
     }
 }
 
-public extension Font {
-    /// Creates a system font from a point size that has already been scaled with `@ScaledMetric`.
-    /// Prefer semantic text styles (`.body`, `.headline`, `.caption`) whenever a numeric point size is unnecessary.
-    static func scaledSystem(size: CGFloat, weight: Weight = .regular, design: Design = .default) -> Font {
-        .system(size: size, weight: weight, design: design)
-    }
-}
-
 /// A numbered step badge whose capsule grows with Dynamic Type instead of clipping digits in a fixed circle.
 @MainActor public struct ScalableStepBadge: View {
     let step: Int
