@@ -517,6 +517,20 @@ extension InstallationIntegration {
             #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
         }
 
+        @Test func linkedRootMustStillNameTheCapturedFolderWhenTraversalBegins() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let alias = f.root.appendingPathComponent("linked-fonts")
+            let absent = InstallerPathState(alias.path)
+            #expect(try SystemFontNameSource.walkRoot(alias, captured: absent) == nil)
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: f.fonts)
+            let captured = InstallerPathState(alias.path)
+            #expect(throws: InstallError.self) { try SystemFontNameSource.walkRoot(alias, captured: absent) }
+            try FileManager.default.removeItem(at: alias)
+            #expect(throws: InstallError.self) { try SystemFontNameSource.walkRoot(alias, captured: captured) }
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: f.fonts)
+            #expect(try SystemFontNameSource.walkRoot(alias, captured: captured) != nil)
+        }
+
         private struct SystemOnly: NameRegistrationSource {
             let system = CoreTextFontRegistry()
             func nameRegistrations() -> (files: [RegisteredFontFile], faces: [RegisteredFaceInfo]) {
@@ -535,7 +549,7 @@ extension InstallationIntegration {
                 }
             }
             func menuVisiblePostScriptNames() -> Set<String> {
-                system.menuVisiblePostScriptNames().intersection(registeredFontFiles().flatMap(\.postscriptNames))
+                system.menuVisiblePostScriptNames()
             }
         }
         @Test(.enabled(if: TestEnv.appleFonts)) func completeSystemNameSnapshotExcludesRealUserFolders() throws {

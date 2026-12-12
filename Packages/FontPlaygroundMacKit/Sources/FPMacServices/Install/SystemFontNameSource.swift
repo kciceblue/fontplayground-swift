@@ -98,6 +98,30 @@ public struct SystemFontNameSource: FontNameSource {
         // Direct callers, including supplemental sources, need the same retry and failure semantics.
         try FontNameIndex(source: self).entries()
     }
+    static func walkRoot(_ folder: URL, captured: InstallerPathState) throws(InstallError) -> URL? {
+        func failure(_ code: Int32) -> InstallError {
+            .fileSystem(operation: "read", message: "\(folder.path) — \(String(cString: strerror(code)))")
+        }
+        // A temporarily unlinked root can reappear before publication with the same
+        // target stamp. Only skip it when the original observation also saw ENOENT.
+        var root = stat()
+        if stat(folder.path, &root) != 0 {
+            let code = errno
+            if code == ENOENT && captured == .unavailable(ENOENT) { return nil }
+            throw failure(code == ENOENT ? EAGAIN : code)
+        }
+        guard captured == .present(InstallerFileStat(root)) else { throw failure(EAGAIN) }
+        guard root.st_mode & S_IFMT == S_IFDIR else { throw failure(ENOTDIR) }
+        // FileManager cannot traverse a symlink root directly. Check the resolved
+        // destination against the captured identity before handing it to the enumerator.
+        var link = stat()
+        guard lstat(folder.path, &link) == 0 else { throw failure(errno) }
+        guard link.st_mode & S_IFMT == S_IFLNK else { return folder }
+        let resolved = folder.resolvingSymlinksInPath()
+        guard InstallerPathState(resolved.path) == captured else { throw failure(EAGAIN) }
+        return resolved
+    }
+
     func buildSnapshot(
         reusing previousCache: [InstallerFileStat.Identity: CachedFontFile]
     ) -> (
@@ -111,23 +135,14 @@ public struct SystemFontNameSource: FontNameSource {
         // The platform may have no user or local fonts folder. Once a root exists,
         // an interrupted traversal cannot serve as evidence that a name is free.
         let walkFailure = OSAllocatedUnfairLock<InstallError?>(initialState: nil)
-        for folder in folders.map(\.0) + [userFontsFolder] {
-            var root = stat()
-            if stat(folder.path, &root) != 0 {
-                let code = errno
-                if code == ENOENT { continue }
-                let message = "\(folder.path) — \(String(cString: strerror(code)))"
-                return ([], [:], false, observed, extraStamps, .fileSystem(operation: "read", message: message))
+        for (folder, captured) in zip(folders.map(\.0) + [userFontsFolder], observed.roots) {
+            let walkRoot: URL
+            do {
+                guard let checked = try Self.walkRoot(folder, captured: captured) else { continue }
+                walkRoot = checked
+            } catch {
+                return ([], [:], false, observed, extraStamps, error)
             }
-            if root.st_mode & S_IFMT != S_IFDIR {
-                let message = "\(folder.path) — \(String(cString: strerror(ENOTDIR)))"
-                return ([], [:], false, observed, extraStamps, .fileSystem(operation: "read", message: message))
-            }
-            // FileManager refuses to enumerate a symlink as its root. Follow just a
-            // supplied root link. Domain checks below still compare directory identities.
-            var link = stat()
-            let rootIsLink = lstat(folder.path, &link) == 0 && link.st_mode & S_IFMT == S_IFLNK
-            let walkRoot = rootIsLink ? folder.resolvingSymlinksInPath() : folder
             guard
                 let walk = FileManager.default.enumerator(
                     at: walkRoot, includingPropertiesForKeys: nil,
