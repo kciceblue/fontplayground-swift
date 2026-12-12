@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from fontTools.unicodedata import Scripts
@@ -140,6 +140,38 @@ def group_counts(codepoints: Iterable[int]) -> tuple[tuple[str, int], ...]:
             lo = hi
             if lo == n:
                 break
+    return tuple((g, c) for g, c in counts.items() if c)
+
+
+def group_counts_in_ranges(
+    codepoint_ranges: Sequence[tuple[int, int]], excluded: Iterable[int] = ()
+) -> tuple[tuple[str, int], ...]:
+    """group_counts(expanded ranges - excluded) for sorted, disjoint inclusive (lo, hi) ranges.
+
+    Intersects the ranges with the group table instead of expanding them, so a scan that only has a face's cmap
+    intervals never builds its code point set. Only the excluded code points (unshaped: usually none, at most a few
+    scripts) are counted one by one, and those that fall outside the ranges are ignored, as a set difference would.
+    """
+    if not codepoint_ranges:
+        return ()
+    first, last = codepoint_ranges[0][0], codepoint_ranges[-1][1]
+    if first < 0 or last >= _UNICODE_LIMIT:
+        raise ValueError(f"code point out of range: {first if first < 0 else last}")
+    counts = dict.fromkeys(GROUP_IDS, 0)
+    for lo, hi in codepoint_ranges:
+        g = bisect_right(_GROUP_RANGE_STARTS, lo) - 1
+        end = hi + 1
+        while lo < end:
+            _start, group_end, group = _GROUP_RANGES[g]
+            stop = end if end < group_end else group_end
+            counts[group] += stop - lo
+            lo = stop
+            g += 1
+    if excluded:
+        starts = [lo for lo, _ in codepoint_ranges]
+        inside = [cp for cp in excluded if (i := bisect_right(starts, cp) - 1) >= 0 and cp <= codepoint_ranges[i][1]]
+        for group, n in group_counts(inside):
+            counts[group] -= n
     return tuple((g, c) for g, c in counts.items() if c)
 
 

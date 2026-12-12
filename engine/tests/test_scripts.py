@@ -1,3 +1,5 @@
+import random
+
 import pytest
 from fontTools import unicodedata
 
@@ -9,6 +11,7 @@ from fpengine.scripts import (
     GROUPS,
     LABELS,
     group_counts,
+    group_counts_in_ranges,
     group_of,
     groups_covered,
 )
@@ -111,3 +114,30 @@ def test_script_grouping_avoids_per_codepoint_unicodedata_script():
         assert shapes_groups(arabic | hebrew | {97}, hebrew) == ("arabic",)
         """
     )
+
+
+def test_group_counts_in_ranges_matches_group_counts_of_the_expanded_set():
+    # Ranges straddling the latin/symbols, CJK symbol, emoji and plane-end cuts of the group table.
+    cp_ranges = ((0x0000, 0x0250), (0x2FF0, 0x3400), (0xFE20, 0xFF10), (0x1EFF0, 0x1FB10), (0x10FFF0, 0x10FFFF))
+    expanded = {cp for lo, hi in cp_ranges for cp in range(lo, hi + 1)}
+    excluded = {0x41, 0x3000, 0x3001, 0x1F600, 0x10FFFF, 0x0300, -1, 0x110000}  # last three lie outside the ranges
+    assert group_counts_in_ranges(cp_ranges) == group_counts(expanded)
+    assert group_counts_in_ranges(cp_ranges, excluded) == group_counts(expanded - excluded)
+    assert group_counts_in_ranges(cp_ranges, expanded) == ()
+    assert group_counts_in_ranges(((0, 0x10FFFF),)) == group_counts(range(0x110000))
+    assert group_counts_in_ranges(()) == group_counts_in_ranges((), {0x41}) == ()
+
+    rng = random.Random(23)
+    for _ in range(200):
+        cuts = sorted(rng.sample(range(0x110000), 2 * rng.randint(1, 12)))
+        cp_ranges = tuple((lo, min(hi, lo + rng.randint(0, 0x3000))) for lo, hi in zip(cuts[::2], cuts[1::2]))
+        expanded = {cp for lo, hi in cp_ranges for cp in range(lo, hi + 1)}
+        excluded = set(rng.sample(sorted(expanded), min(len(expanded), rng.randint(0, 40))))
+        excluded |= {rng.randrange(0x110000) for _ in range(5)}
+        assert group_counts_in_ranges(cp_ranges, excluded) == group_counts(expanded - excluded)
+
+
+@pytest.mark.parametrize("cp_ranges", [((-1, 5),), ((0x41, 0x42), (0x10FFFF, 0x110000))])
+def test_group_counts_in_ranges_rejects_out_of_range(cp_ranges):
+    with pytest.raises(ValueError):
+        group_counts_in_ranges(cp_ranges)

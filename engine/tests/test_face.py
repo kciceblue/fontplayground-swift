@@ -1,7 +1,9 @@
+from dataclasses import replace
+
 import pytest
 
 from fpengine.face import read_faces
-from fpengine.scripts import GROUP_IDS
+from fpengine.scripts import GROUP_IDS, group_counts, group_counts_in_ranges
 from tests.fixtures import build_font, cps, fake_face, run_without_script_lookup
 
 JA = "テスト明朝"
@@ -166,3 +168,23 @@ def test_empty_or_all_unshaped_face_has_empty_group_counts_and_shapes_groups(tmp
     assert face.group_counts == ()
     assert face.shapes_groups == ()
     assert face.counts["arabic"] == 0
+
+
+def test_range_based_group_counts_match_set_based_counts(font_dir, tmp_path):
+    # The scan counts groups by intersecting cmap intervals with the group table, minus unshaped code points; it must
+    # agree with counting the expanded set. Mixed: Arabic is unshaped (no GSUB), Hebrew and the rest are not.
+    mixed_cps = cps("abc1,Ω→漢，") | set(range(0x0627, 0x0630)) | set(range(0x05D0, 0x05EB)) | {0x1F600}
+    mixed = build_font(tmp_path / "Mixed.ttf", "Mixed", "Regular", mixed_cps)
+    faces = [
+        face for name in ("A.ttf", "B.otf", "C.ttf", "V.ttf", "K.ttf", "T.ttc") for face in read_faces(font_dir / name)
+    ]
+    (mixed_face,) = read_faces(mixed)
+    assert mixed_face.unshaped and not mixed_face.unshaped >= mixed_face.codepoints
+    for face in [*faces, mixed_face]:
+        expected = group_counts(face.codepoints - face.unshaped)
+        assert group_counts_in_ranges(face.codepoint_ranges, face.unshaped) == expected
+        assert face.group_counts == expected
+        fallback = replace(face, group_counts=())  # FontFace.counts counts the ranges itself
+        assert tuple((g, n) for g, n in fallback.counts.items() if n) == expected
+    assert dict(mixed_face.group_counts)["hebrew"] == 0x05EB - 0x05D0
+    assert "arabic" not in dict(mixed_face.group_counts)
