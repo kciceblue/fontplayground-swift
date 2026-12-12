@@ -114,6 +114,28 @@ struct RecipeSuggestionTests {
         #expect(recipe.suggestions(in: catalog, analysis: beforeEdit).isEmpty)
     }
 
+    @Test func canonicalSpellingChangeInvalidatesMissingCharactersAndCachedSuggestions() {
+        let composedFace = fakeFace(cps("\u{e9}"), path: "composed.ttf", family: "Composed")
+        let decomposedFace = fakeFace(cps("e\u{301}"), path: "decomposed.ttf", family: "Decomposed")
+        let catalog = FaceCatalog([composedFace, decomposedFace])
+        func makeRecipe(_ sample: String) -> Recipe {
+            var recipe = Recipe()
+            recipe.add(composedFace)
+            recipe.setSampleText(sample)
+            return recipe
+        }
+        let first = makeRecipe("\u{e9}"), second = makeRecipe("e\u{301}")
+        let old = first.analyze(), fresh = second.analyze()
+        #expect(first.sampleText == second.sampleText)
+        #expect(old.missingSampleCharacters.isEmpty && !fresh.missingSampleCharacters.isEmpty)
+        #expect(second.analysisStage(from: first) == .sampleTextOnly)
+        #expect(second.analyze(reusing: old, from: first) == fresh)
+        let expected = second.suggestions(in: catalog)
+        #expect(expected == [decomposedFace])
+        #expect(second.suggestions(in: catalog, analysis: old) == expected)
+        #expect(first.suggestions(in: catalog, analysis: fresh).isEmpty)
+    }
+
     @Test func incrementalAnalysisRejectsMismatchedPreviousSnapshot() {
         var recipe = Recipe()
         recipe.add(TestFaces.a)
