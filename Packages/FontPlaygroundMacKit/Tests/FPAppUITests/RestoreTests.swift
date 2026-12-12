@@ -88,6 +88,37 @@ import Testing
         m.edit { $0.setFamily("Four") }; m.flushAutosave()
         #expect(m.notices.filter { $0.kind == .autosaveFailed }.count == 1)
     }
+    @Test func native7QuitDuringInitialScanRetriesOnlyThePendingRecipe() async throws {
+        let rig = try ShellRig(), paths = rig.services.paths
+        rig.probe.set(paths.legacyFolder, .directory)
+        try rig.temp.write(#"{"theme":"dark"}"#, to: paths.legacyFolder.appending(path: LegacyImport.settingsFileName))
+        try rig.temp.write(
+            #"{"materials":[{"path":"C:/Windows/Fonts/georgia.ttf","index":0}]}"#,
+            to: paths.legacyFolder.appending(path: LegacyImport.recipeFileName))
+        let first = AppModel(services: rig.services)
+        await first.start()
+        await shellEventually { await rig.catalog.refreshModes.count == 1 }
+        #expect(first.settings.value.legacyImportDone && first.settings.legacyRecipePending)
+        first.settings.update { $0.appearance = .light }
+        await first.stopCatalog()
+        first.prepareForTermination()
+        #expect(!FileManager.default.fileExists(atPath: paths.lastRecipe.path))
+        var services = rig.services
+        let catalog = ShellFakeCatalog()
+        services.catalog = catalog
+        let next = AppModel(services: services)
+        defer { next.prepareForTermination() }
+        await next.start()
+        await shellEventually { await catalog.refreshModes.count == 1 }
+        await catalog.finishRefresh(with: ShellSnapshot.make(faces: [ShellFaces.make("Georgia")]))
+        await shellEventually { next.launchPhase == .ready }
+        #expect(next.settings.value.appearance == .light)
+        #expect(next.recipe.materials.map(\.face.family) == ["Georgia"])
+        next.flushAutosave()
+        #expect(!next.settings.legacyRecipePending && next.settings.value.legacyImportDone)
+        #expect(FileManager.default.fileExists(atPath: paths.lastRecipe.path))
+    }
+
     @Test func legacyImportRunsOnce() async throws {
         let rig = try ShellRig(), paths = rig.services.paths; rig.probe.set(paths.legacyFolder, .directory)
         try rig.temp.write(

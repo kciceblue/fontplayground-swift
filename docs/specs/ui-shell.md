@@ -891,7 +891,7 @@ The live `QuitCoordinator` closures: `isBuilding = { model.isBuilding }`, `stopB
    - **(b)** Otherwise, if `!settings.value.legacyImportDone` and a folder exists at `paths.legacyFolder`:
      - Read `settings.json` from it, if present, and import it right away with `LegacyImport.settings(from:probe:)`. Apply the result with `settings.update` (appearance, extra folders, preview size, colour by font), call `system.applyAppearance`, and copy `previewPointSize` and `colourByFont` into the model. Post a `settingsIssues` notice naming `report.droppedFolders`, if any.
      - Read `forge_last.json`, if present, and keep its bytes as the pending legacy recipe.
-     - Set `legacyImportDone = true` right away, whatever happens (core.md WP-305 §4).
+     - Set `legacyImportDone = true` right away, whatever happens (core.md WP-305 §4). When the recipe bytes were read, record `legacyRecipePending` in preferences until the first native autosave succeeds or import reports an error. If quit interrupts the initial scan, reopen the original legacy recipe on the next launch without reapplying settings. An existing native recipe takes precedence.
      - If `settings.json` exists but could not be read, or its report says `readable == false`, post `importFailed`.
    - **(c)** Otherwise there is nothing to restore.
 3. **Loading fonts.** Set `launchPhase = .loadingFonts`.

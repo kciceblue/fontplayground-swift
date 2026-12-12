@@ -77,6 +77,7 @@ extension AppModel {
     private func readRestore() {
         let path = services.paths.lastRecipe
         if FileManager.default.fileExists(atPath: path.path) {
+            if settings.legacyRecipePending { settings.legacyRecipePending = false }
             do { pendingDocument = try RecipeDocument.decode(Data(contentsOf: path)) } catch {
                 let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX");
                 formatter.dateFormat = "yyyyMMdd-HHmmss"
@@ -96,6 +97,13 @@ extension AppModel {
                         kind: .damagedRecipe, text: ShellText.damaged(name: preserved.lastPathComponent),
                         revealURL: preserved))
             }
+            return
+        }
+        let recipeURL = services.paths.legacyFolder.appending(path: LegacyImport.recipeFileName)
+        if settings.legacyRecipePending {
+            // The preceding launch stopped before its first catalog was ready.
+            // Retry just the pending recipe, leaving the user's preferences alone.
+            readLegacyRecipe(at: recipeURL)
             return
         }
         guard !settings.value.legacyImportDone,
@@ -123,13 +131,19 @@ extension AppModel {
                 postNotice(AppNotice(kind: .importFailed, text: ShellText.importFailed))
             }
         }
-        let recipeURL = services.paths.legacyFolder.appending(path: LegacyImport.recipeFileName)
         if FileManager.default.fileExists(atPath: recipeURL.path) {
-            do { pendingLegacy = try Data(contentsOf: recipeURL) } catch {
-                postNotice(AppNotice(kind: .importFailed, text: ShellText.importFailed))
-            }
+            readLegacyRecipe(at: recipeURL)
         }
         settings.update { $0.legacyImportDone = true }
+    }
+    private func readLegacyRecipe(at url: URL) {
+        do {
+            pendingLegacy = try Data(contentsOf: url)
+            settings.legacyRecipePending = true
+        } catch {
+            settings.legacyRecipePending = false
+            postNotice(AppNotice(kind: .importFailed, text: ShellText.importFailed))
+        }
     }
     func firstRefreshFinished(_ snapshot: CatalogSnapshot, refreshFailed: Bool) {
         receiveSnapshot(snapshot)
@@ -150,6 +164,7 @@ extension AppModel {
                 }
                 postNotice(AppNotice(kind: .imported, text: ShellText.imported))
             } else {
+                settings.legacyRecipePending = false
                 postNotice(AppNotice(kind: .importFailed, text: ShellText.importFailed))
             }
         } else if legacySettingsImported {
@@ -249,7 +264,10 @@ extension AppModel {
         autosaveTask?.cancel(); autosaveTask = nil
         guard autosavePending, launchPhase == .ready else { return }
         autosavePending = false
-        do { try services.writeFile(RecipeDocument(recipe: recipe).encoded(), services.paths.lastRecipe) } catch {
+        do {
+            try services.writeFile(RecipeDocument(recipe: recipe).encoded(), services.paths.lastRecipe)
+            if settings.legacyRecipePending { settings.legacyRecipePending = false }
+        } catch {
             AppLog.app.error("Couldn't save recipe: \(error.localizedDescription, privacy: .public)")
             if !autosaveFailureReported {
                 autosaveFailureReported = true;

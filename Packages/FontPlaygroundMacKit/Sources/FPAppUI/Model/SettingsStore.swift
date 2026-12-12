@@ -14,6 +14,17 @@ import Observation
             if oldValue != showAllScriptGroups { defaults.set(showAllScriptGroups, forKey: "showAllScriptGroups") }
         }
     }
+    /// Settings migrate immediately, but resolving a legacy recipe needs the first scan.
+    var legacyRecipePending: Bool {
+        get { defaults.bool(forKey: "legacyRecipePending") }
+        set {
+            if newValue {
+                defaults.set(true, forKey: "legacyRecipePending")
+            } else {
+                defaults.removeObject(forKey: "legacyRecipePending")
+            }
+        }
+    }
     /// Set once the one-time donation offer has been shown; never cleared, so it can't show twice.
     public var donationOffered: Bool {
         didSet { if oldValue != donationOffered { defaults.set(donationOffered, forKey: "donationOffered") } }
