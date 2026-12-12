@@ -213,6 +213,49 @@ extension InstallationIntegration {
             #expect(calls.withLock { $0 } == 2)
         }
 
+        @Test func missingDisabledPathReturningOutsideRootsInvalidatesWarmIndex() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = try f.source()
+            let moved = file.deletingLastPathComponent().appendingPathComponent("moved")
+            let registry = DisabledRegistry(
+                face: .init(
+                    postscriptName: f.query.postscriptName, path: file.path, priority: 1, enabled: false))
+            let index = FontNameIndex(source: .init(registry: registry, folders: [], userFontsFolder: f.fonts))
+            #expect(try index.entries().first?.postscriptName == f.query.postscriptName)
+            try FileManager.default.moveItem(at: file, to: moved)
+            #expect(try index.entries().isEmpty)
+            try FileManager.default.moveItem(at: moved, to: file)
+            #expect(try index.entries().first?.postscriptName == f.query.postscriptName)
+        }
+
+        @Test(arguments: [false, true]) func incompletePostScriptDescriptorsReportTheFile(emptyName: Bool) throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = try f.source()
+            let registry = FakeRegistry()
+            registry.files = [.init(path: file.path, postscriptNames: [f.query.postscriptName])]
+            if !emptyName {
+                registry.faces = [.init(postscriptName: "Second", path: file.path, priority: 1, enabled: false)]
+            }
+            let reads = OSAllocatedUnfairLock(initialState: 0)
+            let source = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                reads.withLock { $0 += 1 }
+                var read = SystemFontNameSource.extractEntries(at: url, domain: domain)
+                if emptyName {
+                    for i in read.entries.indices { read.entries[i].postscriptName = "" }
+                }
+                return read
+            }
+            do {
+                _ = try source.nameEntries()
+                Issue.record("An incomplete registration was accepted")
+            } catch InstallError.fileSystem(let operation, let message) {
+                #expect(operation == "read")
+                #expect(message.contains(file.lastPathComponent))
+            }
+            #expect(reads.withLock { $0 } == 2)
+        }
+
         @Test func failedRetryCannotResurrectThePreviousWarmIndex() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let file = f.fonts.appendingPathComponent("folder-only.ttf")

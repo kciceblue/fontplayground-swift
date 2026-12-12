@@ -5,14 +5,14 @@ final class FontNameIndex: Sendable {
     private struct State: Sendable {
         var generation: UInt64 = 0
         var fingerprint: SystemFontNameSource.Fingerprint?
-        var extraStamps: [String: InstallerFileStat] = [:]
+        var extraStamps: [String: InstallerFileStat?] = [:]
         var entries: [FontNameEntry] = []
         var fileCache: [InstallerFileStat.Identity: SystemFontNameSource.CachedFontFile] = [:]
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let source: SystemFontNameSource
     init(source: SystemFontNameSource) { self.source = source }
-    private func matches(_ fingerprint: SystemFontNameSource.Fingerprint, extraStamps: [String: InstallerFileStat])
+    private func matches(_ fingerprint: SystemFontNameSource.Fingerprint, extraStamps: [String: InstallerFileStat?])
         -> Bool
     {
         source.fingerprint() == fingerprint && extraStamps.allSatisfy { InstallerFileStat($0.key) == $0.value }
@@ -39,7 +39,8 @@ final class FontNameIndex: Sendable {
                     current.extraStamps = [:]
                 }
                 if !retried { retried = true; continue }
-                throw InstallError.fileSystem(operation: "stat", message: String(cString: strerror(EAGAIN)))
+                if let failure = rebuilt.readFailure { throw failure }
+                throw InstallError.fileSystem(operation: "read", message: String(cString: strerror(EAGAIN)))
             }
             let published = state.withLock { current in
                 guard current.generation == snapshot.generation else { return false }

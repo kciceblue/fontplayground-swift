@@ -87,7 +87,9 @@ struct NameTableTests {
                 try NameTable.conflictNameKeys(in: data, fold: SystemFontNameSource.fold)
             }
         }
-        let empty = table([valid, .init(name: 4, bytes: Data()), .init(platform: 2, bytes: Data([65]))])
+        let empty = table([
+            valid, .init(name: 4, bytes: Data(), offset: 0xFFFF), .init(platform: 2, bytes: Data([65]), offset: 0xFFFF),
+        ])
         #expect(try NameTable.conflictNameKeys(in: empty, fold: SystemFontNameSource.fold).families == ["a"])
     }
 

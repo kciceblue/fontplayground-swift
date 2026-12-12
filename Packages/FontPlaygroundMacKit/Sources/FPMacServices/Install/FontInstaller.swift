@@ -81,8 +81,12 @@ public actor FontInstaller: FontInstalling {
     }
     private func conflict(for query: InstallQuery, manifest: InstallManifest) throws -> InstallConflict {
         try validateQuery(query)
+        let entries: [FontNameEntry]
+        do { entries = try index.entries() + (extraNames?.nameEntries() ?? []) } catch {
+            throw mapped(error, operation: "read")
+        }
         return ConflictChecker.decide(
-            query: query, entries: try index.entries() + (extraNames?.nameEntries() ?? []),
+            query: query, entries: entries,
             ours: { ours($0, manifest: manifest) }, fileExists: { FileManager.default.fileExists(atPath: $0) })
     }
     public func conflict(for query: InstallQuery) throws -> InstallConflict {

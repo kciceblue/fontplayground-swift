@@ -55,10 +55,6 @@ public struct NameTable: Sendable {
                 let nameID = UInt16(word(offset + 6))
                 guard includeNameID(nameID) else { continue }
                 let start = base + word(offset + 10); let length = word(offset + 8)
-                guard start <= count, length <= count - start else {
-                    if requireComplete { throw NameTableError.malformed }
-                    continue
-                }
                 let platform = word(offset); let encoding = word(offset + 2)
                 let stringEncoding: String.Encoding
                 if platform == 0 || (platform == 3 && (encoding == 0 || encoding == 1 || encoding == 10)) {
@@ -78,8 +74,12 @@ public struct NameTable: Sendable {
                 } else {
                     continue
                 }
-                let sliceStart = dataStart + start
                 guard length > 0 else { continue }
+                guard start <= count, length <= count - start else {
+                    if requireComplete { throw NameTableError.malformed }
+                    continue
+                }
+                let sliceStart = dataStart + start
                 if requireComplete && stringEncoding == .utf16BigEndian && !length.isMultiple(of: 2) {
                     throw NameTableError.malformed
                 }
