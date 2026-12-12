@@ -305,6 +305,34 @@ extension InstallationIntegration {
             #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
         }
 
+        @Test(arguments: [false, true]) func namelessRegisteredFilesStillRequireSuccessfulReads(enabled: Bool) throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = f.root.appendingPathComponent("nameless")
+            try Data("unknown".utf8).write(to: file, options: .atomic)
+            let registry = FakeRegistry()
+            registry.faces = [.init(postscriptName: "", path: file.path, priority: 1, enabled: enabled)]
+            let source = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts) { _, _ in
+                ([], false)
+            }
+            #expect(throws: InstallError.self) { try source.nameEntries() }
+        }
+
+        @Test func changingRegistrationDuringIncompleteRetryUsesTransientError() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = try f.source()
+            let registry = FakeRegistry()
+            registry.files = [.init(path: file.path, postscriptNames: ["One"])]
+            let source = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                let next = registry.files.first?.postscriptNames == ["One"] ? "Two" : "Three"
+                registry.files = [.init(path: file.path, postscriptNames: [next])]
+                return SystemFontNameSource.extractEntries(at: url, domain: domain)
+            }
+            #expect(throws: InstallError.fileSystem(operation: "read", message: String(cString: strerror(EAGAIN)))) {
+                try source.nameEntries()
+            }
+        }
+
         @Test func failedRetryCannotResurrectThePreviousWarmIndex() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let file = f.fonts.appendingPathComponent("folder-only.ttf")

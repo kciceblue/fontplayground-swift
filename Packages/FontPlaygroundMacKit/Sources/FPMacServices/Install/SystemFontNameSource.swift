@@ -322,9 +322,11 @@ public struct SystemFontNameSource: FontNameSource {
             names[key, default: []].formUnion(file.postscriptNames.filter { !$0.isEmpty })
         }
         for face in faces {
-            if let path = face.path, !face.postscriptName.isEmpty {
-                names[Data(path.utf8), default: []].insert(face.postscriptName)
-            }
+            guard let path = face.path else { continue }
+            let key = Data(path.utf8)
+            // A registered path is evidence of a font even when CoreText lacks its name.
+            if names[key] == nil { names[key] = [] }
+            if !face.postscriptName.isEmpty { names[key]?.insert(face.postscriptName) }
         }
         let roots = (folders.map(\.0) + [userFontsFolder]).map { InstallerFileStat($0.path) }
         return .init(stamps: stamps, names: names, roots: roots, disabledFaces: Set(faces.filter { !$0.enabled }))

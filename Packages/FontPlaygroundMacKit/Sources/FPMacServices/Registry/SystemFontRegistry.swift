@@ -130,9 +130,7 @@ extension CoreTextFontRegistry: NameRegistrationSource {
                 enabled.append(descriptor)
                 continue
             }
-            guard let name = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String else {
-                continue
-            }
+            let name = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String ?? ""
             let url = CTFontDescriptorCopyAttribute(descriptor, kCTFontURLAttribute) as? URL
             disabled.append(
                 .init(

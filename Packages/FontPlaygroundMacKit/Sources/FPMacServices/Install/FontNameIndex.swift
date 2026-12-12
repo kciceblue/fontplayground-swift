@@ -29,7 +29,8 @@ final class FontNameIndex: Sendable {
             let rebuilt = source.buildSnapshot(reusing: retried ? [:] : snapshot.fileCache)
             // Retry enumeration and fingerprinting together. A stamp from an earlier attempt can
             // falsely validate a different set of registered files.
-            guard rebuilt.stable, matches(rebuilt.fingerprint, extraStamps: rebuilt.extraStamps) else {
+            let consistent = matches(rebuilt.fingerprint, extraStamps: rebuilt.extraStamps)
+            guard rebuilt.stable, consistent else {
                 // A later call can see the old registry fingerprint again. Do not let that
                 // resurrect rejected names or overwrite another caller's newer publication.
                 state.withLock { current in
@@ -40,7 +41,7 @@ final class FontNameIndex: Sendable {
                     current.extraStamps = [:]
                 }
                 if !retried { retried = true; continue }
-                if let failure = rebuilt.readFailure { throw failure }
+                if consistent, let failure = rebuilt.readFailure { throw failure }
                 throw InstallError.fileSystem(operation: "read", message: String(cString: strerror(EAGAIN)))
             }
             let published = state.withLock { current in
