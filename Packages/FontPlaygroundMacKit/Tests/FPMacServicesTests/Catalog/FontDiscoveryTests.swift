@@ -92,15 +92,41 @@ struct FontDiscoveryTests {
         let trigger = try f.stub("trigger.txt")
         f.registry.files = [.init(path: file.path, postscriptNames: ["Original"])]
         let normal = FontDiscovery(registry: f.registry, configuration: f.configuration)
-        let baseline = normal.discover(extraFolders: [f.fonts]).changeFingerprint
+        let baseline = normal.baseline(extraFolders: [f.fonts]).fingerprint
         let changing = FontDiscovery(registry: f.registry, configuration: f.configuration) { path in
             if path == trigger.path {
                 do { try Data([0, 1, 0, 0, 1]).write(to: file, options: .atomic) } catch { Issue.record(error) }
             }
             return FolderWalker.defaultStat(path)
         }
-        #expect(changing.discover(extraFolders: [f.fonts]).changeFingerprint == baseline)
-        #expect(normal.discover(extraFolders: [f.fonts]).changeFingerprint != baseline)
+        let captured = changing.baseline(extraFolders: [f.fonts])
+        let result = changing.discover(extraFolders: [f.fonts], registrySnapshot: captured.snapshot)
+        #expect(captured.fingerprint == baseline)
+        #expect(result.files.first?.stamp == DiscoveredFileStamp(file.path))
+        #expect(normal.baseline(extraFolders: [f.fonts]).fingerprint != baseline)
+    }
+
+    @Test func externalTargetsCanDivergeBeforeDeduplication() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf", in: f.root)
+        let b = f.root.appendingPathComponent("B.ttf")
+        try FileManager.default.linkItem(at: a, to: b)
+        try FileManager.default.createDirectory(at: f.fonts, withIntermediateDirectories: true)
+        for url in [a, b] {
+            try FileManager.default.createSymbolicLink(
+                at: f.fonts.appendingPathComponent(url.lastPathComponent), withDestinationURL: url)
+        }
+        let later = f.root.appendingPathComponent("Later")
+        let trigger = try f.stub("trigger.txt", in: later)
+        let discovery = FontDiscovery(registry: f.registry, configuration: f.configuration) { path in
+            if path == trigger.path {
+                do { try Data([0, 1, 0, 0, 1]).write(to: b, options: .atomic) } catch { Issue.record(error) }
+            }
+            return FolderWalker.defaultStat(path)
+        }
+        let result = discovery.discover(extraFolders: [f.fonts, later])
+        #expect(result.files.count == 2)
+        #expect(result.files.map(\.stamp) == [a, b].compactMap { DiscoveredFileStamp($0.path) })
     }
 
     @Test func discoverStatsEachUniqueFontFileAtMostOnceAndPopulatesRegistryIdentities() throws {
@@ -133,7 +159,7 @@ struct FontDiscoveryTests {
         #expect(result.registryIdentities[outside.path]?.identity == DiscoveredFileStamp(outside.path)?.identity)
         #expect(result.registryIdentities[disabled.path]?.identity == DiscoveredFileStamp(disabled.path)?.identity)
         #expect(result.registryIdentities[missingPath] == .missing)
-        #expect(!result.changeFingerprint.isEmpty)
+        #expect(!discovery.baseline(extraFolders: [f.fonts]).fingerprint.isEmpty)
     }
 }
 

@@ -61,7 +61,7 @@ struct FolderWalkerTests {
                 if case .folderUnreadable(deep, _) = $0 { return true }; return false
             })
     }
-    @Test func walkStatsEachDirectoryAndFileAtMostOnceAndReturnsStamps() throws {
+    @Test func walkStatsDirectoriesOnceAndDefersRegularFontStamps() throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf")
         let b = try f.stub("sub/B.otf")
@@ -71,13 +71,13 @@ struct FolderWalkerTests {
             f.fonts, reportMissingRoot: true)
         #expect(result.files == [a, b, c])
         #expect(result.rootStamp == DiscoveredFileStamp(f.fonts.path))
-        for entry in result.stampedFiles {
-            #expect(entry.stamp == DiscoveredFileStamp(entry.url.path))
-        }
         let sub = f.fonts.appendingPathComponent("sub").path
         let nested = f.fonts.appendingPathComponent("sub/nested").path
-        for path in [f.fonts.path, sub, nested, a.path, b.path, c.path] {
+        for path in [f.fonts.path, sub, nested] {
             #expect(counter.count(for: path) == 1)
+        }
+        for path in [a.path, b.path, c.path] {
+            #expect(counter.count(for: path) == 0)
         }
     }
 

@@ -610,6 +610,23 @@ struct CatalogStoreTests {
         #expect(refreshed.issues.contains(.unreadable(path: link.path, code: "not_found", message: "File not found.")))
     }
 
+    @Test func installRevalidatesAliasThatPreviouslyNamedAnUnrelatedFile() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let alias = f.root.appendingPathComponent("Alias.ttf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: a)
+        f.registry.files = [a, b].map { .init(path: $0.path, postscriptNames: []) }
+        f.registry.faces = [.init(postscriptName: "Stub-B", path: alias.path, priority: 100, enabled: false)]
+        let store = await f.store()
+        #expect(try await store.refresh(.incremental).counts.disabledFaces == 0)
+        try FileManager.default.removeItem(at: alias)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: b)
+        let installed = try await store.noteInstalled(b)
+        #expect(installed.counts.disabledFaces == 1 && installed.counts.files == 2)
+        let face = try #require(installed.face(postscriptName: "Stub-B"))
+        #expect(installed.annotations[face.key]?.disabledInFontBook == true)
+    }
+
     @Test func successfulRescanRevalidatesRetargetedRegistryAlias() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
@@ -713,7 +730,7 @@ struct CatalogStoreTests {
         #expect(warm.faces.count == 120)
         #expect(f.registry.calls == ["files", "faces", "menu"])
         #expect(fallbackCounter.total == 0)
-        // One shared discovery stamp, then one fresh check immediately before a cache hit.
+        // One notification baseline and one post-walk validation before deduplication.
         for file in files { #expect(statCounter.count(for: file.path) == 2) }
 
         statCounter.reset()
@@ -737,8 +754,8 @@ struct CatalogStoreTests {
         )
         #expect(f.registry.calls == ["files", "faces", "menu"])
         #expect(fallbackCounter.total == 0)
-        for file in files { #expect(statCounter.count(for: file.path) == 2) }
-        #expect(statCounter.count(for: added.path) == 1)
+        // The helper suspended. All registry paths get one additional reconciliation.
+        for file in files + [added] { #expect(statCounter.count(for: file.path) == 3) }
     }
 }
 

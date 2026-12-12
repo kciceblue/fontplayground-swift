@@ -12,17 +12,14 @@ public actor CatalogStore: FontCataloging {
         var menuVisible: Set<String> = []
         var registeredFaces: [RegisteredFaceInfo] = []
         var registryIdentities: [String: CachedFileIdentity] = [:]
-        mutating func refreshIdentities(paths: Set<String>, installed: DiscoveredFile? = nil) {
-            var oldIDs = Set(paths.compactMap { registryIdentities[$0]?.identity })
-            for file in files where paths.contains(file.path) || !paths.isDisjoint(with: file.alternatePaths) {
-                oldIDs.insert(file.stamp.identity)
-            }
-            for (path, cached) in registryIdentities {
-                if let installed, path == installed.path {
-                    registryIdentities[path] = .found(installed.stamp.identity)
-                } else if paths.contains(path) || cached.identity.map(oldIDs.contains) == true || cached == .missing {
-                    // Aliases can follow a replaced path or keep pointing at the old inode.
-                    registryIdentities[path] = DiscoveredFileStamp(path).map { .found($0.identity) } ?? .missing
+        mutating func refreshIdentities(using statPath: FolderWalker.StatFunction) {
+            // A registry alias can retarget independently of the edited file. Reconcile once
+            // per distinct path at a mutation or scan boundary, never per face or progress tick.
+            for path in registryIdentities.keys {
+                if case .regular(let stamp) = statPath(path) {
+                    registryIdentities[path] = .found(stamp.identity)
+                } else {
+                    registryIdentities[path] = .missing
                 }
             }
         }
@@ -41,10 +38,7 @@ public actor CatalogStore: FontCataloging {
                 })
         }
     }
-    private struct PrefetchedDiscovery: Sendable {
-        var snapshot: RegistrySnapshot
-        var statCache: PathStatCache
-    }
+    private typealias PrefetchedDiscovery = FontDiscovery.Baseline
     private struct BatchResult: Sendable {
         var files: [DiscoveredFile]
         var faces: [String: [FaceRecord]] = [:]
@@ -209,34 +203,19 @@ public actor CatalogStore: FontCataloging {
         var completed: [DiscoveredFile] = []
         do {
             try await loadCache(); oldCache = cache; try Task.checkCancellation()
-            let discovery = FontDiscovery(registry: registry, configuration: configuration, statPath: statPath)
-                .discover(
-                    extraFolders: folders, registrySnapshot: prefetched?.snapshot, statCache: prefetched?.statCache)
+            let source = FontDiscovery(registry: registry, configuration: configuration, statPath: statPath)
+            let baseline = prefetched ?? source.baseline(extraFolders: folders)
+            let discovery = source.discover(extraFolders: folders, registrySnapshot: baseline.snapshot)
             working = Working(
                 files: [], skipped: discovery.skipped, folderIssues: discovery.issues,
                 menuVisible: discovery.menuVisible, registeredFaces: discovery.registeredFaces,
                 registryIdentities: discovery.registryIdentities)
             var misses: [DiscoveredFile] = []
-            for var file in discovery.files {
+            for file in discovery.files {
                 if mode == .incremental, let hit = cache?.hit(file) {
-                    // An in-place write or an external symlink target change leaves the
-                    // containing directory untouched. Validate at the point of reuse.
-                    switch statPath(file.path) {
-                    case .regular(let current):
-                        if current == file.stamp {
-                            working.files.append(file); working.faces[file.path] = hit.faces
-                            working.errors[file.path] = hit.error
-                            continue
-                        }
-                        file.stamp = current
-                    case .failed(let status, let code):
-                        working.folderIssues.append(
-                            FontDiscovery.discoveryFailure(file.path, status: status, errno: code))
-                        continue
-                    case .directory, .other:
-                        working.folderIssues.append(FontDiscovery.discoveryFailure(file.path, status: 0, errno: 0))
-                        continue
-                    }
+                    working.files.append(file); working.faces[file.path] = hit.faces
+                    working.errors[file.path] = hit.error
+                    continue
                 }
                 switch FontDiscovery.probeFormat(file.path) {
                 case .sfnt:
@@ -292,10 +271,7 @@ public actor CatalogStore: FontCataloging {
             try Task.checkCancellation()
             let paths = Set(working.files.map(\.path))
             cache?.prune(keeping: paths)
-            // Scanning can suspend for seconds. A registry alias may have changed targets
-            // since discovery. A hit-only refresh already checked each primary path above.
-            let registryPaths = Set(working.registryIdentities.keys)
-            working.refreshIdentities(paths: misses.isEmpty ? registryPaths.subtracting(paths) : registryPaths)
+            if !misses.isEmpty { working.refreshIdentities(using: statPath) }
             let final = buildSnapshot(complete: true, activity: .idle)
             if !misses.isEmpty {
                 // AC-401-14: subscribers need a terminal N/N tick even when a single batch finishes immediately.
@@ -306,7 +282,7 @@ public actor CatalogStore: FontCataloging {
             }
             publish(final)
             if cache?.isDirty == true { saveCache() }
-            lastFingerprint = discovery.changeFingerprint
+            lastFingerprint = baseline.fingerprint
             return snapshot
         } catch is CancellationError {
             // Keep the previous catalog visible and add only fully completed batches, but describe the system as this
@@ -318,7 +294,7 @@ public actor CatalogStore: FontCataloging {
             working.registryIdentities = partial.registryIdentities
             // A file can change while a batch is blocked. Compare retained records to the current
             // target of each registry path, including aliases of the path chosen by discovery.
-            working.refreshIdentities(paths: Set(working.registryIdentities.keys))
+            working.refreshIdentities(using: statPath)
             for file in completed {
                 working.files.removeAll { $0.path == file.path || $0.stamp.identity == file.stamp.identity }
                 working.files.append(file)
@@ -416,12 +392,13 @@ public actor CatalogStore: FontCataloging {
         }
         // Discovery may retain a registry symlink instead of this path. Follow it again: a
         // symlink follows a replacement, whereas a hard link can still name the old file.
+        working.refreshIdentities(using: statPath)
         let replaced = Set(
             working.files.filter { old in
                 old.stamp.identity == stamp.identity || old.path == path
-                    || (old.alternatePaths.contains(path) && DiscoveredFileStamp(old.path)?.identity == stamp.identity)
+                    || working.registryIdentities[old.path]?.identity == stamp.identity
+                    || (old.alternatePaths.contains(path) && statPath(old.path).stamp?.identity == stamp.identity)
             }.map(\.path))
-        working.refreshIdentities(paths: replaced.union([path]), installed: file)
         working.files.removeAll { replaced.contains($0.path) }
         cache?.removeValues(forKeys: replaced.subtracting([path]))
         // Review L4: the same file found earlier under another path must not leave that path's records behind.
@@ -439,10 +416,10 @@ public actor CatalogStore: FontCataloging {
         let path = fileURL.standardizedFileURL.path, identity = DiscoveredFileStamp(fileURL.path)?.identity
         let removed = working.files.filter { old in
             old.path == path || old.stamp.identity == identity
-                || (old.alternatePaths.contains(path) && DiscoveredFileStamp(old.path) == nil)
+                || (old.alternatePaths.contains(path) && statPath(old.path).stamp == nil)
         }
         let paths = Set(removed.map(\.path))
-        working.refreshIdentities(paths: paths.union([path]))
+        working.refreshIdentities(using: statPath)
         working.files.removeAll { paths.contains($0.path) }
         for key in paths {
             working.faces.removeValue(forKey: key); working.errors.removeValue(forKey: key)
@@ -469,14 +446,10 @@ public actor CatalogStore: FontCataloging {
     }
     private func refreshForChange(_ generation: Int) async {
         guard generation == changeGeneration else { return }
-        let snapshot = registry.registrySnapshot()
-        let statCache = PathStatCache(statPath: statPath)
-        let fingerprint = FontDiscovery.computeFingerprint(
-            paths: snapshot.fingerprintPaths, disabledNames: snapshot.disabledNames,
-            folders: configuration.standardFolders + folders,
-            stampForPath: { statCache.stat($0).stamp })
-        guard fingerprint != lastFingerprint else { return }
-        do { _ = try await refresh(.incremental, prefetched: .init(snapshot: snapshot, statCache: statCache)) } catch {
+        let baseline = FontDiscovery(registry: registry, configuration: configuration, statPath: statPath)
+            .baseline(extraFolders: folders)
+        guard baseline.fingerprint != lastFingerprint else { return }
+        do { _ = try await refresh(.incremental, prefetched: baseline) } catch {
             NSLog("Catalog refresh failed: %@", String(describing: error))
         }
     }

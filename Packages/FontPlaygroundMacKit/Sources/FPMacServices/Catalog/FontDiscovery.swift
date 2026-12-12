@@ -12,22 +12,14 @@ enum CachedFileIdentity: Hashable, Sendable {
         }
     }
 }
-final class PathStatCache: @unchecked Sendable {
-    private let lock = NSLock()
-    private let statPath: FolderWalker.StatFunction
+private final class PathStatCache {
+    let statPath: FolderWalker.StatFunction
     private var entries: [String: PathStatResult] = [:]
-    init(statPath: @escaping FolderWalker.StatFunction = FolderWalker.defaultStat) {
-        self.statPath = statPath
-    }
-    func invalidate(_ paths: Set<String>) {
-        lock.withLock {
-            for path in paths { entries.removeValue(forKey: path) }
-        }
-    }
+    init(statPath: @escaping FolderWalker.StatFunction) { self.statPath = statPath }
     func stat(_ path: String) -> PathStatResult {
-        if let cached = lock.withLock({ entries[path] }) { return cached }
+        if let cached = entries[path] { return cached }
         let value = statPath(path)
-        lock.withLock { entries[path] = value }
+        entries[path] = value
         return value
     }
 }
@@ -45,64 +37,47 @@ struct DiscoveryResult: Sendable {
     var registeredFaces: [RegisteredFaceInfo] = []
     var menuVisible: Set<String> = []
     var registryIdentities: [String: CachedFileIdentity] = [:]
-    var changeFingerprint: String = ""
 }
 struct FontDiscovery: Sendable {
     let registry: any SystemFontRegistry
     let configuration: CatalogConfiguration
     var statPath: FolderWalker.StatFunction = FolderWalker.defaultStat
-    func discover(
-        extraFolders: [URL], registrySnapshot: RegistrySnapshot? = nil, statCache: PathStatCache? = nil
-    ) -> DiscoveryResult {
+    struct Baseline: Sendable {
+        let snapshot: RegistrySnapshot
+        let fingerprint: String
+    }
+    func baseline(extraFolders: [URL]) -> Baseline {
+        let snapshot = registry.registrySnapshot()
+        let fingerprint = Self.computeFingerprint(
+            paths: snapshot.fingerprintPaths, disabledNames: snapshot.disabledNames,
+            folders: configuration.standardFolders + extraFolders, stampForPath: { statPath($0).stamp })
+        return .init(snapshot: snapshot, fingerprint: fingerprint)
+    }
+    func discover(extraFolders: [URL], registrySnapshot: RegistrySnapshot? = nil) -> DiscoveryResult {
         let snapshot = registrySnapshot ?? registry.registrySnapshot()
-        let cache = statCache ?? PathStatCache(statPath: statPath)
         var result = DiscoveryResult(registeredFaces: snapshot.registeredFaces, menuVisible: snapshot.menuVisible)
-        var candidates: [(url: URL, names: [String], walkedStamp: DiscoveredFileStamp?)] = snapshot.registeredFontFiles
-            .map {
-                (URL(fileURLWithPath: $0.path), $0.postscriptNames, nil)
-            }
+        var candidates: [(url: URL, names: [String], registered: Bool)] = snapshot.registeredFontFiles
+            .map { (URL(fileURLWithPath: $0.path), $0.postscriptNames, true) }
         candidates += snapshot.registeredFaces.filter { !$0.enabled }.compactMap { face in
-            face.path.map { (URL(fileURLWithPath: $0), [], nil) }
+            face.path.map { (URL(fileURLWithPath: $0), [], true) }
         }
-        let allFolders = configuration.standardFolders + extraFolders
-        // The notification baseline belongs to this enumeration. Later file changes must
-        // still compare different, even if we see their new stamps during the walk.
-        result.changeFingerprint = Self.computeFingerprint(
-            paths: snapshot.fingerprintPaths, disabledNames: snapshot.disabledNames, folders: allFolders,
-            stampForPath: { cache.stat($0).stamp })
-        // A mixed folder may have millions of unrelated files. Retain only stamps another pass will need.
-        let reused = Set(
-            candidates.map { $0.url.path } + snapshot.registeredFaces.compactMap(\.path) + allFolders.map(\.path))
-        let walker = FolderWalker(homeDirectory: configuration.homeDirectory) { path in
-            reused.contains(path) ? cache.stat(path) : statPath(path)
-        }
-        var fontDirectories: [String: DiscoveredFileStamp] = [:]
+        let walker = FolderWalker(homeDirectory: configuration.homeDirectory, statPath: statPath)
         for (folder, report) in configuration.standardFolders.map({ ($0, false) }) + extraFolders.map({ ($0, true) }) {
             let walked = walker.walk(folder, reportMissingRoot: report)
-            fontDirectories.merge(walked.fontDirectories) { first, _ in first }
-            candidates += walked.stampedFiles.map { ($0.url, [], $0.stamp) }
+            candidates += walked.files.map { ($0, [], false) }
             result.skipped += walked.skipped.map { ($0.url.path, $0.reason) }
             result.issues += walked.issues
         }
-        // Earlier roots can change during a long walk. Revalidate only affected paths, including
-        // their registry entries, before trusting a cached stamp for a file that may be gone.
-        let changed = Set(fontDirectories.compactMap { path, stamp in statPath(path).stamp != stamp ? path : nil })
-        var invalidated: Set<String> = []
-        if !changed.isEmpty {
-            for candidate in candidates where changed.contains(candidate.url.deletingLastPathComponent().path) {
-                invalidated.insert(candidate.url.path)
-            }
-            cache.invalidate(invalidated)
-        }
+        // The registry baseline predates the walk. Resolve all spellings again at the same
+        // point in time, before deduplication, so two aliases can legitimately diverge.
+        let cache = PathStatCache(statPath: statPath)
         var registeredIDs: Set<DiscoveredFileStamp.Identity> = []
         var positions: [DiscoveredFileStamp.Identity: Int] = [:]
         var locations: [String: Bool] = [:]
         var failed: Set<String> = []
         for candidate in candidates {
             let path = candidate.url.path
-            let outcome =
-                invalidated.contains(path)
-                ? cache.stat(path) : candidate.walkedStamp.map(PathStatResult.regular) ?? cache.stat(path)
+            let outcome = cache.stat(path)
             guard case .regular(let stamp) = outcome else {
                 // A listed path can vanish, lose access or stop being a file before this stat; a refresh must say
                 // so rather than prune its faces silently.
@@ -118,7 +93,7 @@ struct FontDiscovery: Sendable {
                 }
                 continue
             }
-            if candidate.walkedStamp == nil { registeredIDs.insert(stamp.identity) }
+            if candidate.registered { registeredIDs.insert(stamp.identity) }
             if let index = positions[stamp.identity] {
                 if result.files[index].path != path { result.files[index].alternatePaths.insert(path) }
                 var seen = Set(result.files[index].registeredPostscriptNames)

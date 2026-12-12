@@ -45,14 +45,8 @@ enum PathStatResult: Sendable {
         }
     }
 }
-struct WalkedFile: Hashable, Sendable {
-    var url: URL
-    var stamp: DiscoveredFileStamp
-}
 struct WalkResult: Sendable {
-    var stampedFiles: [WalkedFile] = []
-    var fontDirectories: [String: DiscoveredFileStamp] = [:]
-    var files: [URL] { stampedFiles.map(\.url) }
+    var files: [URL] = []
     var rootStamp: DiscoveredFileStamp? = nil
     var skipped: [(url: URL, reason: SkipReason)] = []
     var issues: [CatalogIssue] = []
@@ -136,25 +130,30 @@ struct FolderWalker: Sendable {
                 return
             }
             defer { closedir(handle) }
-            var names: [String] = []
+            var names: [(name: String, regular: Bool)] = []
             errno = 0
             while let entry = readdir(handle) {
                 let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
                     String(cString: bytes.baseAddress!.assumingMemoryBound(to: CChar.self))
                 }
-                if name != "." && name != ".." { names.append(name) }
+                if name != "." && name != ".." { names.append((name, entry.pointee.d_type == DT_REG)) }
                 errno = 0
             }
             if errno != 0 {
                 result.issues.append(
                     .folderUnreadable(folder: directory.path, message: String(cString: strerror(errno))))
             }
-            for name in names.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) {
+            for (name, regular) in names.sorted(by: { $0.name.utf8.lexicographicallyPrecedes($1.name.utf8) }) {
                 let url = directory.appendingPathComponent(name)
                 if name.hasPrefix("._") { result.skipped.append((url, .appleDouble)); continue }
-                let entryStat = statPath(url.path)
                 let ext = url.pathExtension.lowercased()
-                switch entryStat {
+                // POSIX directory entries can identify regular fonts without stat. Defer their
+                // stamp until every root has been enumerated. Follow links and unknown types now.
+                if regular && !name.hasPrefix(".") && MacServicesConstants.fontExtensions.contains(ext) {
+                    result.files.append(url)
+                    continue
+                }
+                switch statPath(url.path) {
                 case .failed(_, let code):
                     statFailed(url.path, code)
                     continue
@@ -164,7 +163,7 @@ struct FolderWalker: Sendable {
                         (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) != true
                     else { continue }
                     descend(url, stamp: entryStamp, depth: depth + 1)
-                case .regular(let entryStamp):
+                case .regular:
                     if name.hasPrefix(".") {
                         if MacServicesConstants.fontExtensions.contains(ext) {
                             result.skipped.append((url, .hiddenFile))
@@ -172,8 +171,7 @@ struct FolderWalker: Sendable {
                         continue
                     }
                     if MacServicesConstants.fontExtensions.contains(ext) {
-                        result.fontDirectories[directory.path] = stamp
-                        result.stampedFiles.append(.init(url: url, stamp: entryStamp))
+                        result.files.append(url)
                     } else if MacServicesConstants.unsupportedFontExtensions.contains(ext) {
                         result.skipped.append((url, .unsupportedFormat))
                     }
