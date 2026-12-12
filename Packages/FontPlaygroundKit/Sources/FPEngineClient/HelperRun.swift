@@ -36,9 +36,9 @@ final class HelperRun: @unchecked Sendable {
     private var terminating = false
     private var stderr: StderrRing
     private var lastActivity: ContinuousClock.Instant = .now
-    private var deadlineTimer: (any DispatchSourceTimer)?
+    private var deadlineTimer: RunTimer?
     private var deadlineTimerCount = 0
-    private var timers: [any DispatchSourceTimer] = []
+    private var timers: [RunTimer] = []
 
     init(
         configuration: EngineConfiguration, command: String, request: Data, outputDirectory: URL? = nil,
@@ -267,25 +267,16 @@ final class HelperRun: @unchecked Sendable {
             ? configuration.timeouts.scanIdle
             : command == "hello" ? configuration.timeouts.hello : configuration.timeouts.forge
         deadlineTimerCount += 1
-        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
-        timer.setEventHandler { [weak self] in
+        deadlineTimer = scheduleTimerLocked(after: duration) { [weak self] in
             self?.handleDeadlineFired(duration: duration)
         }
-        // DispatchTime pauses in system sleep. Wake on wall time, but use ContinuousClock
-        // for the actual expiry decision (including a wake after the deadline).
-        timer.schedule(wallDeadline: .now() + Self.dispatchInterval(duration), leeway: .milliseconds(5))
-        timer.resume()
-        deadlineTimer = timer
     }
 
     private func handleDeadlineFired(duration: Duration) {
         lock.withLock {
             guard !completed, !terminal, !cancelled, deadlineTimer != nil else { return }
             if let remaining = Self.remaining(until: duration, since: lastActivity, now: .now) {
-                deadlineTimer?.schedule(
-                    wallDeadline: .now() + Self.dispatchInterval(remaining),
-                    leeway: .milliseconds(5)
-                )
+                deadlineTimer?.schedule(after: remaining)
                 return
             }
             timedOut = duration
@@ -319,12 +310,64 @@ final class HelperRun: @unchecked Sendable {
 
     private func scheduleTimerLocked(
         after duration: Duration, _ work: @escaping @Sendable () -> Void
-    ) -> any DispatchSourceTimer {
-        let timer = DispatchSource.makeTimerSource(queue: timerQueue)
-        timer.setEventHandler(handler: work)
-        timer.schedule(deadline: .now() + Self.dispatchInterval(duration), leeway: .milliseconds(5))
-        timer.resume()
+    ) -> RunTimer {
+        let timer = RunTimer(queue: timerQueue, work: work)
+        timer.schedule(after: duration)
         return timer
+    }
+
+    /// Dispatch keeps the watchdog independent of cooperative executor load and wall-clock
+    /// adjustments. Its uptime clock pauses while asleep, so a continuous sleep also wakes
+    /// the same timer. Both paths claim a single firing. Scan lines only update lastActivity.
+    final class RunTimer: @unchecked Sendable {
+        private let source: any DispatchSourceTimer
+        private let queue: DispatchQueue
+        private let work: @Sendable () -> Void
+        private let lock = NSLock()
+        private var deadline: ContinuousClock.Instant?
+        private var sleep: Task<Void, Never>?
+
+        init(queue: DispatchQueue, work: @escaping @Sendable () -> Void) {
+            self.queue = queue
+            self.work = work
+            source = DispatchSource.makeTimerSource(queue: queue)
+            source.setEventHandler { [weak self] in self?.fireIfDue() }
+            source.activate()
+        }
+
+        func schedule(after duration: Duration) {
+            let target = ContinuousClock.now.advanced(by: duration)
+            lock.withLock {
+                deadline = target
+                sleep?.cancel()
+                source.schedule(deadline: .now() + HelperRun.dispatchInterval(duration), leeway: .milliseconds(5))
+                sleep = Task.detached { [weak self, queue] in
+                    do { try await Task.sleep(until: target, clock: .continuous) } catch { return }
+                    queue.async { [weak self] in self?.fireIfDue() }
+                }
+            }
+        }
+
+        private func fireIfDue() {
+            let claimed = lock.withLock {
+                guard let deadline, ContinuousClock.now >= deadline else { return false }
+                self.deadline = nil
+                sleep?.cancel()
+                sleep = nil
+                return true
+            }
+            if claimed { work() }
+        }
+
+        func cancel() {
+            lock.withLock {
+                deadline = nil
+                sleep?.cancel()
+                sleep = nil
+                source.cancel()
+            }
+        }
+        deinit { cancel() }
     }
 
     private static func dispatchInterval(_ duration: Duration) -> DispatchTimeInterval {

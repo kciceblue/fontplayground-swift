@@ -159,6 +159,19 @@ struct ProcessTests {
         #expect(terminated)
     }
 
+    @Test func timerWakeupsFireOnceAndRespectRearmingAndCancellation() async throws {
+        let calls = Locked(0)
+        let timer = HelperRun.RunTimer(queue: DispatchQueue(label: "test.run-timer")) { calls.update { $0 += 1 } }
+        timer.schedule(after: .seconds(10))
+        timer.schedule(after: .milliseconds(20))
+        try await eventually { calls.read() >= 1 }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(calls.read() == 1)
+        timer.schedule(after: .seconds(10))
+        timer.cancel()
+        #expect(calls.read() == 1)
+    }
+
     @Test func continuousDeadlineAccountsForSleepAndEarlyWakeups() {
         let start = ContinuousClock.now
         let timeout = Duration.seconds(20)
