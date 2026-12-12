@@ -77,6 +77,24 @@ import Testing
         #expect(rig.table.reloadCount == reloads)
         #expect(rig.table.visibleRect.origin == origin)
     }
+    @Test func resizingWhileBrowsingKeepsTheTopVisibleFamilyAwayFromSelection() {
+        let rig = PickerTableRig(model: F.model(catalog: (0..<50).map { F.make("Family \($0)") }))
+        defer { rig.cache.removeAll(); rig.window.close() }
+        let selected = rig.table.selectedRow
+        rig.table.scroll(NSPoint(x: 0, y: rig.table.rect(ofRow: 20).minY + 16))
+        let first = rig.table.rows(in: rig.table.visibleRect).location
+        #expect(first == 20 && selected < first)
+        for scale: CGFloat in [2, 1.25, 1] {
+            rig.coordinator.update(textScale: scale)
+            rig.draw()
+            #expect(rig.table.rows(in: rig.table.visibleRect).location == first)
+            #expect(rig.table.selectedRow == selected)
+            #expect(abs(rig.table.visibleRect.minY - rig.table.rect(ofRow: first).minY - 16 * scale) < 1)
+        }
+        rig.model.moveToEnd()
+        rig.coordinator.update(textScale: 2)
+        #expect(rig.table.visibleRect.intersects(rig.table.rect(ofRow: 50)))
+    }
     @Test func editingTextSizeScalesPickerRowsFontsAndPageNavigation() async throws {
         let faces = (0..<20).map { F.make("Family \($0)", names: ["测试黑体"]) }
         let renderer = RecipeTestRenderer()

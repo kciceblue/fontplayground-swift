@@ -70,26 +70,41 @@ struct FontListView: NSViewRepresentable {
                 previousRowsVersion.map { version in
                     version != model.rowsVersion && (version &+ 1 == model.rowsVersion || previousRows != model.rows)
                 } ?? true
-            let changed = rowsChanged || previousLanguage != model.languageID || metrics.scale != textScale
+            let changed = rowsChanged || previousLanguage != model.languageID
+            let resizing = metrics.scale != textScale
+            let current = model.rows.firstIndex { $0.id == model.currentRowID }
+            let selectionChanged = table.selectedRow != (current ?? -1)
+            // The user may be inspecting a different part of the list from the selection.
+            // Preserve the top row and the fraction already scrolled through it.
+            var anchor: (row: Int, fraction: CGFloat)?
+            if resizing && !changed && !selectionChanged {
+                let visible = table.visibleRect
+                let first = table.rows(in: visible).location
+                if previousRows.indices.contains(first) {
+                    let bounds = table.rect(ofRow: first)
+                    if bounds.height > 0 { anchor = (first, (visible.minY - bounds.minY) / bounds.height) }
+                }
+            }
             previousRowsVersion = model.rowsVersion
-            if changed {
-                synchronizing = true
-                if metrics.scale != textScale {
+            synchronizing = true
+            if changed || resizing {
+                if resizing {
                     metrics.scale = textScale
                     table.rowHeight = metrics.height
                 }
                 previousRows = model.rows
                 previousLanguage = model.languageID
-                table.reloadData(); synchronizing = false
+                table.reloadData()
             }
-            let current = model.rows.firstIndex { $0.id == model.currentRowID }
-            let selectionChanged = table.selectedRow != current
-            synchronizing = true
             if let current {
                 table.selectRowIndexes(IndexSet(integer: current), byExtendingSelection: false)
                 if changed || selectionChanged { table.scrollRowToVisible(current) }
             } else {
                 table.deselectAll(nil)
+            }
+            if let anchor {
+                let bounds = table.rect(ofRow: anchor.row)
+                table.scroll(NSPoint(x: table.visibleRect.minX, y: bounds.minY + anchor.fraction * bounds.height))
             }
             synchronizing = false
             prefetch()
