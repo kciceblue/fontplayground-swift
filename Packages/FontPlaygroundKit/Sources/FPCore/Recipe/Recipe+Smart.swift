@@ -1,7 +1,11 @@
 import Foundation
 
 extension Recipe {
-    public func glyphsNeeded(plan existingPlan: Plan? = nil) -> Int {
+    public func glyphsNeeded() -> Int {
+        glyphsNeeded(plan: nil)
+    }
+
+    private func glyphsNeeded(plan existingPlan: Plan?) -> Int {
         guard let main else { return 0 }
         guard materials.count > 1 else { return main.glyphCount }
         let plan = existingPlan ?? plan()
@@ -40,7 +44,7 @@ extension Recipe {
     }
 
     private func suggestionInputs(analysis: RecipeAnalysis?) -> (missing: [Unicode.Scalar], mainGlyphs: Int)? {
-        if let analysis {
+        if let analysis, analysis.source == self, analysis.source.sampleText.utf8.elementsEqual(sampleText.utf8) {
             let missing = analysis.missingSampleCharacters
             guard !missing.isEmpty else { return nil }
             return (missing, glyphsNeeded(plan: analysis.plan))

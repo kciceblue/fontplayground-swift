@@ -59,11 +59,13 @@ extension SuggestionTests {
 
         var multi = Recipe()
         multi.add(mainFace); multi.add(cjkFace); multi.add(kanaFace)
-        multi.setSampleText(Samples.defaultSample)
+        multi.setSampleText(Samples.defaultSample + " العربية")
         let analysis = multi.analyze()
 
         let expectedGeneral = multi.suggestions(in: catalog)
         let expectedAny = multi.suggestions(for: .any, in: catalog)
+        #expect(expectedGeneral.count == 3)
+        #expect(expectedAny.count == 3)
         var cachedGeneralCount = 0
         let cachedGeneral = PlannerBenchmarks.medianSeconds {
             cachedGeneralCount = multi.suggestions(in: catalog, analysis: analysis).count

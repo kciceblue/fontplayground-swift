@@ -76,27 +76,42 @@ struct RecipeSuggestionTests {
         var multi = single; multi.add(TestFaces.b)
         let expectedGeneral = multi.suggestions(in: catalog, preferences: .none)
         let expectedAny = multi.suggestions(for: .any, in: catalog, preferences: .none)
-        let expectedGlyphs = multi.glyphsNeeded()
         let multiAnalysis = multi.analyze()
 
         let cachedPlans = PlanCounter()
         let cached = Planner.$planObserver.withValue({ cachedPlans.increment() }) {
             (
-                multi.glyphsNeeded(plan: multiAnalysis.plan),
                 multi.suggestions(in: catalog, preferences: .none, analysis: multiAnalysis),
                 multi.suggestions(for: .any, in: catalog, preferences: .none, analysis: multiAnalysis)
             )
         }
         #expect(cachedPlans.count == 0)
-        #expect(cached.0 == expectedGlyphs)
-        #expect(cached.1 == expectedGeneral)
-        #expect(cached.2 == expectedAny)
+        #expect(cached.0 == expectedGeneral)
+        #expect(cached.1 == expectedAny)
 
         let uncachedPlans = PlanCounter()
         _ = Planner.$planObserver.withValue({ uncachedPlans.increment() }) {
             multi.suggestions(in: catalog, preferences: .none)
         }
         #expect(uncachedPlans.count == 1)
+    }
+
+    @Test func staleAnalysisAfterAddingReplacingOrEditingRecomputesSuggestions() {
+        let catalog = FaceCatalog(TestFaces.all)
+        var recipe = Recipe()
+        recipe.setSampleText("a b漢 →→Ω")
+        recipe.add(TestFaces.a)
+        let single = recipe.analyze()
+        recipe.add(TestFaces.b)
+        #expect(recipe.suggestions(in: catalog, analysis: single) == recipe.suggestions(in: catalog))
+        let pair = recipe.analyze()
+        recipe.replace(TestFaces.b.key, with: TestFaces.c)
+        #expect(
+            recipe.suggestions(for: .any, in: catalog, analysis: pair)
+                == recipe.suggestions(for: .any, in: catalog))
+        let beforeEdit = recipe.analyze()
+        recipe.setSampleText("a")
+        #expect(recipe.suggestions(in: catalog, analysis: beforeEdit).isEmpty)
     }
 
     @Test func emptyMissingAndZeroLimitExitBeforePlanning() {

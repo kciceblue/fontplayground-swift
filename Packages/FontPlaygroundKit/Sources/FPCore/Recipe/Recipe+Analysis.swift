@@ -33,6 +33,7 @@ extension Recipe {
             : estimate > GlyphBudget.warnAt ? .nearLimit : nil
         let problems = buildProblems(scriptRules: rules, forgeSpec: spec, glyphEstimate: estimate)
         return RecipeAnalysis(
+            source: self,
             mix: mix, plan: plan, forgeSpec: spec, tallies: tallies, glyphEstimate: estimate, glyphWarning: warning,
             problems: problems, missingSampleCharacters: mix.missingCharacters(in: sampleText))
     }
@@ -43,6 +44,7 @@ extension Recipe {
             return previous
         case .sampleTextOnly:
             return RecipeAnalysis(
+                source: self,
                 mix: previous.mix, plan: previous.plan, forgeSpec: previous.forgeSpec, tallies: previous.tallies,
                 glyphEstimate: previous.glyphEstimate, glyphWarning: previous.glyphWarning,
                 problems: previous.problems,
@@ -53,6 +55,7 @@ extension Recipe {
             let spec = forgeSpec(scriptRules: rules)
             let problems = buildProblems(scriptRules: rules, forgeSpec: spec, glyphEstimate: previous.glyphEstimate)
             return RecipeAnalysis(
+                source: self,
                 mix: mix, plan: previous.plan, forgeSpec: spec, tallies: previous.tallies,
                 glyphEstimate: previous.glyphEstimate, glyphWarning: previous.glyphWarning,
                 problems: problems, missingSampleCharacters: mix.missingCharacters(in: sampleText))
