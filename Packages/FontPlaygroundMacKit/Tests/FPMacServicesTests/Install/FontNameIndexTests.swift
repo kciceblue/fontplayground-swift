@@ -480,7 +480,8 @@ extension InstallationIntegration {
             #expect(calls.withLock { $0 } == 2)
         }
 
-        @Test func partialCollectionDescriptorsNeverAuthorizeAnInstall() throws {
+        @Test(arguments: [false, true])
+        func partialCollectionDescriptorsNeverAuthorizeAnInstall(expanded: Bool) throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let family = "Collection" + TestEnv.tag()
             _ = try FixtureFonts.build(
@@ -497,11 +498,36 @@ extension InstallationIntegration {
             let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
                 url, domain in
                 let entries = SystemFontNameSource.extractEntries(at: url, domain: domain).entries
-                return (Array(entries.prefix(1)), true)
+                var first = Array(entries.prefix(1))
+                if expanded, var instance = first.first {
+                    instance.postscriptName += "-NamedInstance"
+                    first.append(instance)
+                }
+                return (first, true)
             }
             let partial = source.buildSnapshot(reusing: [:])
             #expect(!partial.stable && partial.fileCache.isEmpty)
             #expect(throws: InstallError.self) { try source.nameEntries() }
+        }
+
+        @Test func headerReadFailureKeepsTheOriginalFileError() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = f.fonts.appendingPathComponent("Locked.ttf")
+            try FileManager.default.copyItem(at: f.source(), to: file)
+            let cached = SystemFontNameSource.extractEntries(at: file, domain: .user)
+            #expect(cached.complete)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                _, _ in cached
+            }
+            let result = source.buildSnapshot(reusing: [:])
+            guard case .fileSystem(let operation, let message) = result.readFailure else {
+                Issue.record("Missing collection header I/O error")
+                return
+            }
+            #expect(operation == "read" && message.contains(String(cString: strerror(EACCES))))
+            #expect(result.fileCache.isEmpty && !result.stable)
         }
 
         @Test func incompleteFontReadsCannotAuthorizeAnInstall() throws {

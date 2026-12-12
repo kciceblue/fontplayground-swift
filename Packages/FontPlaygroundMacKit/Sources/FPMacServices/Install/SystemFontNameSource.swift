@@ -130,7 +130,14 @@ public struct SystemFontNameSource: FontNameSource {
         guard InstallerFileStat(target.path) == candidate.stat else { return ([], false, .unreadable(errno: EAGAIN)) }
         var parsed = parseFile(target, candidate.domain)
         if parsed.complete {
-            parsed.complete = Self.coversDeclaredFaces(at: target, descriptorCount: parsed.entries.count)
+            do {
+                parsed.complete = try Self.coversDeclaredFaces(
+                    at: target, stamp: candidate.stat, entries: parsed.entries)
+            } catch let failure as MetadataReadFailure {
+                return ([], false, .unreadable(errno: failure.code))
+            } catch {
+                return ([], false, .sfnt)
+            }
         }
         // The format verdict must cover the exact destination read by CoreText.
         // A different file at the alias cannot excuse an incomplete font read.
@@ -142,21 +149,63 @@ public struct SystemFontNameSource: FontNameSource {
         return (parsed.entries, parsed.complete, probe)
     }
 
-    // NATIVE-M2: named instances can expand CoreText's list. Fewer descriptors
-    // than a TTC declares means a partial read even without registry metadata.
-    private static func coversDeclaredFaces(at url: URL, descriptorCount: Int) -> Bool {
-        guard descriptorCount > 0 else { return false }
-        do {
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            guard let header = try handle.read(upToCount: 12), header.count >= 4 else { return false }
-            guard header.prefix(4) == Data("ttcf".utf8) else { return true }
-            guard header.count == 12 else { return false }
-            let count = header.suffix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
-            return count > 0 && descriptorCount >= Int(count)
-        } catch {
-            return false
+    private struct MetadataReadFailure: Error { let code: Int32 }
+
+    // NATIVE-M2: several named instances of one variable face cannot account
+    // for a different missing face. Check the name table at each TTC offset
+    // independently of CoreText's expanded descriptors.
+    private static func coversDeclaredFaces(
+        at url: URL, stamp: InstallerFileStat, entries: [FontNameEntry]
+    ) throws -> Bool {
+        let file = open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+        guard file >= 0 else { throw MetadataReadFailure(code: errno) }
+        defer { close(file) }
+        var info = stat()
+        guard fstat(file, &info) == 0 else { throw MetadataReadFailure(code: errno) }
+        guard InstallerFileStat(info) == stamp else { throw MetadataReadFailure(code: EAGAIN) }
+        func readBytes(_ offset: Int, _ count: Int) throws -> Data {
+            guard count > 0, offset >= 0, offset + count <= stamp.size else { throw NameTableError.malformed }
+            var data = Data(count: count)
+            try data.withUnsafeMutableBytes { raw in
+                var done = 0
+                while done < count {
+                    let n = pread(file, raw.baseAddress! + done, count - done, off_t(offset + done))
+                    if n < 0 && errno == EINTR { continue }
+                    guard n > 0 else { throw MetadataReadFailure(code: n == 0 ? EIO : errno) }
+                    done += n
+                }
+            }
+            return data
         }
+        func number(_ bytes: Data, at offset: Int, width: Int = 4) -> Int {
+            bytes[offset..<(offset + width)].reduce(0) { ($0 << 8) | Int($1) }
+        }
+        let header = try readBytes(0, 12)
+        guard header.prefix(4) == Data("ttcf".utf8) else { return !entries.isEmpty }
+        let count = number(header, at: 8)
+        guard count > 0, count <= entries.count else { return false }
+        let offsets = try readBytes(12, 4 * count)
+        var available = Dictionary(grouping: entries, by: \.postscriptName).mapValues(\.count)
+        for index in 0..<count {
+            let offset = number(offsets, at: 4 * index)
+            let sfnt = try readBytes(offset, 12)
+            let tables = number(sfnt, at: 4, width: 2)
+            let directory = try readBytes(offset + 12, tables * 16)
+            guard
+                let entry = stride(from: 0, to: directory.count, by: 16).first(where: {
+                    number(directory, at: $0) == 0x6E61_6D65  // name
+                })
+            else { return false }
+            let start = number(directory, at: entry + 8), size = number(directory, at: entry + 12)
+            guard start + size <= stamp.size else { return false }
+            // Storage base, string offset and length are all UInt16.
+            let data = try readBytes(start, min(size, 3 * Int(UInt16.max)))
+            guard let name = try NameTable(data: data, nameIDs: [6]).preferred(nameID: 6),
+                let remaining = available[name], remaining > 0
+            else { return false }
+            available[name] = remaining - 1
+        }
+        return true
     }
 
     func buildSnapshot(
