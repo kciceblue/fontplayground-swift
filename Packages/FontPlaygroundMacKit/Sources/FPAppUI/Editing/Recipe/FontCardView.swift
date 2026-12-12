@@ -31,14 +31,12 @@ import SwiftUI
                     Spacer(minLength: 0)
                     Button(RecipeText.change) { onAction(.pick(state.changeRequest)) }.buttonStyle(.link).help(
                         RecipeText.changeHelp)
-                    Menu {
+                    IconMenu(
+                        symbol: "ellipsis.circle",
+                        label: RecipeText.moreActionsAccessibilityLabel(family: state.face.family)
+                    ) {
                         actions
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .accessibilityLabel(RecipeText.moreActionsAccessibilityLabel(family: state.face.family))
                     }
-                    .menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden)
-                    .accessibilityLabel(RecipeText.moreActionsAccessibilityLabel(family: state.face.family))
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     faceName(state.face.family, size: 17, own: state.nameInOwnFace)

@@ -59,4 +59,72 @@ struct PlannerPerformanceTests {
         print("Pan-CJK planner median: \(median * 1000) ms (50 ms budget)")
         #expect(median <= 0.050)
     }
+
+    @Test func scriptGroupTallyAndOverlapBenchmarks() {
+        let coverages = PlannerBenchmarks.coverages
+        let plan = Planner.plan(coverages: coverages, rules: PlannerBenchmarks.rules)
+        let iterations = 100
+
+        var countsChecksum = 0
+        let countsMedian = PlannerBenchmarks.medianSeconds {
+            for _ in 0..<iterations {
+                for coverage in coverages {
+                    countsChecksum &+= ScriptGroup.counts(in: coverage).values.reduce(0, +)
+                }
+            }
+        }
+
+        var coveredChecksum = 0
+        let coveredMedian = PlannerBenchmarks.medianSeconds {
+            for _ in 0..<iterations {
+                for coverage in coverages {
+                    coveredChecksum &+= ScriptGroup.groupsCovered(coverage).count
+                }
+            }
+        }
+
+        var talliesChecksum = 0
+        let talliesMedian = PlannerBenchmarks.medianSeconds {
+            for _ in 0..<iterations {
+                for tally in plan.tallies() {
+                    talliesChecksum &+= tally.values.reduce(0, +)
+                }
+            }
+        }
+
+        var overlapChecksum = 0
+        let overlapMedian = PlannerBenchmarks.medianSeconds {
+            for _ in 0..<iterations {
+                for left in coverages {
+                    for right in coverages {
+                        overlapChecksum &+= left.intersectionCount(right)
+                    }
+                }
+            }
+        }
+
+        #expect(countsChecksum > 0)
+        #expect(coveredChecksum > 0)
+        #expect(talliesChecksum > 0)
+        #expect(overlapChecksum > 0)
+
+        #if DEBUG
+            let tallyBudget = 0.150
+            let overlapBudget = 0.500
+        #else
+            let tallyBudget = 0.010
+            let overlapBudget = 0.012
+        #endif
+
+        print(
+            "Benchmarks (\(iterations)x) medians: counts=\(countsMedian * 1000) ms, "
+                + "groupsCovered=\(coveredMedian * 1000) ms, "
+                + "plan.tallies=\(talliesMedian * 1000) ms (\(tallyBudget * 1000) ms budget); "
+                + "intersectionCount=\(overlapMedian * 1000) ms (\(overlapBudget * 1000) ms budget)"
+        )
+        #expect(countsMedian <= tallyBudget)
+        #expect(coveredMedian <= tallyBudget)
+        #expect(talliesMedian <= tallyBudget)
+        #expect(overlapMedian <= overlapBudget)
+    }
 }

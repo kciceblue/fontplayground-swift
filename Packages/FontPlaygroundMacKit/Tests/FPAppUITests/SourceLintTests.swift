@@ -64,6 +64,13 @@ import Testing
                 LintRule(
                     id: "L11",
                     pattern: try Regex(
+                        #"(?:Image\s*\(\s*systemName:|\.labelStyle\s*\(\s*\.iconOnly\s*\))(?:[^\n]*\n){0,6}?[^\n]*?\.buttonStyle\s*\(\s*(?:\.borderless|BorderlessButtonStyle\s*\(\s*\))\s*\)"#
+                    ), allowedFiles: ["Shared/Symbols.swift"],
+                    positive: #"Button(action: {}) { Image(systemName: "plus") }.buttonStyle(.borderless)"#,
+                    negative: #"Button(RecipeText.change) {}.buttonStyle(.borderless)"#),
+                LintRule(
+                    id: "L12",
+                    pattern: try Regex(
                         #"\.(?:orange|red|green|systemGreen|systemOrange|systemRed|tertiary|tertiaryLabelColor)(?!\w)"#
                     ), allowedFiles: [], positive: ".foregroundStyle(.orange)",
                     negative: ".foregroundStyle(Color(nsColor: MixPalette.warningText))"),
@@ -107,9 +114,34 @@ import Testing
         let rule = try #require(Self.rules.first { $0.id == "L8" })
         #expect(Self.matches(rule, text: #"IconButton(symbol: chooseSymbol(), label: "") {}"#))
         #expect(!Self.matches(rule, text: #"IconButton(symbol: chooseSymbol(), label: ShellText.dismiss) {}"#))
+        #expect(Self.matches(rule, text: #"IconMenu(symbol: chooseSymbol(), label: "") {}"#))
+        #expect(!Self.matches(rule, text: #"IconMenu(symbol: chooseSymbol(), label: ShellText.dismiss) {}"#))
+    }
+    @Test func borderlessIconControlsMustUseSharedPrimitives() throws {
+        let rule = try #require(Self.rules.first { $0.id == "L11" })
+        #expect(Self.matches(rule, text: #"Button(action: {}) { Image(systemName: "plus") }.buttonStyle(.borderless)"#))
+        #expect(
+            Self.matches(
+                rule, text: #"Menu {} label: { Image(systemName: "ellipsis.circle") }.buttonStyle(.borderless)"#))
+        #expect(
+            Self.matches(
+                rule, text: #"Button(action: {}) { Image(systemName: "plus") }.buttonStyle(BorderlessButtonStyle())"#))
+        #expect(!Self.matches(rule, text: #"IconButton(symbol: "plus", label: ShellText.dismiss) {}"#))
+        #expect(!Self.matches(rule, text: #"IconMenu(symbol: "ellipsis.circle", label: ShellText.dismiss) {}"#))
+        #expect(
+            Self.matches(
+                rule,
+                text: "Menu {\n    actions\n} label: {\n    Image(systemName: \"ellipsis.circle\")\n}\n"
+                    + ".menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden)"))
+        #expect(
+            Self.matches(
+                rule, text: #"Button(title, systemImage: "plus") {}.labelStyle(.iconOnly).buttonStyle(.borderless)"#))
+        #expect(!Self.matches(rule, text: #"Button(RecipeText.change) {}.buttonStyle(.link)"#))
+        // Text-only borderless buttons have no icon primitive to move to, so L11 leaves them alone.
+        #expect(!Self.matches(rule, text: #"Button(RecipeText.change) {}.buttonStyle(.borderless)"#))
     }
     @Test func semanticColoursUseMixPalette() throws {
-        let rule = try #require(Self.rules.first { $0.id == "L11" })
+        let rule = try #require(Self.rules.first { $0.id == "L12" })
         for forbidden in [
             ".foregroundStyle(.orange)", ".foregroundStyle(.red)", ".foregroundStyle(.green)",
             ".foregroundStyle(.tertiary)", "colour: .systemGreen", "colour: .systemOrange", "colour: .systemRed",
@@ -117,7 +149,7 @@ import Testing
             ".foregroundStyle(.orange.opacity(0.8))", "NSColor.systemGreen.withAlphaComponent(0.5)",
             "isDimmed ? .tertiaryLabelColor : .labelColor",
         ] {
-            #expect(Self.matches(rule, text: forbidden), "Expected L11 to reject: \(forbidden)")
+            #expect(Self.matches(rule, text: forbidden), "Expected L12 to reject: \(forbidden)")
         }
         for allowed in [
             ".foregroundStyle(Color(nsColor: MixPalette.warningText))",
@@ -129,12 +161,12 @@ import Testing
             "family.unavailableReason != nil\n    ? .tertiaryLabelColor : selected ? .selected : .labelColor",
             "rgb.greenComponent", ".redacted(reason: .placeholder)",
         ] {
-            #expect(!Self.matches(rule, text: allowed), "Expected L11 to allow: \(allowed)")
+            #expect(!Self.matches(rule, text: allowed), "Expected L12 to allow: \(allowed)")
         }
     }
     static func matches(_ rule: LintRule, text: String) -> Bool {
         if rule.id == "L8" {
-            let call = try! Regex(#"\bIconButton\s*\("#)
+            let call = try! Regex(#"\bIcon(?:Button|Menu)\s*\("#)
             let label = try! Regex(#"\blabel\s*:\s*"""#)
             let chars = Array(text)
             return text.matches(of: call).contains { match in
@@ -165,14 +197,14 @@ import Testing
         let source =
             switch rule.id {
             case "L4": withoutLabelImages(text)
-            case "L11": withoutDisabledRowTertiary(text)
+            case "L12": withoutDisabledRowTertiary(text)
             default: text
             }
         return source.firstMatch(of: rule.pattern) != nil
     }
     /// Disabled picker rows (`family.unavailableReason != nil`, not selectable) are inactive UI components, exempt
     /// under WCAG 1.4.3. Swift Regex's default `\b` follows UAX #29, which keeps `family.unavailableReason` and
-    /// `red.opacity` together as one word, so L11 ends identifiers with `(?!\w)` instead.
+    /// `red.opacity` together as one word, so L12 ends identifiers with `(?!\w)` instead.
     static func withoutDisabledRowTertiary(_ text: String) -> String {
         text.replacing(
             try! Regex(#"family\.unavailableReason\s*!=\s*nil\s*\?\s*\.tertiaryLabelColor(?!\w)"#), with: "")

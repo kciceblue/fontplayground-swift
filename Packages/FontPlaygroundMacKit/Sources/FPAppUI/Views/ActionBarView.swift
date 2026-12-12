@@ -69,10 +69,7 @@ import SwiftUI
                     DecorativeSymbol("xmark.octagon.fill").foregroundStyle(Color(nsColor: MixPalette.errorText))
                 default: EmptyView()
                 }
-                Text(state.status).lineLimit(Self.statusLineLimit(saved: model.build.state == .saved))
-                    .truncationMode(model.build.state == .saved ? .middle : .tail)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(model.build.state == .saved ? (model.build.savedURL?.path ?? state.status) : state.status)
+                statusText(state)
             }
             if let progress = state.progress {
                 ProgressView(value: progress).accessibilityLabel(BuildText.progressAccessibilityLabel)
@@ -85,9 +82,32 @@ import SwiftUI
                     ForEach(Array(state.links.enumerated()), id: \.offset) { _, link in
                         Button(linkTitle(link)) { follow(link) }.buttonStyle(.link).font(.caption)
                     }
+                    if let savedPath = state.savedPath {
+                        DiagnosticDetailButton(
+                            title: BuildText.fullPath,
+                            popoverTitle: BuildText.savedPathTitle,
+                            detailText: savedPath,
+                            accessibilityHint: BuildText.fullPathAccessibilityHint,
+                            system: model.services.system
+                        )
+                    }
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    // The saved path comes from the same ActionBarState branch as "Saved to", so a stale copy's path never
+    // truncates, labels or explains an unrelated status.
+    @ViewBuilder private func statusText(_ state: ActionBarState) -> some View {
+        let base = Text(state.status)
+            .lineLimit(Self.statusLineLimit(saved: state.savedPath != nil))
+            .truncationMode(state.savedPath != nil ? .middle : .tail)
+            .fixedSize(horizontal: false, vertical: true)
+            .help(state.savedPath ?? state.status)
+        if let savedPath = state.savedPath {
+            base.accessibilityValue(savedPath)
+        } else {
+            base
+        }
     }
     private func buttons(_ state: ActionBarState, compact: Bool) -> some View {
         HStack(spacing: 8) {
