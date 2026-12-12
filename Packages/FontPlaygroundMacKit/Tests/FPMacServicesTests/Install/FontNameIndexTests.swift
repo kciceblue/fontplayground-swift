@@ -16,9 +16,9 @@ extension InstallationIntegration {
         @Test(.enabled(if: TestEnv.appleFonts))
         func install3Install4Tooling7SystemNamesAreFoundWithoutNameMatching() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
-            let registry = CoreTextFontRegistry()
+            let registry = SystemOnly()
             let entries = try SystemFontNameSource(
-                registry: registry, folders: FontInstaller.defaultSystemFolders,
+                registry: registry, folders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)],
                 userFontsFolder: f.fonts
             ).nameEntries()
             for family in ["Helvetica", "hELVETICA", "Times"] {
@@ -493,26 +493,52 @@ extension InstallationIntegration {
             }
         }
 
-        @Test(.enabled(if: TestEnv.appleFonts)) func completeSystemNameSnapshotExcludesRealUserFolders() throws {
-            struct SystemOnly: NameRegistrationSource {
-                let system = CoreTextFontRegistry()
-                func nameRegistrations() -> (files: [RegisteredFontFile], faces: [RegisteredFaceInfo]) {
-                    let snapshot = system.nameRegistrations()
-                    return (
-                        snapshot.files.filter { $0.path.hasPrefix("/System/") },
-                        snapshot.faces.filter { $0.path?.hasPrefix("/System/") == true }
-                    )
-                }
-                func registeredFontFiles() -> [RegisteredFontFile] {
-                    system.registeredFontFiles().filter { $0.path.hasPrefix("/System/") }
-                }
-                func registeredFaces(includeDisabled: Bool) -> [RegisteredFaceInfo] {
-                    system.registeredFaces(includeDisabled: includeDisabled).filter {
-                        $0.path?.hasPrefix("/System/") == true
-                    }
-                }
-                func menuVisiblePostScriptNames() -> Set<String> { [] }
+        @Test(arguments: [false, true])
+        func missingThenInaccessiblePathCannotValidateAnEmptyIndex(registered: Bool) throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let parent = f.root.appendingPathComponent("External")
+            let url = parent.appendingPathComponent("Blocked.ttf")
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+            let registry = FakeRegistry()
+            if registered {
+                registry.files = [.init(path: url.path, postscriptNames: [f.query.postscriptName])]
+            } else {
+                registry.faces = [
+                    .init(postscriptName: f.query.postscriptName, path: url.path, priority: 1, enabled: false)
+                ]
             }
+            let index = FontNameIndex(source: .init(registry: registry, folders: [], userFontsFolder: f.fonts))
+            #expect(try index.entries().isEmpty)
+            try FileManager.default.copyItem(at: f.source(), to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: parent.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: parent.path) }
+            #expect(throws: InstallError.self) { try index.entries() }
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: parent.path)
+            #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
+        }
+
+        private struct SystemOnly: NameRegistrationSource {
+            let system = CoreTextFontRegistry()
+            func nameRegistrations() -> (files: [RegisteredFontFile], faces: [RegisteredFaceInfo]) {
+                let snapshot = system.nameRegistrations()
+                return (
+                    snapshot.files.filter { $0.path.hasPrefix("/System/") },
+                    snapshot.faces.filter { $0.path?.hasPrefix("/System/") == true }
+                )
+            }
+            func registeredFontFiles() -> [RegisteredFontFile] {
+                system.registeredFontFiles().filter { $0.path.hasPrefix("/System/") }
+            }
+            func registeredFaces(includeDisabled: Bool) -> [RegisteredFaceInfo] {
+                system.registeredFaces(includeDisabled: includeDisabled).filter {
+                    $0.path?.hasPrefix("/System/") == true
+                }
+            }
+            func menuVisiblePostScriptNames() -> Set<String> {
+                system.menuVisiblePostScriptNames().intersection(registeredFontFiles().flatMap(\.postscriptNames))
+            }
+        }
+        @Test(.enabled(if: TestEnv.appleFonts)) func completeSystemNameSnapshotExcludesRealUserFolders() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let source = SystemFontNameSource(
                 registry: SystemOnly(), folders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)],
@@ -694,7 +720,7 @@ extension InstallationIntegration {
         @Test(.enabled(if: TestEnv.appleFonts)) func indexBudgets() async throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let installer = f.installer(
-                registry: CoreTextFontRegistry(), systemFolders: FontInstaller.defaultSystemFolders)
+                registry: SystemOnly(), systemFolders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)])
             let start = ContinuousClock.now
             #expect(try await installer.conflict(for: f.query) == .noConflict)
             let cold = start.duration(to: .now)

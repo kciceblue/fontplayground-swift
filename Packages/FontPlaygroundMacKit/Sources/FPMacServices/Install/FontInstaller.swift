@@ -81,6 +81,7 @@ public actor FontInstaller: FontInstalling {
     }
     private func conflict(for query: InstallQuery, manifest: InstallManifest) throws -> InstallConflict {
         try validateQuery(query)
+        if ConflictChecker.isHidden(query) { return .block(.hiddenName) }
         let entries: [FontNameEntry]
         do { entries = try index.entries() + (extraNames?.nameEntries() ?? []) } catch {
             throw mapped(error, operation: "read")

@@ -16,6 +16,10 @@ extension InstallationIntegration {
             let f = try InstallFixture(); defer { f.cleanup() }
             let file = try f.source()
             let installer = f.installer(extraNames: FailedSource(error: POSIXError(.EACCES)))
+            let hiddenFamily = InstallQuery(family: " .Family", style: "Regular", postscriptName: "Hidden")
+            let hiddenPS = InstallQuery(family: "Family", style: "Regular", postscriptName: " .Hidden")
+            #expect(try await installer.conflict(for: hiddenFamily) == .block(.hiddenName))
+            #expect(try await installer.conflict(for: hiddenPS) == .block(.hiddenName))
             let expected = InstallError.fileSystem(operation: "read", message: String(cString: strerror(EACCES)))
             await #expect(throws: expected) { try await installer.conflict(for: f.query) }
             await #expect(throws: expected) { try await installer.install(file, expecting: f.query) }

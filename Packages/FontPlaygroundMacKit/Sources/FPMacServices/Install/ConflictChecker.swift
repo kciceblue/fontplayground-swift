@@ -1,16 +1,16 @@
 import Foundation
 
 enum ConflictChecker {
+    static func isHidden(_ query: InstallQuery) -> Bool {
+        query.family.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(".")
+            || query.postscriptName.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(".")
+    }
     static func decide(
         query: InstallQuery, entries: [FontNameEntry], ours: (String) -> InstalledFont?,
         fileExists: (String) -> Bool
     ) -> InstallConflict {
         let fold = SystemFontNameSource.fold
-        if query.family.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(".")
-            || query.postscriptName.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(".")
-        {
-            return .block(.hiddenName)
-        }
+        if isHidden(query) { return .block(.hiddenName) }
         let family = fold(query.family); let fullName = fold(query.fullName); let ps = fold(query.postscriptName)
         let hits = entries.filter { entry in
             let matches =

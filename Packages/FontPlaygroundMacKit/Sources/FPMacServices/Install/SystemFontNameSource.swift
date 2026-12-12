@@ -15,6 +15,9 @@ struct InstallerFileStat: Hashable, Sendable {
     init?(_ path: String) {
         var value = stat()
         guard stat(path, &value) == 0 else { return nil }
+        self.init(value)
+    }
+    init(_ value: Darwin.stat) {
         identity = .init(device: value.st_dev, inode: value.st_ino)
         isRegular = value.st_mode & S_IFMT == S_IFREG
         size = value.st_size; modifiedSeconds = value.st_mtimespec.tv_sec; modifiedNanos = value.st_mtimespec.tv_nsec
@@ -39,11 +42,22 @@ struct InstallerFileStat: Hashable, Sendable {
     }
 }
 
+/// Preserve the actual error for missing entries. A later access error must not
+/// validate an earlier observation that there was no file.
+enum InstallerPathState: Equatable, Sendable {
+    case present(InstallerFileStat)
+    case unavailable(Int32)
+    init(_ path: String) {
+        var info = stat()
+        if stat(path, &info) == 0 { self = .present(InstallerFileStat(info)) } else { self = .unavailable(errno) }
+    }
+}
+
 public struct SystemFontNameSource: FontNameSource {
     struct Fingerprint: Equatable, Sendable {
-        var stamps: [Data: InstallerFileStat?]
+        var stamps: [Data: InstallerPathState]
         var names: [Data: Set<String>]
-        var roots: [InstallerFileStat?]
+        var roots: [InstallerPathState]
         var disabledFaces: Set<RegisteredFaceInfo>
     }
     struct CachedFontFile: Sendable {
@@ -88,12 +102,12 @@ public struct SystemFontNameSource: FontNameSource {
         reusing previousCache: [InstallerFileStat.Identity: CachedFontFile]
     ) -> (
         entries: [FontNameEntry], fileCache: [InstallerFileStat.Identity: CachedFontFile], stable: Bool,
-        fingerprint: Fingerprint, extraStamps: [Data: InstallerFileStat?], readFailure: InstallError?
+        fingerprint: Fingerprint, extraStamps: [Data: InstallerPathState], readFailure: InstallError?
     ) {
         let (registered, faces) = registrations()
         let observed = fingerprint(registered: registered, faces: faces)
         var paths = registered.map(\.path) + faces.compactMap(\.path)
-        var extraStamps: [Data: InstallerFileStat?] = [:]
+        var extraStamps: [Data: InstallerPathState] = [:]
         // The platform may have no user or local fonts folder. Once a root exists,
         // an interrupted traversal cannot serve as evidence that a name is free.
         let walkFailure = OSAllocatedUnfairLock<InstallError?>(initialState: nil)
@@ -132,7 +146,7 @@ public struct SystemFontNameSource: FontNameSource {
             }
             for case let url as URL in walk {
                 if url.hasDirectoryPath {
-                    extraStamps.updateValue(InstallerFileStat(url.path), forKey: Data(url.path.utf8))
+                    extraStamps[Data(url.path.utf8)] = InstallerPathState(url.path)
                 } else if MacServicesConstants.fontExtensions.contains(url.pathExtension.lowercased()) {
                     paths.append(url.path)
                 }
@@ -155,25 +169,18 @@ public struct SystemFontNameSource: FontNameSource {
             let url = URL(fileURLWithPath: path)
             // Candidate selection and the fingerprint must use the very same stat,
             // including an observed absence. Supplemental paths get a missing sentinel.
-            let stamp: InstallerFileStat?
-            let registered: Bool
-            if let observedStamp = observed.stamps[key] {
-                registered = true
-                stamp = observedStamp
-            } else {
-                registered = false
-                stamp = InstallerFileStat(path)
-                extraStamps.updateValue(stamp, forKey: key)
-            }
-            guard let stat = stamp else {
-                var info = Darwin.stat()
-                if stat(path, &info) != 0 && errno != ENOENT {
-                    let code = errno
-                    let message = "\(path) — \(String(cString: strerror(code)))"
-                    return ([], [:], false, observed, extraStamps, .fileSystem(operation: "read", message: message))
-                }
+            let registered = observed.stamps[key] != nil
+            let stamp = observed.stamps[key] ?? InstallerPathState(path)
+            if !registered { extraStamps[key] = stamp }
+            let stat: InstallerFileStat
+            switch stamp {
+            case .present(let file): stat = file
+            case .unavailable(ENOENT):
                 unavailable += 1
                 continue
+            case .unavailable(let code):
+                let message = "\(path) — \(String(cString: strerror(code)))"
+                return ([], [:], false, observed, extraStamps, .fileSystem(operation: "read", message: message))
             }
             if let expected = observed.names[key] {
                 expectedNames[stat.identity, default: []].formUnion(expected)
@@ -356,11 +363,11 @@ public struct SystemFontNameSource: FontNameSource {
         return fingerprint(registered: files, faces: faces)
     }
     private func fingerprint(registered: [RegisteredFontFile], faces: [RegisteredFaceInfo]) -> Fingerprint {
-        var stamps: [Data: InstallerFileStat?] = [:]
+        var stamps: [Data: InstallerPathState] = [:]
         var names: [Data: Set<String>] = [:]
         for file in registered {
             let key = Data(file.path.utf8)
-            if stamps[key] == nil { stamps.updateValue(InstallerFileStat(file.path), forKey: key) }
+            if stamps[key] == nil { stamps[key] = InstallerPathState(file.path) }
             names[key, default: []].formUnion(file.postscriptNames.filter { !$0.isEmpty })
         }
         for face in faces {
@@ -370,7 +377,7 @@ public struct SystemFontNameSource: FontNameSource {
             if names[key] == nil { names[key] = [] }
             if !face.postscriptName.isEmpty { names[key]?.insert(face.postscriptName) }
         }
-        let roots = (folders.map(\.0) + [userFontsFolder]).map { InstallerFileStat($0.path) }
+        let roots = (folders.map(\.0) + [userFontsFolder]).map { InstallerPathState($0.path) }
         return .init(stamps: stamps, names: names, roots: roots, disabledFaces: Set(faces.filter { !$0.enabled }))
     }
 }
