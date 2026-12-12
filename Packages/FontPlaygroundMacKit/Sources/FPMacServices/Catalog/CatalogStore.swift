@@ -8,6 +8,16 @@ public actor CatalogStore: FontCataloging {
         var faces: [String: [FaceRecord]] = [:]
         var errors: [String: CatalogCache.Failure] = [:]
         var skipped: [(path: String, reason: SkipReason)] = []
+        var unsupportedStamps: [Data: DiscoveredFileStamp] = [:]
+        mutating func setUnsupported(_ path: String, stamp: DiscoveredFileStamp?) {
+            let key = Data(path.utf8)
+            if stamp == nil {
+                skipped.removeAll { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(key) }
+            } else if !skipped.contains(where: { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(key) }) {
+                skipped.append((path, .unsupportedFormat))
+            }
+            unsupportedStamps[key] = stamp
+        }
         var folderIssues: [CatalogIssue] = []
         var menuVisible: Set<String> = []
         var registeredFaces: [RegisteredFaceInfo] = []
@@ -48,6 +58,13 @@ public actor CatalogStore: FontCataloging {
             }
         }
         mutating func refreshIdentities(using statPath: (String) -> PathStatResult, removing: String? = nil) {
+            for (key, stamp) in unsupportedStamps {
+                let path = String(decoding: key, as: UTF8.self)
+                let outcome = statPath(path)
+                if case .regular(let live) = outcome, live == stamp { continue }
+                setUnsupported(path, stamp: nil)
+                reportChange(path, outcome: outcome)
+            }
             // A registry alias can retarget independently of the edited file. Reconcile once
             // per distinct path at a mutation or scan boundary, never per face or progress tick.
             for path in registryIdentities.keys {
@@ -75,6 +92,26 @@ public actor CatalogStore: FontCataloging {
             }
         }
         mutating func reconcileRegistrations(using probes: PathStatCache? = nil) {
+            // A surviving link can change while a different spelling is being
+            // scanned. Revalidate the entire group using this phase's probes.
+            if let probes {
+                let represented = Set(files.map(\.stamp))
+                var aliases: [DiscoveredFileStamp: [String]] = [:]
+                for file in files {
+                    for path in file.orderedPaths where registryIdentities[path] == nil {
+                        if path.utf8.elementsEqual(file.path.utf8) { continue }
+                        let outcome = probes.stat(path)
+                        if case .regular(let live) = outcome, represented.contains(live) {
+                            aliases[live, default: []].append(path)
+                        } else {
+                            reportChange(path, outcome: outcome)
+                        }
+                    }
+                }
+                for index in files.indices {
+                    files[index].spellings = [files[index].path] + (aliases[files[index].stamp] ?? [])
+                }
+            }
             // A recovered path is still missing from this snapshot until we have its
             // record. A new stat alone cannot supply the helper's result.
             if !registryIssues.isEmpty || !transientIssues.isEmpty {
@@ -82,9 +119,7 @@ public actor CatalogStore: FontCataloging {
                 let identities = Set(represented.map(\.identity))
                 func unresolved(_ key: Data) -> Bool {
                     let path = String(decoding: key, as: UTF8.self)
-                    if skipped.contains(where: { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(key) }) {
-                        return false
-                    }
+                    if unsupportedStamps[key] != nil { return false }
                     if let registered = registryIdentities[path] {
                         guard let identity = registered.identity else { return true }
                         return !identities.contains(identity)
@@ -349,9 +384,7 @@ public actor CatalogStore: FontCataloging {
                 case .sfnt:
                     working.files.append(file); misses.append(file)
                 case .other:
-                    if !working.skipped.contains(where: { $0.path == file.path && $0.reason == .unsupportedFormat }) {
-                        working.skipped.append((file.path, .unsupportedFormat))
-                    }
+                    working.setUnsupported(file.path, stamp: file.stamp)
                 case .unreadable(let code):
                     working.folderIssues.append(FontDiscovery.discoveryFailure(file.path, status: -1, errno: code))
                 }
@@ -430,6 +463,7 @@ public actor CatalogStore: FontCataloging {
             let partial = working
             working = oldWorking
             working.skipped = partial.skipped; working.folderIssues = partial.folderIssues
+            working.unsupportedStamps = partial.unsupportedStamps
             working.menuVisible = partial.menuVisible; working.registeredFaces = partial.registeredFaces
             working.registeredFiles = partial.registeredFiles
             working.registryIdentities = partial.registryIdentities
@@ -441,8 +475,19 @@ public actor CatalogStore: FontCataloging {
             let probes = PathStatCache(statPath: statPath)
             working.refreshIdentities(using: probes.stat)
             let finishedIDs = Set(completed.map(\.stamp.identity))
-            let finished = partial.files.filter { finishedIDs.contains($0.stamp.identity) }
-            let finishedPaths = Set(completed.map(\.path)).union(finished.map(\.path))
+            // Validate before deciding which previous entries to discard. A
+            // vanished alias cannot displace an earlier still-live spelling.
+            var finished: [DiscoveredFile] = []
+            for file in partial.files where finishedIDs.contains(file.stamp.identity) {
+                let outcome = probes.stat(file.path)
+                if case .regular(let current) = outcome, current == file.stamp {
+                    finished.append(file)
+                } else {
+                    cache?.removeValues(forKeys: [file.path])
+                    working.reportChange(file.path, outcome: outcome)
+                }
+            }
+            let finishedPaths = Set(finished.map(\.path))
             let recoveredIDs = Set(finished.map(\.stamp.identity))
             working.discard(
                 Set(
@@ -453,14 +498,6 @@ public actor CatalogStore: FontCataloging {
                             || (finishedIDs.contains($0.stamp.identity) && probes.stat($0.path).stamp != $0.stamp)
                     }.map(\.path)))
             for file in finished {
-                // The last batch or recovery could have been blocked for a long
-                // time. Only commit earlier completions that are still current.
-                let outcome = probes.stat(file.path)
-                guard case .regular(let current) = outcome, current == file.stamp else {
-                    cache?.removeValues(forKeys: [file.path])
-                    working.reportChange(file.path, outcome: outcome)
-                    continue
-                }
                 working.transientIssues.removeValue(forKey: Data(file.path.utf8))
                 working.files.append(file)
                 working.faces[file.path] = partial.faces[file.path];
@@ -619,15 +656,9 @@ public actor CatalogStore: FontCataloging {
                 // Even an unchanged inode can now contain an unsupported format.
                 switch FontDiscovery.probeFormat(spelling) {
                 case .sfnt:
-                    working.skipped.removeAll {
-                        $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(spelling.utf8)
-                    }
+                    working.setUnsupported(spelling, stamp: nil)
                 case .other:
-                    if !working.skipped.contains(where: {
-                        $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(spelling.utf8)
-                    }) {
-                        working.skipped.append((spelling, .unsupportedFormat))
-                    }
+                    working.setUnsupported(spelling, stamp: stamp)
                     continue recovery
                 case .unreadable(let code):
                     working.reportChange(spelling, outcome: .failed(status: -1, errno: code))
@@ -753,7 +784,7 @@ public actor CatalogStore: FontCataloging {
         if !file.spellings.contains(where: { $0.utf8.elementsEqual(path.utf8) }) { file.spellings.append(path) }
         let live = probes.stat(path)
         if case .regular(let current) = live, current == stamp {
-            working.skipped.removeAll { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(path.utf8) }
+            working.setUnsupported(path, stamp: nil)
             working.files.append(file); merge(result)
             working.menuVisible.formUnion((result.faces[path] ?? []).compactMap(\.postscriptName))
         } else {
@@ -783,7 +814,7 @@ public actor CatalogStore: FontCataloging {
         for index in working.files.indices {
             working.files[index].spellings.removeAll { $0.utf8.elementsEqual(path.utf8) }
         }
-        working.skipped.removeAll { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(path.utf8) }
+        working.setUnsupported(path, stamp: nil)
         working.transientIssues.removeValue(forKey: Data(path.utf8))
         if !working.files.contains(where: { $0.path == path }) { cache?.removeValues(forKeys: [path]) }
         await revalidateWinners(using: probes, scan: scanForNote)

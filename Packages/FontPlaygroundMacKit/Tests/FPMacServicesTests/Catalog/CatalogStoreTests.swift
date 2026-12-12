@@ -809,6 +809,62 @@ struct CatalogStoreTests {
         #expect(recovered.counts.files == 1 && recovered.counts.unreadableFiles == 0)
     }
 
+    @Test func cancelledCompletedAliasCannotDisplaceLiveEarlierSpelling() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf"), alias = f.root.appendingPathComponent("Alias.ttf")
+        var config = f.configuration
+        config.batchMaxFiles = 1; config.maxConcurrentScans = 1
+        let store = await f.store(config: config)
+        _ = try await store.refresh(.full)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file)
+        f.registry.files = [.init(path: alias.path, postscriptNames: [])]
+        let other = try f.stub("B.ttf")
+        await f.engine.resetCalls()
+        await f.engine.blockScan(1)
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls == [[alias.path], [other.path]] }
+        try FileManager.default.removeItem(at: alias)
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        let current = await store.currentSnapshot()
+        #expect(current.faces.map(\.path) == [file.path] && current.counts.unreadableFiles == 1)
+        #expect(try Set(f.entries().keys) == [file.path])
+    }
+
+    @Test func remainingWalkedAliasesAreRecheckedAfterSurvivorScan() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = f.fonts.appendingPathComponent("B.ttf"),
+            c = f.fonts.appendingPathComponent("C.ttf")
+        for link in [b, c] { try FileManager.default.linkItem(at: a, to: link) }
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        try FileManager.default.removeItem(at: a)
+        await f.engine.blockNextScan()
+        let pending = Task { await store.noteRemoved(a) }
+        try await eventually { await f.engine.calls.last == [b.path] }
+        try FileManager.default.removeItem(at: c)
+        await f.engine.release()
+        let current = await pending.value
+        #expect(current.faces.map(\.path) == [b.path])
+        #expect(current.issues.contains(FontDiscovery.discoveryFailure(c.path, status: -1, errno: ENOENT)))
+    }
+
+    @Test func disappearingUnsupportedFileReportsCurrentFailureInsteadOfOldSkip() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let bad = try f.stub("Bad.ttf", bytes: Data("invalid".utf8))
+        _ = try f.stub("Good.ttf")
+        f.registry.files = [.init(path: bad.path, postscriptNames: [])]
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try FileManager.default.removeItem(at: bad)
+        await f.engine.release()
+        let current = try await pending.value
+        #expect(current.counts.skippedFiles == 0 && current.counts.unreadableFiles == 1)
+        #expect(current.issues.contains(FontDiscovery.discoveryFailure(bad.path, status: -1, errno: ENOENT)))
+    }
+
     @Test func cancellationRetainsAlreadyRecoveredSurvivors() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")

@@ -70,7 +70,19 @@ public struct FaceRecord: Codable, Sendable, Hashable {
             try values.encode(notice, forKey: .notice)
         }
     }
-    public var path: String
+    // FaceKey lookup can match a normalized alias. A record still has to
+    // change when the only usable spelling moves between NFC and NFD so
+    // the catalog, picker and existing recipe all receive the new path.
+    private struct PathSpelling: Hashable, Sendable {
+        let value: String
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.value.utf8.elementsEqual(rhs.value.utf8) }
+        func hash(into hasher: inout Hasher) { hasher.combine(Data(value.utf8)) }
+    }
+    private var spelling: PathSpelling
+    public var path: String {
+        get { spelling.value }
+        set { spelling = PathSpelling(value: newValue) }
+    }
     public var index: Int
     public var size: Int
     public var mtime: Double
@@ -148,7 +160,7 @@ public struct FaceRecord: Codable, Sendable, Hashable {
             self.unshaped = clamped
             plannableCoverage = clamped.isEmpty ? coverage : coverage.subtracting(clamped)
         }
-        self.path = path
+        spelling = PathSpelling(value: path)
         self.index = index
         self.size = size
         self.mtime = mtime

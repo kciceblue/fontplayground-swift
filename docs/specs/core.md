@@ -219,6 +219,8 @@ public struct CodepointSet: Hashable, Codable, Sendable {
 
 #### 3. `FaceRecord`
 
+Record equality includes the exact UTF-8 bytes of the file path. A change in spelling alone must refresh the catalog, picker, and recipe on volumes where the old spelling may no longer open the file. This does not change the stored path string or the lookup semantics of `FaceKey`.
+
 ```swift
 public struct FaceRecord: Codable, Sendable, Hashable {
     public enum Outline: String, Codable, Sendable { case glyf, cff = "CFF", cff2 = "CFF2", none }
