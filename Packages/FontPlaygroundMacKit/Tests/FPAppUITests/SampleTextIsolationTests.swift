@@ -79,6 +79,30 @@ import Testing
         #expect(inspectorInvalidations.count == 1)
     }
 
+    @Test func restoringCanonicallyEquivalentSampleUpdatesStorageAnalysisAndPreview() throws {
+        let rig = try ShellRig()
+        let model = AppModel(services: rig.services)
+        defer { model.prepareForTermination() }
+        model.edit {
+            $0.add(ShellFaces.make(text: "a\u{e9}"))
+            $0.setSampleText("a\u{e9}")
+        }
+        let before = model.sampleTextRevision
+        let editor = PreviewTextEditor.makeEditor(model: model)
+        defer { withExtendedLifetime(editor.scrollView) {} }
+        var restored = model.recipe
+        let changed = restored.setSampleText("ae\u{301}")
+        #expect(changed)
+        model.recipe = restored
+        editor.coordinator.refresh()
+        #expect(model.sampleTextRevision == before + 1)
+        #expect(model.lastAnalysisStage == .sampleTextOnly)
+        #expect(model.analysis == restored.analyze())
+        #expect(!model.analysis.missingSampleCharacters.isEmpty)
+        #expect(editor.textView.string.unicodeScalars.map(\.value) == [97, 101, 769])
+        #expect(RecipeDocument(recipe: model.recipe).sampleText.unicodeScalars.map(\.value) == [97, 101, 769])
+    }
+
     @Test func weightUndoPreservesDecomposedSampleScalars() throws {
         let rig = try RecipeTestRig()
         defer { rig.cleanup() }
@@ -224,7 +248,6 @@ import Testing
         let canonicalScans = AtomicCounter()
         PreviewConfiguration.$missingScalarsObserver.withValue({ canonicalScans.increment() }) {
             #expect(canonicalModel.missingNote() == nil)
-            canonicalModel.recipe.setSampleText("x")
             canonicalModel.recipe.setSampleText("ae\u{301}")
             #expect(canonicalModel.missingNote() != nil)
         }

@@ -316,7 +316,7 @@ import Testing
         #expect(spy.fontCalls == 0)
 
         // Baseline: coupled keystroke path rebuilding sidebar cards + renderer stat() + commands + action bar +
-        // duplicate missingScalars scan + O(N) text comparison and caret attribution.
+        // text comparison and caret attribution. Both paths use the memoized built-font missing note once.
         let baselineEditor = PreviewTextEditor.makeEditor(model: baselineModel)
         defer { withExtendedLifetime(baselineEditor.scrollView) {} }
         let baselineColumnState = RecipeColumnState.make(
@@ -344,8 +344,6 @@ import Testing
                     }
                     _ = baselineModel.commandState
                     _ = baselineModel.build.actionBarState
-                    _ = PreviewText.missingNote(
-                        baselineModel.previewConfiguration, text: baselineModel.recipe.sampleText)
                     _ = baselineEditor.textView.string != baselineModel.recipe.sampleText
                     baselineEditor.coordinator.updateCaretAttribution(announce: false)
                 })
