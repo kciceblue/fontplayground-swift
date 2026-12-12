@@ -16,7 +16,7 @@ extension InstallationIntegration {
         @Test(.enabled(if: TestEnv.appleFonts))
         func install3Install4Tooling7SystemNamesAreFoundWithoutNameMatching() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
-            let registry = SystemOnly()
+            let registry = InstallTestRegistry()
             let entries = try SystemFontNameSource(
                 registry: registry, folders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)],
                 userFontsFolder: f.fonts
@@ -517,6 +517,28 @@ extension InstallationIntegration {
             #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
         }
 
+        @Test func registryAliasOrderChangesTheWinningDomainWithoutReparsing() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let local = try f.source()
+            let user = f.fonts.appendingPathComponent("User.ttf")
+            try FileManager.default.linkItem(at: local, to: user)
+            let registry = FakeRegistry()
+            registry.files = [user, local].map { .init(path: $0.path, postscriptNames: [f.query.postscriptName]) }
+            let calls = OSAllocatedUnfairLock(initialState: 0)
+            let source = SystemFontNameSource(
+                registry: registry, folders: [(local.deletingLastPathComponent(), .local)], userFontsFolder: f.fonts
+            ) { url, domain in
+                calls.withLock { $0 += 1 }
+                return SystemFontNameSource.extractEntries(at: url, domain: domain)
+            }
+            let index = FontNameIndex(source: source)
+            #expect(try index.entries().first?.domain == .user)
+            registry.files.reverse()
+            let entry = try #require(try index.entries().first)
+            #expect(entry.domain == .local && entry.path == local.path)
+            #expect(calls.withLock { $0 } == 1)
+        }
+
         @Test func temporaryRedirectDuringParsingCannotPoisonRegisteredNames() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let original = try f.source()
@@ -586,31 +608,10 @@ extension InstallationIntegration {
             #expect(try SystemFontNameSource.walkRoot(alias, captured: captured) != nil)
         }
 
-        private struct SystemOnly: NameRegistrationSource {
-            let system = CoreTextFontRegistry()
-            func nameRegistrations() -> (files: [RegisteredFontFile], faces: [RegisteredFaceInfo]) {
-                let snapshot = system.nameRegistrations()
-                return (
-                    snapshot.files.filter { $0.path.hasPrefix("/System/") },
-                    snapshot.faces.filter { $0.path?.hasPrefix("/System/") == true }
-                )
-            }
-            func registeredFontFiles() -> [RegisteredFontFile] {
-                system.registeredFontFiles().filter { $0.path.hasPrefix("/System/") }
-            }
-            func registeredFaces(includeDisabled: Bool) -> [RegisteredFaceInfo] {
-                system.registeredFaces(includeDisabled: includeDisabled).filter {
-                    $0.path?.hasPrefix("/System/") == true
-                }
-            }
-            func menuVisiblePostScriptNames() -> Set<String> {
-                system.menuVisiblePostScriptNames()
-            }
-        }
         @Test(.enabled(if: TestEnv.appleFonts)) func completeSystemNameSnapshotExcludesRealUserFolders() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let source = SystemFontNameSource(
-                registry: SystemOnly(), folders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)],
+                registry: InstallTestRegistry(), folders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)],
                 userFontsFolder: f.fonts)
             let index = FontNameIndex(source: source)
             let entries = try index.entries()
@@ -789,7 +790,8 @@ extension InstallationIntegration {
         @Test(.enabled(if: TestEnv.appleFonts)) func indexBudgets() async throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let installer = f.installer(
-                registry: SystemOnly(), systemFolders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)])
+                registry: InstallTestRegistry(),
+                systemFolders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)])
             let start = ContinuousClock.now
             #expect(try await installer.conflict(for: f.query) == .noConflict)
             let cold = start.duration(to: .now)

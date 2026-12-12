@@ -18,7 +18,8 @@ extension InstallationIntegration {
             let q = InstallQuery(family: "hELVETICA", style: "Regular", postscriptName: f.query.postscriptName)
             #expect(
                 try await f.installer(
-                    registry: CoreTextFontRegistry(), systemFolders: FontInstaller.defaultSystemFolders
+                    registry: InstallTestRegistry(),
+                    systemFolders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)]
                 )
                 .conflict(for: q) == .block(.systemHas(name: "hELVETICA")))
         }
@@ -34,7 +35,7 @@ extension InstallationIntegration {
             let url = try f.source()
             try ProcessScopeFonts.register(url); defer { ProcessScopeFonts.unregister(url) }
             #expect(
-                try await f.installer(registry: CoreTextFontRegistry()).conflict(for: f.query)
+                try await f.installer(registry: InstallTestRegistry(root: f.root)).conflict(for: f.query)
                     == .block(.youHave(name: f.family)))
         }
         @Test func localizedFamilyBlocks() async throws {
@@ -49,7 +50,7 @@ extension InstallationIntegration {
             try ProcessScopeFonts.register(url); defer { ProcessScopeFonts.unregister(url) }
             let q = InstallQuery(family: localized, style: "Regular", postscriptName: "Unique" + TestEnv.tag())
             #expect(
-                try await f.installer(registry: CoreTextFontRegistry()).conflict(for: q)
+                try await f.installer(registry: InstallTestRegistry(root: f.root)).conflict(for: q)
                     == .block(.youHave(name: localized)))
         }
         @Test func userNonForgedFontBlocks() async throws {
@@ -111,7 +112,8 @@ extension InstallationIntegration {
             let q = InstallQuery(family: f.family, style: "Regular", postscriptName: "Helvetica")
             #expect(
                 try await f.installer(
-                    registry: CoreTextFontRegistry(), systemFolders: FontInstaller.defaultSystemFolders
+                    registry: InstallTestRegistry(),
+                    systemFolders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)]
                 )
                 .conflict(for: q) == .block(.internalNameInUse(postscriptName: "Helvetica")))
         }

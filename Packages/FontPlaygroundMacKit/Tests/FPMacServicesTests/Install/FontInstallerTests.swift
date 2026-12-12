@@ -264,7 +264,7 @@ extension InstallationIntegration {
         func install11Tooling7UserFolderIsRecognisedThroughSymlinks() async throws {
             let root = URL(fileURLWithPath: "/private/tmp/fpmac-\(UUID())")
             let f = try InstallFixture(root: root); defer { f.cleanup() }
-            let installer = f.installer(registry: CoreTextFontRegistry())
+            let installer = f.installer(registry: InstallTestRegistry(root: f.root))
             let old = try await installer.install(f.source(), expecting: f.query)
             try ProcessScopeFonts.register(old.fileURL); defer { ProcessScopeFonts.unregister(old.fileURL) }
             #expect(try await installer.conflict(for: f.query) == .replaceOurs(old))

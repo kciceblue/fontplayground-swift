@@ -56,6 +56,7 @@ enum InstallerPathState: Equatable, Sendable {
 public struct SystemFontNameSource: FontNameSource {
     struct Fingerprint: Equatable, Sendable {
         var stamps: [Data: InstallerPathState]
+        var firstPaths: [InstallerFileStat.Identity: Data]
         var names: [Data: Set<String>]
         var roots: [InstallerPathState]
         var disabledFaces: Set<RegisteredFaceInfo>
@@ -392,20 +393,35 @@ public struct SystemFontNameSource: FontNameSource {
     }
     private func fingerprint(registered: [RegisteredFontFile], faces: [RegisteredFaceInfo]) -> Fingerprint {
         var stamps: [Data: InstallerPathState] = [:]
+        var firstPaths: [InstallerFileStat.Identity: Data] = [:]
         var names: [Data: Set<String>] = [:]
+        // Only the first spelling of each inode affects the selected path and
+        // domain. Reordering unrelated registry entries must not invalidate a hit.
+        func observe(_ path: String) -> Data {
+            let key = Data(path.utf8)
+            if stamps[key] == nil {
+                let state = InstallerPathState(path)
+                stamps[key] = state
+                if case .present(let stamp) = state, firstPaths[stamp.identity] == nil {
+                    firstPaths[stamp.identity] = key
+                }
+            }
+            return key
+        }
         for file in registered {
-            let key = Data(file.path.utf8)
-            if stamps[key] == nil { stamps[key] = InstallerPathState(file.path) }
+            let key = observe(file.path)
             names[key, default: []].formUnion(file.postscriptNames.filter { !$0.isEmpty })
         }
         for face in faces {
             guard let path = face.path else { continue }
-            let key = Data(path.utf8)
+            let key = observe(path)
             // A registered path is evidence of a font even when CoreText lacks its name.
             if names[key] == nil { names[key] = [] }
             if !face.postscriptName.isEmpty { names[key]?.insert(face.postscriptName) }
         }
         let roots = (folders.map(\.0) + [userFontsFolder]).map { InstallerPathState($0.path) }
-        return .init(stamps: stamps, names: names, roots: roots, disabledFaces: Set(faces.filter { !$0.enabled }))
+        return .init(
+            stamps: stamps, firstPaths: firstPaths, names: names, roots: roots,
+            disabledFaces: Set(faces.filter { !$0.enabled }))
     }
 }
