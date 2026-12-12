@@ -34,10 +34,10 @@ enum RecipeText {
     static let styleHelp = String(
         localized: "Another style of the same family", bundle: .module, comment: "recipe.style.help")
     static let size = String(localized: "Size", bundle: .module, comment: "recipe.size")
-    static let percent = String(localized: "%", bundle: .module, comment: "recipe.size.unit")
     static let sizeHelp = String(
-        localized: "Draw this font's characters larger or smaller (100 % keeps them as they are)", bundle: .module,
-        comment: "recipe.size.help")
+        localized:
+            "Draw this font's characters larger or smaller, from \(SizePercentText.minimum)% to \(SizePercentText.maximum)% (100% keeps them as they are)",
+        bundle: .module, comment: "recipe.size.help")
     static let weight = String(localized: "Weight", bundle: .module, comment: "recipe.weight")
     static let weightHelp = String(
         localized: "Make this font bolder or lighter (“As is” keeps it unchanged)", bundle: .module,
@@ -93,20 +93,16 @@ enum RecipeText {
     static func cardAccessibilityLabel(role: String, family: String, style: String) -> String {
         String(localized: "\(role): \(family) \(style)", bundle: .module, comment: "recipe.card.accessibility")
     }
-    /// `showsPattern` is false while the card shows the hollow dot (Colour by Font off or built mode).
+    /// The numbered badge's label. The dot is labelled only while it shows that badge (Colour by Font on); the empty
+    /// outline shown while it is off is decorative and hidden from VoiceOver.
     static func dotAccessibilityLabel(
-        index: Int, family: String? = nil, style: String? = nil, showsPattern: Bool = true, locale: Locale = .current
+        index: Int, family: String? = nil, style: String? = nil, locale: Locale = .current
     ) -> String {
         let token = MixPalette.attributionToken(forMaterialAt: index)
         let number = token.badgeNumber.formatted(.number.locale(locale))
         let pattern = token.pattern.localizedName
         if let family, !family.isEmpty {
             let fontName = style.map { $0.isEmpty ? family : "\(family) \($0)" } ?? family
-            guard showsPattern else {
-                return String(
-                    localized: "Font #\(number) — \(fontName)", bundle: .module,
-                    comment: "recipe.dot.accessibility.plain")
-            }
             return String(
                 localized: "Font #\(number), \(pattern) — \(fontName)", bundle: .module,
                 comment: "recipe.dot.accessibility.attributed")
@@ -114,6 +110,12 @@ enum RecipeText {
         return String(
             localized: "Font #\(number), \(pattern) in Colour by Font", bundle: .module,
             comment: "recipe.dot.accessibility")
+    }
+    static func changeAccessibilityLabel(family: String) -> String {
+        String(localized: "Change \(family)", bundle: .module, comment: "recipe.change.accessibility")
+    }
+    static func styleAccessibilityLabel(family: String) -> String {
+        String(localized: "Style of \(family)", bundle: .module, comment: "recipe.style.accessibility")
     }
     static func moreActionsAccessibilityLabel(family: String) -> String {
         String(localized: "More actions for \(family)", bundle: .module, comment: "recipe.actions.accessibility")

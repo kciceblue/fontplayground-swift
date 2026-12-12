@@ -1,63 +1,7 @@
-// Colour by Font attribution tokens shared by the font cards and the preview (WCAG 1.4.1: never colour alone).
+// Colour by Font attribution views shared by the font cards and the preview (WCAG 1.4.1: never colour alone).
+// The tokens they draw (`MixAttributionToken`, `MixUnderlinePattern`) are in EditingShared.swift (ui-editing.md §S3).
 import AppKit
 import SwiftUI
-
-/// Distinct underline patterns paired with `MixPalette` colours so font attribution never relies on hue alone.
-public enum MixUnderlinePattern: Int, CaseIterable, Equatable, Sendable {
-    case single = 0
-    case double = 1
-    case dotted = 2
-    case dashed = 3
-    case dashDot = 4
-
-    public var underlineStyle: NSUnderlineStyle {
-        switch self {
-        case .single: .single
-        case .double: .double
-        case .dotted: [.single, .patternDot]
-        case .dashed: [.single, .patternDash]
-        case .dashDot: [.single, .patternDashDot]
-        }
-    }
-
-    public var localizedName: String {
-        switch self {
-        case .single:
-            String(localized: "solid underline", bundle: .module, comment: "attribution.pattern.single")
-        case .double:
-            String(localized: "double underline", bundle: .module, comment: "attribution.pattern.double")
-        case .dotted:
-            String(localized: "dotted underline", bundle: .module, comment: "attribution.pattern.dotted")
-        case .dashed:
-            String(localized: "dashed underline", bundle: .module, comment: "attribution.pattern.dashed")
-        case .dashDot:
-            String(localized: "dash-dot underline", bundle: .module, comment: "attribution.pattern.dashDot")
-        }
-    }
-}
-
-/// Shared non-colour + colour attribution token linking a font card to its preview runs.
-public struct MixAttributionToken: Equatable, Sendable {
-    public let materialIndex: Int
-    public var badgeNumber: Int { materialIndex + 1 }
-    public let pattern: MixUnderlinePattern
-
-    public init(materialIndex: Int) {
-        let normalized = max(0, materialIndex)
-        self.materialIndex = normalized
-        let patterns = MixUnderlinePattern.allCases
-        self.pattern = patterns[normalized % patterns.count]
-    }
-
-    public var underlineStyle: NSUnderlineStyle { pattern.underlineStyle }
-    @MainActor public var colour: NSColor { MixPalette.colour(forMaterialAt: materialIndex) }
-}
-
-extension MixPalette {
-    nonisolated public static func attributionToken(forMaterialAt index: Int) -> MixAttributionToken {
-        MixAttributionToken(materialIndex: index)
-    }
-}
 
 /// Compact vector swatch depicting a `MixUnderlinePattern` beside a font badge.
 @MainActor struct MixUnderlineSwatch: View {

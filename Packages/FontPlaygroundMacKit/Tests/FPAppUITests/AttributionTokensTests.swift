@@ -2,6 +2,7 @@ import AppKit
 import CoreText
 import FPCore
 import FPMacServices
+import SwiftUI
 import Testing
 
 @testable import FPAppUI
@@ -27,6 +28,14 @@ import Testing
         m.colourByFont = true
         let e = PreviewTextEditor.makeEditor(model: m)
         let storage = try #require(e.textView.textStorage)
+        let thickDashed = NSUnderlineStyle([.thick, .patternDash]).rawValue
+        // Missing wins: a missing run keeps the thick dashed missing underline, never a font's thin pattern.
+        func expectMissingUnderline(at offset: Int, _ comment: Comment) {
+            #expect(storage.attribute(.underlineStyle, at: offset, effectiveRange: nil) as? Int == thickDashed, comment)
+            #expect(
+                storage.attribute(.underlineColor, at: offset, effectiveRange: nil) as? NSColor
+                    == MixPalette.missingUnderline, comment)
+        }
         let baseLineHeight = try #require(
             storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
         ).minimumLineHeight
@@ -42,17 +51,24 @@ import Testing
             #expect(storage.attribute(.underlineColor, at: offset, effectiveRange: nil) as? NSColor == token.colour)
             #expect(storage.attribute(.toolTip, at: offset, effectiveRange: nil) as? String == expectedToolTip)
         }
-        // Missing character has no underline, keeps missing background and tooltip.
-        #expect(storage.attribute(.underlineStyle, at: 3, effectiveRange: nil) == nil)
+        // The missing character keeps the missing background and the thick dashed missing underline (ui-shell.md
+        // §S9), not font #4's thin dashed pattern, and gets the missing tooltip.
+        expectMissingUnderline(at: 3, "Colour by Font on")
+        #expect(
+            storage.attribute(.backgroundColor, at: 3, effectiveRange: nil) as? NSColor == MixPalette.missingBackground)
         #expect(storage.attribute(.toolTip, at: 3, effectiveRange: nil) as? String == PreviewText.missingRunToolTip)
         #expect(e.textView.textLayoutManager != nil)
 
-        // Turning Colour by Font off clears underlines and tooltips while preserving line height.
+        // Turning Colour by Font off clears the font underlines and tooltips while preserving line height; the missing
+        // underline stays.
         m.colourByFont = false
         e.coordinator.refresh()
-        for offset in 0..<4 {
+        for offset in 0..<3 {
             #expect(storage.attribute(.underlineStyle, at: offset, effectiveRange: nil) == nil)
             #expect(storage.attribute(.underlineColor, at: offset, effectiveRange: nil) == nil)
+        }
+        expectMissingUnderline(at: 3, "Colour by Font off")
+        for offset in 0..<4 {
             #expect(storage.attribute(.toolTip, at: offset, effectiveRange: nil) == nil)
         }
         let offLineHeight = try #require(
@@ -60,13 +76,15 @@ import Testing
         ).minimumLineHeight
         #expect(abs(offLineHeight - baseLineHeight) < 0.001)
 
-        // Built-font mode never draws mix underlines or tooltips even if Colour by Font is on.
+        // Built-font mode never draws font underlines or tooltips even if Colour by Font is on. The built font (A)
+        // covers only "a", so 漢, → and 한 keep the missing underline.
         m.colourByFont = true
         m.builtFont = .init(url: URL(fileURLWithPath: f.a.path), displayName: "Built", spec: m.recipe.forgeSpec())
         e.coordinator.refresh()
+        #expect(storage.attribute(.underlineStyle, at: 0, effectiveRange: nil) == nil)
+        #expect(storage.attribute(.underlineColor, at: 0, effectiveRange: nil) == nil)
+        for offset in 1..<4 { expectMissingUnderline(at: offset, "built, offset \(offset)") }
         for offset in 0..<4 {
-            #expect(storage.attribute(.underlineStyle, at: offset, effectiveRange: nil) == nil)
-            #expect(storage.attribute(.underlineColor, at: offset, effectiveRange: nil) == nil)
             #expect(storage.attribute(.toolTip, at: offset, effectiveRange: nil) == nil)
         }
         #expect(m.previewCaretAttribution == nil)
@@ -282,6 +300,80 @@ import Testing
                 #expect(index == styled[offset], "\(text.debugDescription) at \(offset)")
             }
         }
+    }
+
+    @Test func textViewAttributionFollowsEveryApplyPathIncludingColourOnlyEarlyReturns() throws {
+        let f = try PreviewFixtureFonts()
+        let m = f.model([f.a, f.b], text: "a漢")
+        let e = PreviewTextEditor.makeEditor(model: m)
+        let v = e.textView
+        let styler = try #require(e.coordinator.styler)
+        func expectCurrent(_ comment: Comment) {
+            #expect(v.attributionConfiguration == styler.configuration, comment)
+            #expect(v.attributionConfiguration == m.previewConfiguration, comment)
+        }
+        expectCurrent("initial")
+        m.colourByFont = true
+        e.coordinator.refresh()
+        expectCurrent("mix, colour-only")
+        m.previewPointSize = 20
+        e.coordinator.refresh()
+        expectCurrent("mix, size-only")
+        m.builtFont = .init(url: URL(fileURLWithPath: f.a.path), displayName: "Built", spec: m.recipe.forgeSpec())
+        e.coordinator.refresh()
+        expectCurrent("built")
+        // A colour-only change in built mode returns early from apply(_:) without rebuilding the fonts.
+        let rebuilds = styler.fontRebuildCount
+        m.colourByFont = false
+        e.coordinator.refresh()
+        #expect(styler.fontRebuildCount == rebuilds)
+        #expect(v.attributionConfiguration?.colourByFont == false)
+        expectCurrent("built, colour-only")
+        m.builtFont = nil
+        e.coordinator.refresh()
+        expectCurrent("back to the mix")
+
+        // The same early return in .empty mode.
+        let empty = f.model([], text: "abc")
+        let emptyEditor = PreviewTextEditor.makeEditor(model: empty)
+        let emptyStyler = try #require(emptyEditor.coordinator.styler)
+        let emptyRebuilds = emptyStyler.fontRebuildCount
+        empty.colourByFont.toggle()
+        emptyEditor.coordinator.refresh()
+        #expect(emptyStyler.fontRebuildCount == emptyRebuilds)
+        #expect(emptyEditor.textView.attributionConfiguration == emptyStyler.configuration)
+        #expect(emptyEditor.textView.attributionConfiguration?.colourByFont == empty.colourByFont)
+    }
+
+    @Test func cardDotStaysFilledWhileColourByFontIsOnInBuiltMode() throws {
+        // D27: the card dot is filled while Colour by Font is on and hollow while it is off, in every mode. The column
+        // must draw the same in built mode as in mix mode, and the two settings must draw differently.
+        _ = NSApplication.shared.setActivationPolicy(.prohibited)
+        let f = try PreviewFixtureFonts()
+        let m = f.model([f.a, f.b], text: "a漢")
+        let host = NSHostingView(rootView: RecipeColumn(model: m))
+        host.frame = NSRect(x: 0, y: 0, width: 320, height: 700)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        func pixels() throws -> Data {
+            PercentStepperFieldTests.settle(host)
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let bytes = try #require(bitmap.bitmapData)
+            return Data(bytes: bytes, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
+        }
+        m.colourByFont = false
+        let off = try pixels()
+        m.colourByFont = true
+        let on = try pixels()
+        #expect(on != off)
+        m.builtFont = .init(url: URL(fileURLWithPath: f.a.path), displayName: "Built", spec: m.recipe.forgeSpec())
+        #expect(m.previewConfiguration.isBuilt)
+        #expect(try pixels() == on)
+        m.colourByFont = false
+        #expect(try pixels() == off)
     }
 
     private static func waitUntil(_ condition: () -> Bool) async throws {

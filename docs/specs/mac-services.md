@@ -507,6 +507,8 @@ public struct CatalogProgress: Hashable, Sendable {
 public enum CatalogActivity: Hashable, Sendable { case idle, refreshing(CatalogProgress) }
 public struct CatalogSnapshot: Sendable {
     public var generation: Int                              // +1 per publish
+    public var facesRevision: Int                           // +1 per publish whose faces differ from the published ones;
+                                                            // equal faces keep it (0 outside a store)
     public var faces: [FaceRecord]                          // visible, deduped, sorted (§5)
     public var annotations: [FaceKey: FaceAnnotation]       // one per face in `faces`
     public var counts: CatalogCounts
@@ -719,7 +721,7 @@ The file is `<cacheDirectory>/catalog-v<N>.json` with `CatalogCache.schemaVersio
    - Collect `face` events per path and `file_error` events per path.
    - When a stream finishes, merge its files into the cache and the working set. A file that got neither faces nor an error → `.unreadable(code: "no_faces")`.
    - Progress counts files done over the misses.
-   - While scanning, publish snapshots at most every `publishInterval`, with `isComplete = false`.
+   - While scanning, publish snapshots at most every `publishInterval`, with `isComplete = false`, built (§5) from the hits and the batches done so far, so rows follow a running scan (`ui/picker.py:33`).
 6. **Helper failure.**
    - A stream that throws `EngineError.helperNotFound`, `.launchFailed` or `.incompatibleHelper` means the helper can't run at all (it ran for `hello()` a moment ago, but the runtime may have been removed since): cancel the other streams, keep the previous snapshot published (with `activity = .idle`), save nothing, and throw `CatalogError.engineUnavailable(String(describing: error))`.
    - A batch whose stream throws is bisected: each half is rescanned, recursively, down to single files. Faces and errors already received from the failed stream are kept; the halves rescan only the files that got neither. A single file whose scan throws gives `.unreadable(path, "helper_failed", message)` and is not cached.

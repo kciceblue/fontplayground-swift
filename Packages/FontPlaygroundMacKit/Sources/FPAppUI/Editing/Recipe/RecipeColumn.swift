@@ -10,18 +10,15 @@ import SwiftUI
     var body: some View {
         let state = RecipeColumnState.make(
             recipe: model.recipe, analysis: model.analysis, catalog: model.faceCatalog, isBuilding: model.isBuilding)
-        // Once per body, not per card: `previewConfiguration` checks the built font's staleness via `forgeSpec()`.
-        let colourByFont = model.colourByFont && !model.previewConfiguration.isBuilt
         VStack(alignment: .leading, spacing: 10) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(RecipeText.title).font(.title3.weight(.semibold))
+                    SectionHeading(RecipeText.title, font: .title3.weight(.semibold))
                     if state.isEmpty { emptyState.disabled(state.isLocked) }
                     ForEach(state.cards) { card in
                         VStack(alignment: .leading, spacing: 5) {
                             FontCardView(
-                                state: card, renderer: model.renderer,
-                                colourByFont: colourByFont,
+                                state: card, renderer: model.renderer, colourByFont: model.colourByFont,
                                 isLocked: state.isLocked, onAction: perform)
                             ForEach(Array(swaps.filter { $0.to.key == card.id }.enumerated()), id: \.offset) {
                                 _, swap in
@@ -72,7 +69,7 @@ import SwiftUI
             GroupBox {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        badge(1, filled: true); Text(RecipeText.mainTitle).font(.headline)
+                        badge(1, filled: true); SectionHeading(RecipeText.mainTitle, font: .headline)
                     }
                     Text(RecipeText.mainDescription).fixedSize(horizontal: false, vertical: true)
                     Button(RecipeText.chooseMain) { perform(.chooseMain) }.buttonStyle(.borderedProminent)
@@ -81,7 +78,7 @@ import SwiftUI
             GroupBox {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        badge(2, filled: false); Text(RecipeText.otherTitle).font(.headline)
+                        badge(2, filled: false); SectionHeading(RecipeText.otherTitle, font: .headline)
                     }
                     Text(RecipeText.otherDescription).fixedSize(horizontal: false, vertical: true)
                 }.foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)

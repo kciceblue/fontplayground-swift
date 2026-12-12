@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict
 from typing import Any
 
-from fpengine.face import FontFace
+from fpengine.face import FontFace, canonical_ranges
 from fpengine.scripts import GROUP_IDS
 
 FACE_RECORD_KEYS: tuple[str, ...] = (
@@ -63,7 +63,8 @@ def expand(rs: Iterable[Iterable[int]]) -> frozenset[int]:
 
 def face_to_dict(face: FontFace) -> dict:
     d = asdict(face)
-    d["codepoints"] = ranges(face.codepoints)
+    d.pop("codepoint_ranges")
+    d["codepoints"] = [[lo, hi] for lo, hi in face.codepoint_ranges]
     d["unshaped"] = ranges(face.unshaped)
     d["axes"] = [list(a) for a in face.axes]
     return d
@@ -71,7 +72,9 @@ def face_to_dict(face: FontFace) -> dict:
 
 def face_from_dict(d: dict) -> FontFace:
     d = dict(d)
-    d["codepoints"] = expand(d["codepoints"])
+    raw_ranges = d.pop("codepoint_ranges") if "codepoint_ranges" in d else d.pop("codepoints")
+    d.pop("codepoints", None)
+    d["codepoint_ranges"] = canonical_ranges(raw_ranges)
     d["axes"] = tuple(tuple(a) for a in d["axes"])
     d["local_names"] = tuple(d.get("local_names", ()))
     d["group_counts"] = tuple((g, n) for g, n in d.get("group_counts", ()))
@@ -104,7 +107,7 @@ def face_record(face: FontFace) -> dict[str, Any]:
         "italic": face.italic,
         "upem": face.upem,
         "glyph_count": face.glyph_count,
-        "coverage": ranges(face.codepoints),
+        "coverage": [[lo, hi] for lo, hi in face.codepoint_ranges],
         "group_counts": {group: face.counts[group] for group in GROUP_IDS if face.counts[group]},
         "embedding": face.embedding,
         "fs_type": face.fs_type,
@@ -143,7 +146,7 @@ def face_from_record(record: Mapping[str, Any]) -> FontFace:
         italic=record["italic"],
         upem=record["upem"],
         glyph_count=record["glyph_count"],
-        codepoints=expand(record["coverage"]),
+        codepoint_ranges=canonical_ranges(record["coverage"]),
         embedding=record["embedding"],
         has_color=record["has_color"],
         size=record["size"],

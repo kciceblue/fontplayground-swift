@@ -78,5 +78,39 @@ import Testing
         model.receiveSnapshot(ShellSnapshot.make(generation: 2))
         #expect(model.catalogStatus == CatalogStatus() && model.folderIssues.isEmpty)
     }
+    @Test func progressTicksWithUnchangedFacesRevisionSkipFaceCatalogRebuild() throws {
+        let rig = try ShellRig(), model = AppModel(services: rig.services)
+        let firstFace = ShellFaces.make("Alpha", path: "/fonts/alpha.ttf", postscriptName: "Alpha-Regular")
+        let secondFace = ShellFaces.make("Beta", path: "/fonts/beta.ttf", postscriptName: "Beta-Regular")
+
+        model.receiveSnapshot(ShellSnapshot.make(faces: [firstFace], generation: 1, facesRevision: 1))
+        #expect(model.catalogFaces == [firstFace])
+        #expect(model.faceCatalogBuildCount == 1)
+
+        for (step, done) in [(2, 0), (3, 48), (4, 100)] {
+            model.receiveSnapshot(
+                ShellSnapshot.make(
+                    faces: [firstFace], isComplete: false, scanning: true, generation: step, facesRevision: 1,
+                    done: done, total: 100, issues: [.folderMissing(folder: "/missing-\(step)")]))
+            #expect(model.catalogStatus.isScanning)
+            #expect(model.catalogStatus.done == done && model.catalogStatus.total == 100)
+            #expect(model.folderIssues.keys.contains("/missing-\(step)"))
+            #expect(model.faceCatalogBuildCount == 1)
+        }
+        // An applied revision is never reassigned: the store gives one revision one face list, so this skips even
+        // the array comparison in catalogFaces.didSet (which alone would keep faceCatalogBuildCount at 1 above).
+        model.receiveSnapshot(
+            ShellSnapshot.make(
+                faces: [secondFace], isComplete: false, scanning: true, generation: 5, facesRevision: 1, done: 100,
+                total: 100))
+        #expect(model.catalogFaces == [firstFace])
+
+        model.receiveSnapshot(
+            ShellSnapshot.make(
+                faces: [firstFace, secondFace], isComplete: true, scanning: false, generation: 6, facesRevision: 2))
+        #expect(model.catalogFaces == [firstFace, secondFace])
+        #expect(!model.catalogStatus.isScanning)
+        #expect(model.faceCatalogBuildCount == 2)
+    }
 
 }

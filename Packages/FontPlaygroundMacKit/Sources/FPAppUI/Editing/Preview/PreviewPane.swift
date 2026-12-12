@@ -44,14 +44,15 @@ public struct PreviewPane: View {
             PreviewTextEditor(model: model)
                 .overlay(alignment: .topLeading) {
                     if model.recipe.sampleText.isEmpty {
-                        Text(PreviewText.placeholder).foregroundStyle(.tertiary).padding(14).allowsHitTesting(false)
+                        Text(PreviewText.placeholder).foregroundStyle(Color(nsColor: MixPalette.placeholderText))
+                            .padding(14).allowsHitTesting(false)
                     }
                 }
             if configuration.mix != nil {
                 // A trial mix has no tallies of its own (mix and trial are the only modes with a mix).
                 CaretAttributionReadout(model: model, showsDraws: model.trial == nil)
             }
-            if let note = PreviewText.missingNote(configuration, text: model.recipe.sampleText) {
+            if let note = model.missingNote(for: configuration) {
                 MissingNoteStrip(note: note, disabled: model.isBuilding) { model.openPicker(note.request) }
             }
         }.padding(12)
@@ -92,6 +93,7 @@ public struct PreviewPane: View {
             }
         }.fixedSize(horizontal: true, vertical: false).help(Text(PreviewText.sampleHelp))
             .accessibilityLabel(Text(PreviewText.sampleText)).accessibilityValue(Text(label))
+            .accessibilityInputLabels(PreviewText.sampleInputLabels(label).map { Text($0) })
     }
 }
 
@@ -131,7 +133,7 @@ struct CaretAttributionStrip: View {
                 MixAttributionBadge(token: token, showsColour: colourByFont)
             case .missing:
                 Image(systemName: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color(nsColor: MixPalette.warningText))
                     .accessibilityHidden(true)
             }
             Text(description)

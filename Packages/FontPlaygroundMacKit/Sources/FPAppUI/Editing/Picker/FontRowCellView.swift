@@ -66,11 +66,11 @@ import FPCore
                     baseline: bounds.height - 20, width: available - (x - 8), colour: secondary, context: context)
             }
             if !tag.isEmpty {
+                let tagColour: NSColor =
+                    family.unavailableReason != nil ? secondary : selected ? foreground : MixPalette.successText
                 draw(
                     tag, font: systemFont(11), x: bounds.width - 8 - tagWidth, baseline: bounds.height - 20,
-                    width: tagWidth,
-                    colour: family.unavailableReason != nil ? secondary : selected ? foreground : .systemGreen,
-                    context: context)
+                    width: tagWidth, colour: tagColour, context: context)
             }
             let own = cache?.font(for: family.face, size: 18)
             drewInOwnFace = own != nil
