@@ -145,11 +145,14 @@ public enum PreviewText {
                 comment: "preview.run.missingAccessibility")
         }
     }
-    public static func missingNote(_ configuration: PreviewConfiguration, text: String) -> MissingNote? {
-        let missing = configuration.missingScalars(in: text); guard !missing.isEmpty else { return nil }
+    public static func missingNote(for missing: [Unicode.Scalar]) -> MissingNote? {
+        guard !missing.isEmpty else { return nil }
         let language = Languages.languagesForMissing(missing).first
         return MissingNote(
             text: missingText(missing), buttonTitle: language.map(addFontButtonTitle) ?? findFont,
             request: PickRequest(languageID: language?.id.rawValue ?? "any"))
+    }
+    public static func missingNote(_ configuration: PreviewConfiguration, text: String) -> MissingNote? {
+        missingNote(for: configuration.missingScalars(in: text))
     }
 }

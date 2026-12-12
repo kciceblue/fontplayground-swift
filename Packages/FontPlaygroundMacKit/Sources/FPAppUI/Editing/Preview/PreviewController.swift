@@ -37,7 +37,8 @@ extension AppModel {
     var previewConfiguration: PreviewConfiguration {
         let coverage = builtFont.flatMap { previewController.builtCoverage(for: $0.url, renderer: renderer) }
         return .make(
-            recipe: recipe, mix: analysis.mix, forgeSpec: analysis.forgeSpec, trial: trial, built: builtFont,
-            builtCoverage: coverage, pointSize: previewPointSize, colourByFont: colourByFont)
+            recipe: structuralRecipe, mix: structuralAnalysis.mix, forgeSpec: structuralAnalysis.forgeSpec,
+            trial: trial, built: builtFont, builtCoverage: coverage, pointSize: previewPointSize,
+            colourByFont: colourByFont)
     }
 }

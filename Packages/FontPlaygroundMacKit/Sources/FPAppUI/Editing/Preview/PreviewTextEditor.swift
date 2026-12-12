@@ -3,6 +3,8 @@ import SwiftUI
 
 struct PreviewTextEditor: NSViewRepresentable {
     let model: AppModel
+    var configuration: PreviewConfiguration?
+    var externalSampleTextRevision = 0
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
     func makeNSView(context: Context) -> NSScrollView {
         Self.buildEditor(model: model, coordinator: context.coordinator).scrollView
@@ -49,7 +51,8 @@ struct PreviewTextEditor: NSViewRepresentable {
         view.setAccessibilityLabel(PreviewText.editorAccessibilityLabel);
         view.setAccessibilityHelp(PreviewText.editorHelp)
         view.delegate = coordinator; coordinator.textView = view; scroll.documentView = view
-        view.string = model.recipe.sampleText
+        view.string = model.previewSampleText
+        coordinator.syncedSampleTextRevision = model.sampleTextRevision
         coordinator.styler = PreviewStyler(
             textView: view, renderer: model.renderer, configuration: model.previewConfiguration,
             recordsHistory: coordinator.recordsHistory)
@@ -72,8 +75,11 @@ struct PreviewTextEditor: NSViewRepresentable {
         var styler: PreviewStyler!
         private let undo = UndoManager()
         private var isApplyingModelText = false
+        var syncedSampleTextRevision = 0
         var recordsHistory = false
         private(set) var recipeUpdates: [String] = []
+        private(set) var sampleTextSyncCount = 0
+        private(set) var caretAttributionUpdateCount = 0
         init(model: AppModel) {
             self.model = model
             super.init()
@@ -92,11 +98,11 @@ struct PreviewTextEditor: NSViewRepresentable {
         @objc private func undoDidFinish(_ notification: Notification) { textDidChange(notification) }
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
         func textDidChange(_ notification: Notification) {
-            guard !isApplyingModelText, let view = textView, !view.hasMarkedText(),
-                view.string != model.recipe.sampleText
-            else { return }
-            model.recipe.setSampleText(view.string)
-            if recordsHistory { recipeUpdates.append(view.string) }
+            guard !isApplyingModelText, let view = textView, !view.hasMarkedText() else { return }
+            let text = view.string
+            guard model.setSampleText(text, fromEditor: true) else { return }
+            syncedSampleTextRevision = model.sampleTextRevision
+            if recordsHistory { recipeUpdates.append(text) }
             updateCaretAttribution(announce: false)
         }
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -110,6 +116,7 @@ struct PreviewTextEditor: NSViewRepresentable {
         func updateCaretAttribution(announce: Bool) {
             // The styler's configuration is what is drawn, and reading it skips the built font's staleness check.
             guard let view = textView, let configuration = styler?.configuration else { return }
+            caretAttributionUpdateCount += 1
             let next = PreviewAttribution.caretAttribution(
                 in: view.string, selectedRange: view.selectedRange(), configuration: configuration)
             if model.previewCaretAttribution != next {
@@ -121,16 +128,33 @@ struct PreviewTextEditor: NSViewRepresentable {
         }
         func refresh() {
             guard let view = textView else { return }
-            if !view.hasMarkedText(), view.string != model.recipe.sampleText {
-                isApplyingModelText = true
-                view.noteTextEdit()
-                undo.disableUndoRegistration()
-                view.textStorage?.replaceCharacters(
-                    in: NSRange(location: 0, length: (view.string as NSString).length), with: model.recipe.sampleText)
-                undo.enableUndoRegistration(); undo.removeAllActions(); isApplyingModelText = false
+            var needsCaretUpdate = false
+            if syncedSampleTextRevision != model.sampleTextRevision, !view.hasMarkedText() {
+                sampleTextSyncCount += 1
+                let modelText = model.previewSampleText
+                if view.string != modelText {
+                    isApplyingModelText = true
+                    view.noteTextEdit()
+                    undo.disableUndoRegistration()
+                    view.textStorage?.replaceCharacters(
+                        in: NSRange(location: 0, length: (view.string as NSString).length), with: modelText)
+                    undo.enableUndoRegistration(); undo.removeAllActions(); isApplyingModelText = false
+                    needsCaretUpdate = true
+                }
+                syncedSampleTextRevision = model.sampleTextRevision
             }
-            styler.apply(model.previewConfiguration); view.pointSize = model.previewPointSize
-            updateCaretAttribution(announce: false)
+            let nextConfiguration = model.previewConfiguration
+            if styler.configuration != nextConfiguration {
+                styler.apply(nextConfiguration)
+                needsCaretUpdate = true
+            }
+            if view.pointSize != model.previewPointSize {
+                view.pointSize = model.previewPointSize
+                needsCaretUpdate = true
+            }
+            if needsCaretUpdate {
+                updateCaretAttribution(announce: false)
+            }
         }
     }
 }

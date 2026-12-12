@@ -10,10 +10,14 @@ import SwiftUI
     public static func statusLineLimit(saved: Bool) -> Int { saved ? 1 : 3 }
     public init(model: AppModel) { self.model = model }
     public static func familyBinding(_ model: AppModel) -> Binding<String> {
-        Binding(get: { model.recipe.names.family }, set: { text in model.edit { $0.setFamily(text, byUser: true) } })
+        Binding(
+            get: { model.structuralRecipe.names.family },
+            set: { text in model.edit { $0.setFamily(text, byUser: true) } })
     }
     public static func styleBinding(_ model: AppModel) -> Binding<String> {
-        Binding(get: { model.recipe.names.style }, set: { text in model.edit { $0.setStyle(text, byUser: true) } })
+        Binding(
+            get: { model.structuralRecipe.names.style },
+            set: { text in model.edit { $0.setStyle(text, byUser: true) } })
     }
     public var body: some View {
         let state = model.build.actionBarState

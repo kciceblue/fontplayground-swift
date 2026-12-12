@@ -1,6 +1,8 @@
 import AppKit
 import FPCore
 import FPMacServices
+import Observation
+import SwiftUI
 import Testing
 
 @testable import FPAppUI
@@ -202,5 +204,129 @@ import Testing
         #expect(optimized < baseline)
         withExtendedLifetime(editor.scrollView) {}
         withExtendedLifetime(baselineEditor.scrollView) {}
+    }
+
+    private final class BenchmarkCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func increment() { lock.withLock { value += 1 } }
+    }
+
+    @Test func typingWithSidebarAndBuildBenchmarkFasterThanCoupledState() async throws {
+        let fixtures = try PreviewFixtureFonts()
+        let temp = try ShellTempDirectory()
+        let engine = ShellFakeEngine()
+        let spy = CountingFontRenderer(base: FontRenderer())
+        var services = AppServices.testing(root: temp.url, defaults: temp.defaults, renderer: spy)
+        services.engine = engine
+        let model = AppModel(services: services)
+        defer { model.prepareForTermination() }
+
+        let largeText = String(repeating: "abc1, 漢，한→Ω ", count: 250)
+        #expect(largeText.count >= 3000)
+        model.edit { recipe in
+            recipe.add(fixtures.a)
+            recipe.add(fixtures.b)
+            recipe.add(fixtures.c)
+            recipe.setFamily("Bench Mix", byUser: true)
+            recipe.setStyle("Regular", byUser: true)
+            recipe.setSampleText(largeText)
+        }
+        model.build.build()
+        await shellEventually { engine.forgeRequests.count == 1 }
+        try engine.finish(
+            report: ForgeReport(
+                outputPath: engine.forgeRequests.last?.outputPath ?? "", familyName: "Bench Mix", styleName: "Regular",
+                postscriptName: "BenchMix-Regular", fullName: "Bench Mix Regular", totalCodepoints: 10, totalGlyphs: 11,
+                licenceNotes: [], warnings: []))
+        await shellEventually { model.build.state == .built }
+        #expect(model.build.isFresh)
+
+        let editor = PreviewTextEditor.makeEditor(model: model)
+        defer { withExtendedLifetime(editor.scrollView) {} }
+
+        let column = RecipeColumn(model: model)
+        let actionBar = ActionBarView(model: model)
+        let commands = AppCommands(model: model)
+        let pane = PreviewPane(model: model)
+        let columnInvalidations = BenchmarkCounter()
+        let actionBarInvalidations = BenchmarkCounter()
+        let commandsInvalidations = BenchmarkCounter()
+        let paneInvalidations = BenchmarkCounter()
+        withObservationTracking { _ = column.body } onChange: { columnInvalidations.increment() }
+        withObservationTracking { _ = actionBar.body } onChange: { actionBarInvalidations.increment() }
+        withObservationTracking { _ = commands.body } onChange: { commandsInvalidations.increment() }
+        withObservationTracking { _ = pane.body } onChange: { paneInvalidations.increment() }
+
+        let keystrokes = 50
+        spy.resetCounts()
+        let fileExistsBefore = model.build.fileExistsCheckCount
+        let commandStateBefore = model.commandStateEvaluationCount
+        let end = NSRange(location: NSNotFound, length: 0)
+
+        var optimizedSamples: [Double] = []
+        for step in 0..<keystrokes {
+            let ch = step.isMultiple(of: 2) ? "a" : "b"
+            optimizedSamples.append(
+                milliseconds {
+                    editor.textView.insertText(ch, replacementRange: end)
+                    editor.coordinator.refresh()
+                    _ = model.missingNote(for: model.previewConfiguration)
+                })
+        }
+
+        #expect(columnInvalidations.count == 0)
+        #expect(actionBarInvalidations.count == 0)
+        #expect(commandsInvalidations.count == 0)
+        #expect(paneInvalidations.count == 0)
+        #expect(model.build.fileExistsCheckCount == fileExistsBefore)
+        #expect(model.commandStateEvaluationCount == commandStateBefore)
+        #expect(spy.fontCalls == 0)
+
+        // Baseline: coupled keystroke path rebuilding sidebar cards + renderer stat() + commands + action bar +
+        // duplicate missingScalars scan + O(N) text comparison and caret attribution.
+        let baselineModel = fixtures.model(
+            [fixtures.a, fixtures.b, fixtures.c], text: largeText, renderer: FontRenderer())
+        defer { baselineModel.prepareForTermination() }
+        let baselineEditor = PreviewTextEditor.makeEditor(model: baselineModel)
+        defer { withExtendedLifetime(baselineEditor.scrollView) {} }
+        let baselineColumnState = RecipeColumnState.make(
+            recipe: baselineModel.recipe, analysis: baselineModel.analysis, catalog: baselineModel.faceCatalog,
+            isBuilding: false)
+
+        var baselineSamples: [Double] = []
+        for step in 0..<keystrokes {
+            let ch = step.isMultiple(of: 2) ? "a" : "b"
+            baselineSamples.append(
+                milliseconds {
+                    baselineEditor.textView.insertText(ch, replacementRange: end)
+                    let state = RecipeColumnState.make(
+                        recipe: baselineModel.recipe, analysis: baselineModel.analysis,
+                        catalog: baselineModel.faceCatalog, isBuilding: false)
+                    for card in state.cards {
+                        _ = try? baselineModel.renderer.font(for: .init(face: card.face, pointSize: 17))
+                        if card.nativeName != nil {
+                            _ = try? baselineModel.renderer.font(for: .init(face: card.face, pointSize: 12))
+                        }
+                    }
+                    _ = model.commandState
+                    _ = model.build.actionBarState
+                    _ = PreviewText.missingNote(
+                        baselineModel.previewConfiguration, text: baselineModel.recipe.sampleText)
+                    _ = baselineEditor.textView.string != baselineModel.recipe.sampleText
+                    baselineEditor.coordinator.updateCaretAttribution(announce: false)
+                })
+        }
+        #expect(baselineColumnState.cards.count == 3)
+
+        let optMedian = optimizedSamples.sorted()[optimizedSamples.count / 2]
+        let baseMedian = baselineSamples.sorted()[baselineSamples.count / 2]
+        let speedup = baseMedian / max(optMedian, 0.001)
+        print(
+            "Typing with sidebar & build (\(keystrokes) keystrokes, \(largeText.count) chars): "
+                + "baseline=\(baseMedian)ms; optimized=\(optMedian)ms; speedup=\(speedup)x; factor=\(factor)"
+        )
+        #expect(optMedian < baseMedian)
     }
 }

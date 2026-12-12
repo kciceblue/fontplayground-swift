@@ -38,7 +38,10 @@ public struct PreviewConfiguration: Equatable {
         case .built(_, let coverage): coverage.contains(scalar) ? 0 : nil
         }
     }
+    @TaskLocal static var missingScalarsObserver: (@Sendable () -> Void)?
+
     public func missingScalars(in text: String) -> [Unicode.Scalar] {
+        Self.missingScalarsObserver?()
         if case .empty = mode { return [] }
         return TextUtil.visibleScalars(in: text).filter { source(of: $0) == nil }
     }
