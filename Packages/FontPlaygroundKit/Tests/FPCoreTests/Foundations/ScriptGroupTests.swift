@@ -53,4 +53,70 @@ struct ScriptGroupTests {
         }
         #expect(ScriptGroup.counts(in: cps("ab漢，")) == [.latin: 2, .han: 1, .cjkSymbols: 1])
     }
+
+    @Test func countsAndGroupsCoveredMatchPerGroupCodepoints() {
+        func referenceCounts(in set: CodepointSet) -> [ScriptGroup: Int] {
+            var expected: [ScriptGroup: Int] = [:]
+            for group in ScriptGroup.allCases {
+                let count = set.intersection(ScriptGroup.codepoints(of: group)).count
+                if count > 0 { expected[group] = count }
+            }
+            return expected
+        }
+        func check(_ set: CodepointSet) {
+            let expectedCounts = referenceCounts(in: set)
+            let expectedGroups = ScriptGroup.allCases.filter { expectedCounts[$0] != nil }
+            #expect(ScriptGroup.counts(in: set) == expectedCounts)
+            #expect(ScriptGroup.groupsCovered(set) == expectedGroups)
+        }
+
+        let starts = ScriptGroupTable.starts
+        var boundaryPoints: [UInt32] = [0x000000, 0x10FFFF]
+        for start in starts {
+            if start > 0 { boundaryPoints.append(start - 1) }
+            boundaryPoints.append(start)
+            if start < 0x10FFFF { boundaryPoints.append(start + 1) }
+        }
+
+        let boundarySets: [CodepointSet] = [
+            .empty,
+            CodepointSet(ranges: [0x000000...0x000000]),
+            CodepointSet(ranges: [0x10FFFF...0x10FFFF]),
+            CodepointSet(ranges: [0x000000...0x000000, 0x10FFFF...0x10FFFF]),
+            CodepointSet(ranges: [0x000000...0x10FFFF]),
+            // Multiple disjoint ranges inside the same table run (0x000000...0x0002B8 and 0x004E00...0x009FFF).
+            CodepointSet(ranges: [0x000000...0x000010, 0x000020...0x000030, 0x0002B8...0x0002B8]),
+            CodepointSet(ranges: [0x004E00...0x004E05, 0x004E10...0x004E20, 0x009FF0...0x009FFF]),
+            // Ranges ending on exact run boundaries and crossing into subsequent runs.
+            CodepointSet(ranges: [0x0002B8...0x0002B9, 0x00036F...0x000370, 0x033479...0x03347A]),
+            CodepointSet(boundaryPoints),
+        ]
+        for set in boundarySets { check(set) }
+
+        // Single-codepoint checks on selected run boundaries across the full table.
+        for index in stride(from: 0, to: starts.count, by: 37) {
+            let start = starts[index]
+            check(CodepointSet(ranges: [start...start]))
+            if start > 0 { check(CodepointSet(ranges: [(start - 1)...(start - 1)])) }
+        }
+
+        // Randomized sparse and fragmented sets across all Unicode planes.
+        var seed: UInt64 = 0xD1CE_5C12_9876
+        func nextUInt32() -> UInt32 {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return UInt32(truncatingIfNeeded: seed >> 32)
+        }
+        for _ in 0..<80 {
+            let rangeCount = Int(nextUInt32() % 35)
+            var ranges: [ClosedRange<UInt32>] = []
+            ranges.reserveCapacity(rangeCount)
+            for _ in 0..<rangeCount {
+                let start = nextUInt32() % 0x110000
+                let span = nextUInt32() % 2048
+                let end = min(UInt32(0x10FFFF), start + span)
+                ranges.append(start...end)
+            }
+            check(CodepointSet(ranges: ranges))
+        }
+    }
 }

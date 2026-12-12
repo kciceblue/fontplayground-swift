@@ -63,6 +63,153 @@ struct WireTests {
         }
     }
 
+    @Test func eventDecoderPreservesErrorParity() throws {
+        let decoder = EventDecoder()
+
+        let longBadLine = "not json " + String(repeating: "x", count: 250)
+        #expect(
+            throws: EngineError.protocolViolation(
+                "not a JSON event: \(String(longBadLine.prefix(200)))", stderrTail: "")
+        ) {
+            try decoder.decode(Data(longBadLine.utf8), command: "hello")
+        }
+
+        for badEnvelope in [
+            "[1,2,3]",
+            "42",
+            "null",
+            #"{"type":"hello"}"#,
+            #"{"protocol":1}"#,
+            #"{"protocol":"1","type":"hello"}"#,
+            #"{"protocol":1,"type":123}"#,
+        ] {
+            #expect(throws: EngineError.protocolViolation("not a JSON event: \(badEnvelope)", stderrTail: "")) {
+                try decoder.decode(Data(badEnvelope.utf8), command: "hello")
+            }
+        }
+
+        #expect(throws: EngineError.incompatibleHelper(reported: 99, supported: 1)) {
+            try decoder.decode(Data(#"{"protocol":99,"type":"future","extra":{"bad":true}}"#.utf8), command: "scan")
+        }
+
+        #expect(
+            try decoder.decode(
+                Data(#"{"protocol":1,"type":"future","payload":{"nested":[1,2,3]}}"#.utf8), command: "scan") == nil
+        )
+
+        for (command, type, line) in [
+            ("hello", "progress", #"{"protocol":1,"type":"progress","stage":"scan","fraction":0.5}"#),
+            ("hello", "face", #"{"protocol":1,"type":"face","face":{}}"#),
+            ("hello", "file_error", #"{"protocol":1,"type":"file_error"}"#),
+            ("scan", "hello", #"{"protocol":1,"type":"hello"}"#),
+            ("forge", "hello", #"{"protocol":1,"type":"hello"}"#),
+            ("forge", "face", #"{"protocol":1,"type":"face","face":{}}"#),
+            ("forge", "file_error", #"{"protocol":1,"type":"file_error"}"#),
+        ] {
+            #expect(throws: EngineError.protocolViolation("unexpected \(type) during \(command)", stderrTail: "")) {
+                try decoder.decode(Data(line.utf8), command: command)
+            }
+        }
+
+        for (command, type, line) in [
+            ("hello", "hello", #"{"protocol":1,"type":"hello"}"#),
+            ("scan", "progress", #"{"protocol":1,"type":"progress","stage":"scan"}"#),
+            ("scan", "face", #"{"protocol":1,"type":"face","face":{}}"#),
+            ("scan", "file_error", #"{"protocol":1,"type":"file_error","path":"/a"}"#),
+            ("forge", "error", #"{"protocol":1,"type":"error","code":"internal"}"#),
+            ("scan", "result", #"{"protocol":1,"type":"result","command":"scan","summary":"bad"}"#),
+        ] {
+            do {
+                _ = try decoder.decode(Data(line.utf8), command: command)
+                Issue.record("Expected protocolViolation for invalid \(type) payload")
+            } catch EngineError.protocolViolation(let message, let stderrTail) {
+                #expect(message.hasPrefix("cannot decode \(type): "))
+                #expect(stderrTail.isEmpty)
+            }
+        }
+
+        #expect(
+            throws: EngineError.protocolViolation("result command forge does not match scan", stderrTail: "")
+        ) {
+            try decoder.decode(Data(#"{"protocol":1,"type":"result","command":"forge"}"#.utf8), command: "scan")
+        }
+
+        #expect(throws: EngineError.protocolViolation("result lacks scan payload", stderrTail: "")) {
+            try decoder.decode(Data(#"{"protocol":1,"type":"result","command":"scan"}"#.utf8), command: "scan")
+        }
+
+        #expect(throws: EngineError.protocolViolation("result lacks forge payload", stderrTail: "")) {
+            try decoder.decode(Data(#"{"protocol":1,"type":"result","command":"forge"}"#.utf8), command: "forge")
+        }
+
+        let helloResult = try decoder.decode(
+            Data(#"{"protocol":1,"type":"result","command":"hello"}"#.utf8), command: "hello")
+        #expect(helloResult == .result(command: "hello", summary: nil, report: nil))
+    }
+
+    @Test func reusedEventDecoderIsolatesCommandContextAcrossCalls() throws {
+        let decoder = EventDecoder()
+        let scanLines = try RepoPaths.example("scan").split(separator: 10).map { Data($0) }
+        let forgeOkLines = try RepoPaths.example("forge-ok").split(separator: 10).map { Data($0) }
+        let forgeErrorLines = try RepoPaths.example("forge-error").split(separator: 10).map { Data($0) }
+
+        var decodedFaces = 0
+        var decodedProgress = 0
+        var decodedFileErrors = 0
+        var decodedResults = 0
+        var decodedErrors = 0
+
+        for line in scanLines {
+            switch try #require(try decoder.decode(line, command: "scan")) {
+            case .face: decodedFaces += 1
+            case .progress: decodedProgress += 1
+            case .fileError: decodedFileErrors += 1
+            case .result(let command, let summary, let report):
+                #expect(command == "scan" && summary != nil && report == nil)
+                decodedResults += 1
+            default: Issue.record("Unexpected event during scan")
+            }
+        }
+
+        // Interleave a failing decode under "forge" to verify userInfo is cleaned up via defer.
+        #expect(throws: EngineError.protocolViolation("unexpected face during forge", stderrTail: "")) {
+            try decoder.decode(Data(#"{"protocol":1,"type":"face","face":{}}"#.utf8), command: "forge")
+        }
+
+        for line in forgeOkLines {
+            switch try #require(try decoder.decode(line, command: "forge")) {
+            case .progress: decodedProgress += 1
+            case .result(let command, let summary, let report):
+                #expect(command == "forge" && summary == nil && report != nil)
+                decodedResults += 1
+            default: Issue.record("Unexpected event during forge-ok")
+            }
+        }
+
+        for line in forgeErrorLines {
+            switch try #require(try decoder.decode(line, command: "forge")) {
+            case .progress: decodedProgress += 1
+            case .error: decodedErrors += 1
+            default: Issue.record("Unexpected event during forge-error")
+            }
+        }
+
+        // Switching back to "hello" after errors and forge events must still enforce "hello" rules cleanly.
+        #expect(throws: EngineError.protocolViolation("unexpected progress during hello", stderrTail: "")) {
+            try decoder.decode(
+                Data(#"{"protocol":1,"type":"progress","stage":"scan","fraction":0.1}"#.utf8), command: "hello")
+        }
+        let helloResult = try decoder.decode(
+            Data(#"{"protocol":1,"type":"result","command":"hello"}"#.utf8), command: "hello")
+        #expect(helloResult == .result(command: "hello", summary: nil, report: nil))
+
+        #expect(decodedFaces == 3)
+        #expect(decodedProgress > 0)
+        #expect(decodedFileErrors == 2)
+        #expect(decodedResults == 2)
+        #expect(decodedErrors == 1)
+    }
+
     @Test func resolvesBundledHelperFirst() throws {
         let area = try TestArea()
         defer { area.remove() }

@@ -1244,6 +1244,7 @@ The embedded runtime wins over `FP_ENGINE_PYTHON` (architecture §3: "debug buil
 4. **SIGPIPE.** The first `EngineClient.init` calls `Signals.ignoreSIGPIPE()` (`signal(SIGPIPE, SIG_IGN)`, once), so a helper that exits early can never kill the app through a write.
    **Signal mask.** `Process.run()` runs inside `Signals.withUnblockedSignals` (`pthread_sigmask` with an empty set, restored afterwards). swift-corelibs-foundation hands the spawning thread's mask to the child, and dispatch worker threads block SIGTERM. Without this, on Linux the helper never sees a graceful cancel and every stop waits for the SIGKILL escalation.
 5. **Decoding** (`EventDecoder`, plain `JSONDecoder()`, H10):
+   - Each line is parsed once: the envelope and the payload below are read from the same decode. Each `fpengine-stdout` thread owns one `EventDecoder` (and its `JSONDecoder`) for the whole run; the command reaches the payload step through `userInfo`, so an `EventDecoder` is not `Sendable` and is never shared between threads.
    - Decode `Envelope {protocol: Int; type: String}`. Failure → `.protocolViolation("not a JSON event: <first 200 bytes>")`.
    - `protocol != supportedProtocol` → `.incompatibleHelper(reported:supported:)`.
    - Then decode by `type`: `progress` → `EngineProgress`; `face` → `{face: FaceRecord}`; `file_error` → `ScanFileError`; `hello` → `EngineHello`; `result` → `{command, summary?, report?}`; `error` → `HelperFailure`.

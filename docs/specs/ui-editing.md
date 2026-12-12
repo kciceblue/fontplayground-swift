@@ -230,6 +230,10 @@ public struct BuiltFontPreview: Equatable {
     public static func colour(forMaterialAt index: Int) -> NSColor { colours[((index % 4) + 4) % 4] }
     public static let missingBackground = dynamic(name: "FPMissingBackground", value: missingHex)
     public static let cardStroke = dynamic(name: "FPCardStroke", value: cardStrokeHex)
+    public static let warningText = dynamic(name: "FPWarningText", value: warningHex)
+    public static let successText = dynamic(name: "FPSuccessText", value: successHex)
+    public static let errorText = dynamic(name: "FPErrorText", value: errorHex)
+    public static let placeholderText = dynamic(name: "FPPlaceholderText", value: placeholderHex)
     nonisolated public static func hex(forMaterialAt index: Int, dark: Bool, increasedContrast: Bool) -> UInt32 {
         let table: [[UInt32]] = [
             [0x1a6bd8, 0xb85209, 0x267a3a, 0x7c3aed],
@@ -244,6 +248,18 @@ public struct BuiltFontPreview: Equatable {
     }
     nonisolated public static func cardStrokeHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
         [0xc6c6c8, 0x3a3a3c, 0x6e6e73, 0x98989d][column(dark: dark, contrast: increasedContrast)]
+    }
+    nonisolated public static func warningHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
+        [0xa64800, 0xf5a25d, 0x7d3200, 0xffc58f][column(dark: dark, contrast: increasedContrast)]
+    }
+    nonisolated public static func successHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
+        [0x1f6d32, 0x5cc27a, 0x165928, 0x8fe3a8][column(dark: dark, contrast: increasedContrast)]
+    }
+    nonisolated public static func errorHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
+        [0xc41e1c, 0xff6b63, 0x990f0d, 0xff9e99][column(dark: dark, contrast: increasedContrast)]
+    }
+    nonisolated public static func placeholderHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
+        [0x666666, 0x9e9e9e, 0x4d4d4d, 0xc2c2c2][column(dark: dark, contrast: increasedContrast)]
     }
     nonisolated private static func column(dark: Bool, contrast: Bool) -> Int { (dark ? 1 : 0) + (contrast ? 2 : 0) }
     // Accessibility names are bestMatch results, not constructible NSAppearance instances.
@@ -401,13 +417,13 @@ A morx-only face with no shaping problem gets a secondary note instead: "Apple-o
 - Column: `ScrollView { VStack(alignment: .leading, spacing: 10) }` with the title "Your font" (`.title3.weight(.semibold)`). The footer below the scroll view holds a `Button("Advanced…").buttonStyle(.link)` and the secondary hint "who draws what, line spacing".
 - Empty state: the subtitle (secondary), then two `GroupBox`es. Step 1 has a filled circle badge "1" (accent), the title "Main font", its text, and `Button("Choose main font…").buttonStyle(.borderedProminent)`. Step 2 has a hollow badge "2", the title "Fonts for other languages" and its text, all in secondary style.
 - Card: a `GroupBox`, top to bottom:
-  1. Head `HStack`: dot (`Circle`, 9 pt, `MixPalette.colour(forMaterialAt: index)`, filled when `model.colourByFont`, stroked otherwise); role (`.caption.weight(.semibold)`, secondary); `Spacer`; `Button("Change…").buttonStyle(.link)` with help "Use another font in its place"; the ⋯ `Menu` (`Image(systemName: "ellipsis.circle")`, `.menuStyle(.button)`, `.buttonStyle(.borderless)`, `.menuIndicator(.hidden)`) with Make Main Font (only when `canMakeMain`), Move Up, Move Down, a `Divider`, and Remove. The card's `.contextMenu` has the same items.
+  1. Head `HStack`: dot (`Circle`, 9 pt, `MixPalette.colour(forMaterialAt: index)`, filled when `model.colourByFont`, stroked otherwise); role (`.caption.weight(.semibold)`, secondary); `Spacer`; `Button("Change…").buttonStyle(.link)` with help "Use another font in its place"; the ⋯ menu, an `IconMenu(symbol: "ellipsis.circle", label: "More actions for <family>")` (ui-shell.md §S11: a 24 × 24 pt target, help text and VoiceOver label) with Make Main Font (only when `canMakeMain`), Move Up, Move Down, a `Divider`, and Remove. The card's `.contextMenu` has the same items.
   2. Names `HStack(alignment: .firstTextBaseline, spacing: 10)`: the family at 17 pt and the native name at 12 pt, secondary. Each uses `Font(ctFont)` from `renderer` when `…InOwnFace`, else `.system(size:)`. Both are `.lineLimit(1)` and `.truncationMode(.tail)`, and have `.help` with the full name.
   - An unavailable material (`notFound` or `fileGone`) stays in place with a visible triangle and "Missing font — replace or remove it." (`recipe.missingFont`); both name labels use the system font without asking the renderer. Change and Remove remain usable. This fulfils the missing-row promise in WP-501 and the no-silent-drops rule. `RecipeColumnStateTests.crit2Catalog7MissingCardsStayMarkedAndRepairable` covers both states and recovery.
   3. `LabeledContent("Style")` holding a `Picker(.menu)` over `styles` (item title = style, help = `"\(family) \(style)"`), with help "Another style of the same family".
   4. Only when `showsAdjustments`: "Size" is a `TextField(value:format: .number)` (width 52), then "%", then `Stepper(value:in: 10...1000, step: 5)`. The field commits on Return or when focus leaves; out-of-range values are clamped and non-numbers revert. Help: "Draw this font's characters larger or smaller (100 % keeps them as they are)". "Weight" is a `Picker(.menu)` over `weightMenuItems`, with help "Make this font bolder or lighter (“As is” keeps it unchanged)".
   5. `Text(draws)` (`.callout`, secondary, wraps).
-  6. The licence line in `.orange`; the shaping lines (each a `Label` with `exclamationmark.triangle`, plus its link button); the Apple-only note (secondary).
+  6. The licence line in `MixPalette.warningText` (ui-shell.md §S9; the "Missing font" line uses it too); the shaping lines (each a `Label` with `exclamationmark.triangle`, plus its link button); the Apple-only note (secondary).
 - Prompt: a `GroupBox` tinted with the accent (`.backgroundStyle(.tint.opacity(0.12))`) that holds the prompt text and a `.borderedProminent` button.
 - Add: `Menu { ForEach(Languages.all without "any") { Button(lang.label) }; Divider(); Button("Any language…") } label: { Label("Add a font for another language…", systemImage: "plus") }`, `.menuStyle(.button)`, bordered. Hidden while the recipe is empty.
 - Locked: `.disabled(state.isLocked)` on every control except the Advanced link. Texts stay (`recipe.py:340-343,542-548`).
@@ -503,7 +519,7 @@ The original replaced the left column (`ui/app.py:214-235`), and a sidebar that 
 3. "Show fonts for" + `Picker(.menu)` over `Languages.all` (label = `language.label`) at its full width, with the filter note "Only fonts that draw it well" (secondary, wraps; hidden for "any") on the line below. *WP-701 finding B:* side by side in one `HStack`, the sidebar's menu shrank to "L…" / "中…".
 4. A checkbox, shown only when `unshapableCount > 0`: "Show fonts that can't shape \(short) (\(n))".
 5. `FontListView` (an `NSTableView` wrapper, fills the height).
-6. The status line (secondary): the status text, plus a determinate `ProgressView` (width 120) while scanning. When `hiddenCount + duplicateCount > 0`, its help reads "\(h) hidden system fonts and \(d) duplicates aren't listed." Unreadable files are listed in the help, one "path: message" per line (`picker.py:469-483`).
+6. The status line (secondary): the status text, plus a determinate `ProgressView` (width 120) while scanning. When `hiddenCount + duplicateCount > 0`, its help reads "\(h) hidden system fonts and \(d) duplicates aren't listed." Unreadable files are listed in the help, one "path: message" per line (`picker.py:469-483`). Help is pointer-only, so while the status help is not empty a "Details" link (`build.details`, accessibility hint "Show font diagnostics", `picker.diagnostics.accessibility`) follows the text and opens `DiagnosticDetailButton`'s popover with the same text: the title "Font Diagnostics" (`picker.diagnostics.title`), selectable monospaced text in a scroll view (at most 240 pt high), Copy, and Done (Esc closes the popover, not the picker).
 7. The "Style" `Picker(.menu)` on its own row (shown only when the current family has more than one usable style), then the buttons: `Spacer`, `Button("Cancel")` (`.cancelAction`), and `Button("Use \(name)")` (`.defaultAction`, `.borderedProminent`). The name is cut to 23 characters + "…" when the family has more than 24 characters (`picker.py:676`). Without a current row the button is "Use" and disabled.
 
 **List control: view-based `NSTableView` (primary).** It is wrapped in `NSViewRepresentable` (`FontListView`) with a coordinator as data source and delegate. The choice is deliberate:
@@ -524,7 +540,7 @@ Table configuration:
 - `doubleAction` calls `coordinator.handleDoubleClick(row: tableView.clickedRow)`, which selects and uses that row when it is selectable and does nothing otherwise. Clicking a row selects it; the preview tries it after the debounce.
 
 **Row cell (`FontRowCellView: NSTableCellView`)** draws in `draw(_:)` with CoreText. There are no `NSTextField`s, so each row is one layer.
-- Name line (top 26 pt): the family (14 pt, own face per S6 rule 4), then after an 8 pt gap the native name (11 pt, own face per rule 4, secondary colour), both elided at the tail with `CTLineCreateTruncatedLine` and "…". The tag "in your font" (11 pt system, `systemGreen`) is right-aligned and reserves its width first.
+- Name line (top 26 pt): the family (14 pt, own face per S6 rule 4), then after an 8 pt gap the native name (11 pt, own face per rule 4, secondary colour), both elided at the tail with `CTLineCreateTruncatedLine` and "…". The tag "in your font" (11 pt system, `MixPalette.successText`, ui-shell.md §S9) is right-aligned and reserves its width first.
 - Sample line (the rest): `language.pickerSample` at 18 pt in the face's `CTFont` (honest, S6 rule 3), elided at the tail.
 - Colours use `kCTForegroundColorFromContextAttributeName` with the context fill set in `draw(_:)`: `labelColor` / `secondaryLabelColor`, or `alternateSelectedControlTextColor` when `backgroundStyle == .emphasized`. A greyed row uses `tertiaryLabelColor` and replaces the tag with its reason, "Can't shape \(short): its shaping is Apple-only" (11 pt, secondary).
 - While a font is not ready (see below), that line is drawn in the system font at the same size in `secondaryLabelColor`, and redrawn when the font arrives.
@@ -857,7 +873,7 @@ struct PreviewConfiguration: Equatable {
 - else an empty recipe → `.empty`;
 - else `.mix(recipe.mix())`.
 
-Built coverage comes from `CTFontCopyCharacterSet` on the built `CTFont` (`renderer`'s font for the built URL), cached per URL in `PreviewController.builtCoverage(for:renderer:)`. If the built font can't be created (the file is gone), that returns nil, the pane falls back to `.mix`, and it logs once per URL. `PreviewConfiguration` stays a plain value. `PreviewStyler` caches `source(of:)` per scalar for its current configuration and clears the cache in `apply(_:)` (`preview.py:115-125`).
+Built coverage comes from `CTFontCopyCharacterSet` on the built `CTFont` (`renderer`'s font for the built URL), cached per URL in `PreviewController.builtCoverage(for:renderer:)`. If the built font can't be created (the file is gone), that returns nil, the pane falls back to `.mix`, and it logs once per URL. `PreviewConfiguration` stays a plain value. `PreviewStyler` caches `source(of:)` per scalar for its current mode and clears the cache in `apply(_:)` when the mode changes; size and Colour by Font don't change sources (`preview.py:115-125`).
 
 **Runs** (`PreviewRuns`, pure; port of `preview.py:89-113,128-133`):
 
@@ -879,7 +895,7 @@ Ranges are counted in **UTF-16 units**, so a scalar above U+FFFF counts 2 (`prev
 
 | Mode / source | `.font` | `.foregroundColor` | `.backgroundColor` | extra |
 |---|---|---|---|---|
-| `.empty` | `NSFont.systemFont(ofSize: size)` | `.tertiaryLabelColor` | — | — |
+| `.empty` | `NSFont.systemFont(ofSize: size)` | `MixPalette.placeholderText` (ui-shell.md §S9) | — | — |
 | mix/trial, source i | font i (below) | `colourByFont ? MixPalette.colour(forMaterialAt: i) : .textColor` | — | synthetic bold of i |
 | mix/trial, missing | font 0 | `.textColor` | `MixPalette.missingBackground` | — |
 | built, 0 | the built font at size | `.textColor` | — | — |
@@ -922,7 +938,10 @@ Typing attributes are always the attributes of source 0 (or the built or system 
 
 **Restyling** (`@MainActor final class PreviewStyler: NSObject, NSTextStorageDelegate`, holding the current `PreviewConfiguration` and its fonts; the delegate method is `nonisolated` + `MainActor.assumeIsolated`, see S6 rule 5):
 - In `textStorage(_:didProcessEditing:range:changeInLength:)`: when the mask contains `.editedCharacters`, restyle `paragraphRange(for: editedRange)`. When it contains only `.editedAttributes` and the styler isn't restyling, restyle that paragraph range too (this reverts foreign attributes). An `isRestyling` flag prevents re-entry. Changing attributes there is allowed (NSTextStorageDelegate contract). Marked (IME) text keeps working: the experiment in Context confirmed it.
-- `apply(_ configuration:)`: when the configuration differs, rebuild the fonts, then restyle the whole text inside `beginEditing()`/`endEditing()` (signpost `PreviewModeChange`), and set the typing attributes.
+- `apply(_ configuration:)` (signpost `PreviewModeChange`), when the configuration differs:
+  - the mode differs: clear the source cache and the run cache, rebuild the fonts, then restyle the whole text inside `beginEditing()`/`endEditing()`, and set the typing attributes;
+  - only the size or Colour by Font differs: sources and runs depend on the mode alone, so keep both. Rebuild the fonts through the renderer (its file-stamp check still catches a material file replaced or removed since the last change), then set the new attribute dictionaries over the cached runs of every paragraph without recomputing them, and set the typing attributes. A Colour by Font change without a mix (`.empty`, `.built`) draws nothing new and returns.
+- The styler caches the runs of every paragraph (UTF-16 length + `PreviewRuns.runs`). An edit replaces the entries of the paragraphs it restyled; when a line break splits a paragraph, the runs of the split-off rest are computed for the cache too. If the cache can't follow an edit (a CR LF pair split or joined at the edit), it is dropped and the next size or colour change restyles the whole text.
 - Styling changes never register undo and never produce a text edit.
 - When the editor factory explicitly enables `recordHistory: true` for tests, the styler appends every range it restyles to `private(set) var restyledRanges: [NSRange]` (cleared by `resetRestyleLog()`). Recording defaults to off; the production editor retains no diagnostic history.
 
@@ -957,12 +976,12 @@ The coordinator keeps the styler's configuration current: it computes `PreviewCo
    - `Toggle("Colour by Font", isOn: $model.colourByFont).toggleStyle(.button)` (`@Bindable var model`), help "Draw each font's characters in that font's colour";
    - "Size" + a continuous `Slider(value:in: 10...96)` (width 140, no tick marks) over a `Binding<Double>` that rounds into `model.previewPointSize`, accessibility label `PreviewText.sizeAccessibilityLabel` ("Preview size"), value `PreviewText.sizeAccessibilityValue(n)` ("\(n) points");
    - the value text "\(n) pt" (monospaced digits, fixed width for "96 pt");
-   - A sample menu listing `Samples.presets` labels, whose visible title is the matching preset's label when `recipe.sampleText` exactly matches its text, otherwise "Custom Text". Derive the title from the recipe so typing, Undo/Redo and document loads keep it current. Its accessibility label is "Sample Text" and its value is the visible title. Help: "Replace the text with a sample (⌘Z brings yours back)".
+   - A sample menu listing `Samples.presets` labels, whose visible title is the matching preset's label when `recipe.sampleText` exactly matches its text, otherwise "Custom Text". Derive the title from the recipe so typing, Undo/Redo and document loads keep it current. Its accessibility label is "Sample Text" and its value is the visible title. Its accessibility input labels are `PreviewText.sampleInputLabels(title)` = [the visible title, "Sample Text"], so Voice Control users can name it by what they see (WCAG 2.5.3 Label in Name) without making the selection part of its name. Help: "Replace the text with a sample (⌘Z brings yours back)".
 2. The trial banner, when `model.trial != nil`: a rounded, accent-tinted strip with `model.trial.banner` (`preview_pane.py:192-200`).
 3. In `.built` mode, a trailing row above the editor with the badge (*WP-701 finding A:* overlaid on the editor, wrapped text at half-screen width ran under it), then the text editor, which takes the remaining height. On top of the editor:
-   - a non-interactive placeholder `Text("Type something to see it in your font")` (tertiary) while the text is empty.
+   - a non-interactive placeholder `Text("Type something to see it in your font")` (`MixPalette.placeholderText`, ui-shell.md §S9) while the text is empty.
    The badge is `Label("Built font", systemImage: "checkmark.seal")` in a capsule, with help "Showing \(displayName), the font that was just built. Change your font to go back to the preview of the mix." and accessibility label "Showing the built font".
-4. The missing note, when `missingScalars` is non-empty (`preview_pane.py:256-263`): a rounded strip (`MissingNoteStrip`) tinted `.yellow.opacity(0.15)` with `PreviewText.missingText(scalars)` (wraps) and a bordered button at its full title width (*WP-701 finding G:* squeezed, it read "Add a font for Chines…" at half-screen width; `PolishOffscreenTests.missingNoteButtonKeepsItsTitle`). The button title is "Add a font for \(first.shortLabel)…" when `Languages.languagesForMissing(scalars)` is non-empty, else "Find a font…". It calls `model.openPicker(PickRequest(languageID: first?.id ?? "any"))`. The pane shows exactly what this pure function returns, so tests don't need SwiftUI:
+4. The missing note, when `missingScalars` is non-empty (`preview_pane.py:256-263`): a rounded strip (`MissingNoteStrip`) tinted `.yellow.opacity(0.15)` with `PreviewText.missingText(scalars)` (wraps) and a bordered button at its full title width (*WP-701 finding G:* squeezed, it read "Add a font for Chines…" at half-screen width; `PolishOffscreenTests.missingNoteButtonKeepsItsTitle`). The button title is "Add a font for \(first.shortLabel)…" when `Languages.languagesForMissing(scalars)` is non-empty, else "Find a font…". It calls `model.openPicker(PickRequest(languageID: first?.id ?? "any"))`. The pane shows exactly what this pure function returns, so tests don't need SwiftUI. It reads it through `model.missingNote(for:)`, which memoizes the result keyed by the mode, the exact scalars of `recipe.sampleText` and the interface language, so size and colour changes don't rescan the text:
 
    ```swift
    struct MissingNote: Equatable { var text: String; var buttonTitle: String; var request: PickRequest }
@@ -1045,13 +1064,13 @@ The `FontRendering` in the test support creates fonts from those URLs with the L
   - `zoomPreviewIn()` from 30 gives 36, `zoomPreviewOut()` from 30 gives 24, `resetPreviewZoom()` gives 30, in from 96 stays 96, and out from 10 stays 10.
   (`PreviewTextViewTests.uiM6PinchScrollAndKeysZoom`)
 - **AC-504-24** **Line height from the base.** In the mix (A, B) with base 0, every `NSTextLineFragment` of a paragraph containing 漢 has a height within 0.5 pt of A's `ascent + descent + leading` at the size. Rebased on B, it equals B's. (`PreviewRenderingTests.lineHeightComesFromTheBaseFont`)
-- **AC-504-25** The empty recipe draws "abc 漢\n𠀀" in the system font with `.tertiaryLabelColor`, nothing missing, no background, and size 30 → 12 when changed (`test_preview.py:251-264`). (`PreviewRenderingTests.emptyRecipeDrawsAFaintPlaceholderFont`)
+- **AC-504-25** The empty recipe draws "abc 漢\n𠀀" in the system font with `MixPalette.placeholderText` (ui-shell.md §S9; it replaced `.tertiaryLabelColor`, which measures below 4.5:1), nothing missing, no background, and size 30 → 12 when changed (`test_preview.py:251-264`). After that size change and a Colour by Font toggle (the size-only and colour-only paths of `apply(_:)`), every character still has `MixPalette.placeholderText` at 12. (`PreviewRenderingTests.emptyRecipeDrawsAFaintPlaceholderFont`)
 - **AC-504-26** **Performance, restyle.** Restyling one edited paragraph of 2,000 UTF-16 units that alternate A, B and missing has a median ≤ 25 ms × factor. Setting "ab漢" × 1,000 and turning colour by font on takes ≤ 250 ms × factor in total and yields 2,000 runs (`test_preview.py:267-276`). The measured `-O` restyle was 1.7 ms (M5 Pro). (`PreviewPerformanceTests.restyleWithinBudget`)
 - **AC-504-27** **Performance, typing.** In an off-screen editor of 700 × 500 pt, time 300 keystrokes (`insertText` at varied positions + `textViewportLayoutController.layoutViewport()`):
   - with 2,000 units in 50 lines: p95 ≤ 16 ms × factor (measured 0.69 ms `-O`);
   - with one 2,000-unit paragraph: p95 ≤ 60 ms × factor (measured 22 ms `-O`, mostly TextKit layout).
   A full mode change (colour by font on) with layout of 2,200 units takes ≤ 50 ms × factor (measured 6 ms). (`PreviewPerformanceTests.typingStaysInteractive`)
-- **AC-504-28** Accessibility: the editor from `PreviewTextEditor.makeEditor` has `accessibilityLabel() == "Preview text"`. `PreviewText.sizeAccessibilityLabel == "Preview size"`, `sizeAccessibilityValue(30) == "30 points"` and `builtBadgeAccessibilityLabel == "Showing the built font"`. That the SwiftUI controls apply them is AC-504-M6. (`PreviewPaneTests.voiceOverLabels`)
+- **AC-504-28** Accessibility: the editor from `PreviewTextEditor.makeEditor` has `accessibilityLabel() == "Preview text"`. `PreviewText.sizeAccessibilityLabel == "Preview size"`, `sizeAccessibilityValue(30) == "30 points"`, `builtBadgeAccessibilityLabel == "Showing the built font"` and `sampleInputLabels("Custom Text") == ["Custom Text", "Sample Text"]`. That the SwiftUI controls apply them is AC-504-M6. (`PreviewPaneTests.voiceOverLabels`)
 - **AC-504-29** `make lint`, `make mac-test` and `make app` pass.
 - **AC-504-30** The sample menu title follows every chosen preset, shows "Custom Text" after editing or clearing the text, and follows model text replacement and Undo/Redo. (`PreviewPaneTests.sampleSelectionFollowsPresetAndModelText`, `PreviewTextViewTests.editsSamplesAndUndo`.)
 - **AC-504-M1** (manual, macos) Set up Helvetica Neue + PingFang SC, Colour by Font on, and a sample with Latin, Chinese and one Korean character. Attach light and dark screenshots. They must show: each font in its own colour; 한 as a LastResort box with the missing ground; the note "“한” isn't in any of your fonts, so it would show as a box." with "Add a font for Korean…".
@@ -1059,7 +1078,7 @@ The `FontRendering` in the test support creates fonts from those URLs with the L
 - **AC-504-M3** (manual, macos) Zoom: pinch on a trackpad (the size follows smoothly between 10 and 96), ⌘-scroll, and View ▸ Bigger/Smaller/Actual Size (⌘+/⌘−/⌘0). The slider and "n pt" follow each one, and the size persists after relaunch. Record the steps in the PR.
 - **AC-504-M4** (manual, macos) RTL: add a font for Arabic from the picker. The picker lists only fonts that can shape Arabic (ADR-0008), so the result will join. Type an Arabic line, then a Latin line. The Arabic paragraph is right-aligned and joined, and the Latin paragraph is left-aligned. Attach a screenshot.
 - **AC-504-M5** (manual, macos; only once WP-505 is merged) After Install, the "Built font" badge shows and the text is drawn from the built file. Changing a Size hides the badge and returns to the mix. Attach before and after screenshots. If WP-505 isn't merged, write "deferred to WP-505" in the PR. AC-504-12 covers the logic.
-- **AC-504-M6** (manual, macos) With VoiceOver on (⌘F5), move through the preview toolbar and the editor. Attach the caption transcript. It must read "Colour by Font" as a toggle button, "Preview size, 30 points" (adjustable), "Sample Text" as a menu button with the current preset label or "Custom Text" as its value, and "Preview text" for the editor, and in built mode "Showing the built font".
+- **AC-504-M6** (manual, macos) With VoiceOver on (⌘F5), move through the preview toolbar and the editor. Attach the caption transcript. It must read "Colour by Font" as a toggle button, "Preview size, 30 points" (adjustable), "Sample Text" as a menu button with the current preset label or "Custom Text" as its value, and "Preview text" for the editor, and in built mode "Showing the built font". With Voice Control on, "Click Custom Text" (or the shown preset label) and "Click Sample Text" both open the sample menu.
 - **AC-504-M7** (manual, macos) Choose sample presets, edit the text, and Undo/Redo; the menu's visible title follows the current preset or shows "Custom Text". At wide and narrow widths, the size slider has no tick marks, changes the preview in whole points between 10 and 96, and keeps its value text visible. Record the steps and screenshots in the PR.
 
 ### Implementation clarifications

@@ -22,6 +22,17 @@ public struct CatalogStatus: Equatable, Sendable {
     public var duplicateCount = 0
     public init() {}
 }
+private struct MissingNoteCacheKey: Equatable {
+    var mode: PreviewMode
+    var sampleText: String
+    var interfaceLanguage: InterfaceLanguage
+    // String == is canonical equivalence ("é" == "e\u{301}"), but missing characters are found per scalar.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sampleText.utf8.elementsEqual(rhs.sampleText.utf8) && lhs.interfaceLanguage == rhs.interfaceLanguage
+            && lhs.mode == rhs.mode
+    }
+}
+
 @MainActor @Observable public final class AppModel {
     public let services: AppServices
     public let settings: SettingsStore
@@ -98,6 +109,8 @@ public struct CatalogStatus: Equatable, Sendable {
     @ObservationIgnored var lastAnalysisStage: RecipeAnalysisStage?
     @ObservationIgnored var advancedModelBuildCount = 0
     @ObservationIgnored private var cachedAdvancedModel: (key: AdvancedModelCacheKey, value: AdvancedModel)?
+    @ObservationIgnored var missingNoteEvalCount = 0
+    @ObservationIgnored private var cachedMissingNote: (key: MissingNoteCacheKey, value: MissingNote?)?
     func updateMainWindowContentWidth(_ width: Double) {
         guard width.isFinite && width > 0 else { return }
         mainWindowContentWidth = width
@@ -170,6 +183,18 @@ public struct CatalogStatus: Equatable, Sendable {
             lastReport: build.lastReport, lastErrorDetail: build.lastErrorDetail, locale: locale)
         cachedAdvancedModel = (key, value)
         advancedModelBuildCount += 1
+        return value
+    }
+    func missingNote(for configuration: PreviewConfiguration? = nil) -> MissingNote? {
+        let configuration = configuration ?? previewConfiguration
+        let key = MissingNoteCacheKey(
+            mode: configuration.mode, sampleText: recipe.sampleText, interfaceLanguage: interfaceLanguage)
+        if let cached = cachedMissingNote, cached.key == key {
+            return cached.value
+        }
+        let value = PreviewText.missingNote(configuration, text: recipe.sampleText)
+        cachedMissingNote = (key, value)
+        missingNoteEvalCount += 1
         return value
     }
     // State transitions live beside private setters; workflow code stays in focused extensions.
