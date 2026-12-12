@@ -610,6 +610,44 @@ struct CatalogStoreTests {
         #expect(refreshed.issues.contains(.unreadable(path: link.path, code: "not_found", message: "File not found.")))
     }
 
+    @Test func retargetingWinningAliasPreservesTheWalkedOriginal() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let alias = f.root.appendingPathComponent("A.ttf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: a)
+        f.registry.files = [.init(path: alias.path, postscriptNames: ["Stub-A"])]
+        // The engine reports target size, while URL resource values can report symlink length.
+        var linked = FakeEngine.face(a.path)
+        linked.path = alias.path
+        await f.engine.script([linked], path: alias.path)
+        let store = await f.store()
+        let first = try await store.refresh(.incremental)
+        #expect(first.face(postscriptName: "Stub-A")?.path == alias.path)
+        try FileManager.default.removeItem(at: alias)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: b)
+        let result = try await store.noteInstalled(b)
+        #expect(result.face(postscriptName: "Stub-A")?.path == a.path)
+        #expect(result.face(postscriptName: "Stub-B")?.path == b.path)
+        #expect(await store.retainedPaths == [a.path, b.path])
+        let cachedPaths = try Set(f.entries().keys)
+        #expect(cachedPaths == [a.path, b.path])
+    }
+
+    @Test func installingThroughRegisteredSymlinkPreservesPostScriptNames() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf")
+        let alias = f.root.appendingPathComponent("A.ttf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file)
+        f.registry.files = [.init(path: alias.path, postscriptNames: ["Stub-A"])]
+        f.registry.faces = [.init(postscriptName: "Stub-A", path: nil, priority: 1, enabled: false)]
+        let store = await f.store()
+        #expect(try await store.refresh(.incremental).counts.disabledFaces == 0)
+        try Data([0, 1, 0, 0, 2]).write(to: file, options: .atomic)
+        let installed = try await store.noteInstalled(file)
+        #expect(installed.faces.map(\.path) == [file.path])
+        #expect(installed.counts.disabledFaces == 0)
+    }
+
     @Test func installRevalidatesAliasThatPreviouslyNamedAnUnrelatedFile() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")

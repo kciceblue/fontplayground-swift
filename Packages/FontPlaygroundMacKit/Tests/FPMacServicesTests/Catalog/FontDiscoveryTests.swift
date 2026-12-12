@@ -106,6 +106,28 @@ struct FontDiscoveryTests {
         #expect(normal.baseline(extraFolders: [f.fonts]).fingerprint != baseline)
     }
 
+    @Test func canonicallyEqualPathsAreProbedBeforeIdentityDeduplication() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let valid = try f.stub("Valid.ttf")
+        let missing = f.root.path + "/Caf\u{e9}.ttf"
+        let present = missing.decomposedStringWithCanonicalMapping
+        #expect(missing == present && !missing.utf8.elementsEqual(present.utf8))
+        f.registry.files = [
+            .init(path: missing, postscriptNames: ["Missing"]),
+            .init(path: present, postscriptNames: ["Present"]),
+        ]
+        let discovery = FontDiscovery(registry: f.registry, configuration: f.configuration) { path in
+            if path.utf8.elementsEqual(missing.utf8) { return .failed(status: -1, errno: ENOENT) }
+            if path.utf8.elementsEqual(present.utf8) { return FolderWalker.defaultStat(valid.path) }
+            return FolderWalker.defaultStat(path)
+        }
+        let result = discovery.discover(extraFolders: [])
+        #expect(result.issues.count == 1)
+        #expect(result.files.map(\.registeredPostscriptNames) == [["Present"]])
+        #expect(result.registryIdentities[missing] == .missing)
+        #expect(result.registryIdentities[present]?.identity == DiscoveredFileStamp(valid.path)?.identity)
+    }
+
     @Test func externalTargetsCanDivergeBeforeDeduplication() throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf", in: f.root)

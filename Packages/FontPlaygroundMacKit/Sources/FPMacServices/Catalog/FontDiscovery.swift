@@ -12,14 +12,25 @@ enum CachedFileIdentity: Hashable, Sendable {
         }
     }
 }
+struct RegistryIdentities: Sendable {
+    private var values: [Data: CachedFileIdentity] = [:]
+    var keys: [String] { values.keys.map { String(decoding: $0, as: UTF8.self) } }
+    subscript(path: String) -> CachedFileIdentity? {
+        get { values[Data(path.utf8)] }
+        set { values[Data(path.utf8)] = newValue }
+    }
+}
 private final class PathStatCache {
     let statPath: FolderWalker.StatFunction
-    private var entries: [String: PathStatResult] = [:]
+    // Swift String keys collapse canonically equivalent spellings. Only stat can tell
+    // whether the volume treats them as the same file.
+    private var entries: [Data: PathStatResult] = [:]
     init(statPath: @escaping FolderWalker.StatFunction) { self.statPath = statPath }
     func stat(_ path: String) -> PathStatResult {
-        if let cached = entries[path] { return cached }
+        let key = Data(path.utf8)
+        if let cached = entries[key] { return cached }
         let value = statPath(path)
-        entries[path] = value
+        entries[key] = value
         return value
     }
 }
@@ -36,7 +47,7 @@ struct DiscoveryResult: Sendable {
     var issues: [CatalogIssue] = []
     var registeredFaces: [RegisteredFaceInfo] = []
     var menuVisible: Set<String> = []
-    var registryIdentities: [String: CachedFileIdentity] = [:]
+    var registryIdentities = RegistryIdentities()
 }
 struct FontDiscovery: Sendable {
     let registry: any SystemFontRegistry
@@ -56,15 +67,15 @@ struct FontDiscovery: Sendable {
     func discover(extraFolders: [URL], registrySnapshot: RegistrySnapshot? = nil) -> DiscoveryResult {
         let snapshot = registrySnapshot ?? registry.registrySnapshot()
         var result = DiscoveryResult(registeredFaces: snapshot.registeredFaces, menuVisible: snapshot.menuVisible)
-        var candidates: [(url: URL, names: [String], registered: Bool)] = snapshot.registeredFontFiles
-            .map { (URL(fileURLWithPath: $0.path), $0.postscriptNames, true) }
+        var candidates: [(path: String, names: [String], registered: Bool)] = snapshot.registeredFontFiles
+            .map { ($0.path, $0.postscriptNames, true) }
         candidates += snapshot.registeredFaces.filter { !$0.enabled }.compactMap { face in
-            face.path.map { (URL(fileURLWithPath: $0), [], true) }
+            face.path.map { ($0, [], true) }
         }
         let walker = FolderWalker(homeDirectory: configuration.homeDirectory, statPath: statPath)
         for (folder, report) in configuration.standardFolders.map({ ($0, false) }) + extraFolders.map({ ($0, true) }) {
             let walked = walker.walk(folder, reportMissingRoot: report)
-            candidates += walked.files.map { ($0, [], false) }
+            candidates += walked.files.map { ($0.path, [], false) }
             result.skipped += walked.skipped.map { ($0.url.path, $0.reason) }
             result.issues += walked.issues
         }
@@ -73,15 +84,15 @@ struct FontDiscovery: Sendable {
         let cache = PathStatCache(statPath: statPath)
         var registeredIDs: Set<DiscoveredFileStamp.Identity> = []
         var positions: [DiscoveredFileStamp.Identity: Int] = [:]
-        var locations: [String: Bool] = [:]
-        var failed: Set<String> = []
+        var locations: [Data: Bool] = [:]
+        var failed: Set<Data> = []
         for candidate in candidates {
-            let path = candidate.url.path
+            let path = candidate.path
             let outcome = cache.stat(path)
             guard case .regular(let stamp) = outcome else {
                 // A listed path can vanish, lose access or stop being a file before this stat; a refresh must say
                 // so rather than prune its faces silently.
-                if failed.insert(path).inserted {
+                if failed.insert(Data(path.utf8)).inserted {
                     switch outcome {
                     case .failed(let status, let error):
                         result.issues.append(Self.discoveryFailure(path, status: status, errno: error))
@@ -100,11 +111,12 @@ struct FontDiscovery: Sendable {
                 result.files[index].registeredPostscriptNames += candidate.names.filter { seen.insert($0).inserted }
                 continue
             }
-            let parent = candidate.url.deletingLastPathComponent().path
+            let url = URL(fileURLWithPath: path)
+            let parent = Data(url.deletingLastPathComponent().path.utf8)
             let user =
                 locations[parent]
                 ?? DiscoveredFileStamp.inside(
-                    candidate.url, folder: configuration.userFontsFolder,
+                    url, folder: configuration.userFontsFolder,
                     resolveIdentity: { cache.stat($0).stamp?.identity })
             locations[parent] = user
             positions[stamp.identity] = result.files.count
@@ -115,11 +127,11 @@ struct FontDiscovery: Sendable {
                         path: path, isInsideUserFolder: user, isRegistered: registeredIDs.contains(stamp.identity)),
                     stamp: stamp, registeredPostscriptNames: candidate.names))
         }
-        var registryIdentities: [String: CachedFileIdentity] = [:]
-        for face in snapshot.registeredFaces {
-            guard let path = face.path, registryIdentities[path] == nil else { continue }
-            if let identity = cache.stat(path).stamp?.identity {
-                registryIdentities[path] = .found(identity)
+        var registryIdentities = RegistryIdentities()
+        let registryPaths = snapshot.registeredFontFiles.map(\.path) + snapshot.registeredFaces.compactMap(\.path)
+        for path in registryPaths where registryIdentities[path] == nil {
+            if case .regular(let stamp) = cache.stat(path) {
+                registryIdentities[path] = .found(stamp.identity)
             } else {
                 registryIdentities[path] = .missing
             }

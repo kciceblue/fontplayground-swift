@@ -11,7 +11,8 @@ public actor CatalogStore: FontCataloging {
         var folderIssues: [CatalogIssue] = []
         var menuVisible: Set<String> = []
         var registeredFaces: [RegisteredFaceInfo] = []
-        var registryIdentities: [String: CachedFileIdentity] = [:]
+        var registeredFiles: [RegisteredFontFile] = []
+        var registryIdentities = RegistryIdentities()
         mutating func refreshIdentities(using statPath: FolderWalker.StatFunction) {
             // A registry alias can retarget independently of the edited file. Reconcile once
             // per distinct path at a mutation or scan boundary, never per face or progress tick.
@@ -20,6 +21,26 @@ public actor CatalogStore: FontCataloging {
                     registryIdentities[path] = .found(stamp.identity)
                 } else {
                     registryIdentities[path] = .missing
+                }
+            }
+        }
+        mutating func reconcileRegistrations() {
+            // PostScript names belong to the current identity at each registry path, even
+            // when the installed file or a surviving hard link has another spelling.
+            var names: [DiscoveredFileStamp.Identity: Set<String>] = [:]
+            for source in registeredFiles {
+                guard let identity = registryIdentities[source.path]?.identity else { continue }
+                names[identity, default: []].formUnion(source.postscriptNames)
+            }
+            for face in registeredFaces where !face.enabled {
+                guard let path = face.path, let identity = registryIdentities[path]?.identity else { continue }
+                if names[identity] == nil { names[identity] = [] }
+            }
+            for index in files.indices {
+                let registered = names[files[index].stamp.identity]
+                files[index].registeredPostscriptNames = registered?.sorted() ?? []
+                if files[index].origin == .activated || files[index].origin == .extraFolder {
+                    files[index].origin = registered != nil ? .activated : .extraFolder
                 }
             }
         }
@@ -209,6 +230,7 @@ public actor CatalogStore: FontCataloging {
             working = Working(
                 files: [], skipped: discovery.skipped, folderIssues: discovery.issues,
                 menuVisible: discovery.menuVisible, registeredFaces: discovery.registeredFaces,
+                registeredFiles: baseline.snapshot.registeredFontFiles,
                 registryIdentities: discovery.registryIdentities)
             var misses: [DiscoveredFile] = []
             for file in discovery.files {
@@ -271,7 +293,10 @@ public actor CatalogStore: FontCataloging {
             try Task.checkCancellation()
             let paths = Set(working.files.map(\.path))
             cache?.prune(keeping: paths)
-            if !misses.isEmpty { working.refreshIdentities(using: statPath) }
+            if !misses.isEmpty {
+                working.refreshIdentities(using: statPath)
+                working.reconcileRegistrations()
+            }
             let final = buildSnapshot(complete: true, activity: .idle)
             if !misses.isEmpty {
                 // AC-401-14: subscribers need a terminal N/N tick even when a single batch finishes immediately.
@@ -291,6 +316,7 @@ public actor CatalogStore: FontCataloging {
             working = oldWorking
             working.skipped = partial.skipped; working.folderIssues = partial.folderIssues
             working.menuVisible = partial.menuVisible; working.registeredFaces = partial.registeredFaces
+            working.registeredFiles = partial.registeredFiles
             working.registryIdentities = partial.registryIdentities
             // A file can change while a batch is blocked. Compare retained records to the current
             // target of each registry path, including aliases of the path chosen by discovery.
@@ -301,6 +327,7 @@ public actor CatalogStore: FontCataloging {
                 working.faces[file.path] = partial.faces[file.path];
                 working.errors[file.path] = partial.errors[file.path]
             }
+            working.reconcileRegistrations()
             publish(buildSnapshot(complete: false, activity: .idle))
             if !completed.isEmpty && cache?.isDirty == true { saveCache() }
             throw CancellationError()
@@ -365,21 +392,61 @@ public actor CatalogStore: FontCataloging {
         }
         return result
     }
+    // When a winning alias is retargeted, keep its original font under a surviving spelling.
+    // Reuse the face records only when that spelling still has the exact discovery stamp.
+    private func removeRecords(
+        _ removed: [DiscoveredFile], replacing path: String, identity: DiscoveredFileStamp.Identity?
+    ) -> Set<String> {
+        let paths = Set(removed.map(\.path))
+        working.files.removeAll { paths.contains($0.path) }
+        var aliases: Set<String> = []
+        for old in removed {
+            let oldFaces = working.faces.removeValue(forKey: old.path) ?? []
+            let error = working.errors.removeValue(forKey: old.path)
+            var surviving: Set<String> = []
+            for candidate in old.alternatePaths.union([old.path]) where candidate != path {
+                guard case .regular(let stamp) = statPath(candidate) else { continue }
+                if stamp.identity == identity {
+                    aliases.insert(candidate)
+                } else if stamp == old.stamp {
+                    surviving.insert(candidate)
+                }
+            }
+            guard let spelling = surviving.min(), old.stamp.identity != identity else { continue }
+            var survivor = old
+            survivor.path = spelling
+            survivor.alternatePaths = surviving.subtracting([spelling])
+            survivor.origin = .classify(
+                path: spelling,
+                isInsideUserFolder: DiscoveredFileStamp.inside(
+                    URL(fileURLWithPath: spelling), folder: configuration.userFontsFolder), isRegistered: false)
+            let faces = oldFaces.map { face in
+                var updated = face
+                updated.path = spelling
+                return updated
+            }
+            working.files.append(survivor)
+            working.faces[spelling] = faces
+            working.errors[spelling] = error
+            cache?.put(survivor, faces: faces, error: error)
+        }
+        // Replacing the same path uses put's equality check to avoid a redundant cache save.
+        cache?.removeValues(forKeys: paths.subtracting([path]))
+        return aliases
+    }
+
     public func noteInstalled(_ fileURL: URL) async throws -> CatalogSnapshot {
         while let active { await active.value }
         let path = fileURL.standardizedFileURL.path
         guard let stamp = DiscoveredFileStamp(path) else { throw CocoaError(.fileNoSuchFile) }
         try await loadCache()
-        let registered = working.files.contains {
-            $0.stamp.identity == stamp.identity && ($0.origin == .activated || !$0.registeredPostscriptNames.isEmpty)
-        }
-        let file = DiscoveredFile(
+        var file = DiscoveredFile(
             path: path,
             origin: .classify(
                 path: path,
                 isInsideUserFolder: DiscoveredFileStamp.inside(
                     URL(fileURLWithPath: path), folder: configuration.userFontsFolder),
-                isRegistered: registered), stamp: stamp, registeredPostscriptNames: [])
+                isRegistered: false), stamp: stamp, registeredPostscriptNames: [])
         let result: BatchResult
         if let entry = cache?.hit(file) {
             result = BatchResult(
@@ -393,19 +460,14 @@ public actor CatalogStore: FontCataloging {
         // Discovery may retain a registry symlink instead of this path. Follow it again: a
         // symlink follows a replacement, whereas a hard link can still name the old file.
         working.refreshIdentities(using: statPath)
-        let replaced = Set(
-            working.files.filter { old in
-                old.stamp.identity == stamp.identity || old.path == path
-                    || working.registryIdentities[old.path]?.identity == stamp.identity
-                    || (old.alternatePaths.contains(path) && statPath(old.path).stamp?.identity == stamp.identity)
-            }.map(\.path))
-        working.files.removeAll { replaced.contains($0.path) }
-        cache?.removeValues(forKeys: replaced.subtracting([path]))
-        // Review L4: the same file found earlier under another path must not leave that path's records behind.
-        for old in replaced where old != path {
-            working.faces.removeValue(forKey: old); working.errors.removeValue(forKey: old)
+        let replaced = working.files.filter { old in
+            old.stamp.identity == stamp.identity || old.path == path
+                || working.registryIdentities[old.path]?.identity == stamp.identity
+                || (old.alternatePaths.contains(path) && statPath(old.path).stamp?.identity == stamp.identity)
         }
+        file.alternatePaths = removeRecords(replaced, replacing: path, identity: stamp.identity)
         working.files.append(file); merge(result)
+        working.reconcileRegistrations()
         working.menuVisible.formUnion((result.faces[path] ?? []).compactMap(\.postscriptName))
         publish(buildSnapshot(complete: true, activity: .idle))
         if cache?.isDirty == true { saveCache() }
@@ -418,13 +480,10 @@ public actor CatalogStore: FontCataloging {
             old.path == path || old.stamp.identity == identity
                 || (old.alternatePaths.contains(path) && statPath(old.path).stamp == nil)
         }
-        let paths = Set(removed.map(\.path))
         working.refreshIdentities(using: statPath)
-        working.files.removeAll { paths.contains($0.path) }
-        for key in paths {
-            working.faces.removeValue(forKey: key); working.errors.removeValue(forKey: key)
-        }
-        cache?.removeValues(forKeys: paths)
+        _ = removeRecords(removed, replacing: path, identity: identity)
+        cache?.removeValues(forKeys: [path])
+        working.reconcileRegistrations()
         publish(buildSnapshot(complete: snapshot.isComplete, activity: .idle))
         if cache?.isDirty == true { saveCache() }
         return snapshot
