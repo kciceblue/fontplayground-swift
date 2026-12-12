@@ -1,3 +1,4 @@
+import Darwin
 import FPCore
 import FPEngineClient
 import Foundation
@@ -107,9 +108,9 @@ public actor CatalogStore: FontCataloging {
                 let key = Data(path.utf8)
                 let outcome = statPath(path)
                 if case .regular(let stamp) = outcome {
-                    if let previous = registryIdentities[path]?.identity, previous != stamp.identity {
-                        // A formerly equivalent alias can split off without changing
-                        // the winner. Reconciliation clears this only if represented.
+                    if registryIdentities[path]?.identity != stamp.identity {
+                        // A registration can return or change identity. It is
+                        // pending a scan until reconciliation finds its record.
                         registryIssues[key] = FontDiscovery.discoveryFailure(path, status: -1, errno: EAGAIN)
                     }
                     registryIdentities[path] = .found(stamp.identity)
@@ -730,36 +731,44 @@ public actor CatalogStore: FontCataloging {
         let paths = Set(removed.map(\.path))
         guard !removed.isEmpty else { return [] }
         let affected = Set(removed.map(\.stamp.identity))
-        var groups: [DiscoveredFileStamp.Identity: [String]] = [:]
         // Use the original discovery order across groups. A previously missing registry
         // path may now resolve to an existing file, even before its next metadata update.
         let known = Set(removed.flatMap(\.orderedPaths).map { Data($0.utf8) })
-        let represented = Set(working.records.map(\.stamp.identity))
         // A retained face from a cancelled scan can still be displayed, but
         // only current candidates or explicit installs are eligible for recovery.
-        for (key, _) in working.pathRanks.sorted(by: { $0.value < $1.value }) {
-            let candidate = String(decoding: key, as: UTF8.self)
-            if path?.utf8.elementsEqual(candidate.utf8) == true { continue }
-            let outcome = probes.stat(candidate)
-            guard case .regular(let stamp) = outcome else {
-                if known.contains(key) { working.reportChange(candidate, outcome: outcome) }
-                continue
-            }
-            guard stamp.identity == identity || affected.contains(stamp.identity) else {
-                if known.contains(key) && !represented.contains(stamp.identity) {
-                    working.reportChange(candidate, outcome: outcome)
+        let ranked = working.pathRanks.sorted(by: { $0.value < $1.value })
+        func currentGroups() -> [DiscoveredFileStamp.Identity: [String]] {
+            var groups: [DiscoveredFileStamp.Identity: [String]] = [:]
+            let represented = Set(working.records.map(\.stamp.identity))
+            for (key, _) in ranked {
+                let candidate = String(decoding: key, as: UTF8.self)
+                if path?.utf8.elementsEqual(candidate.utf8) == true { continue }
+                let outcome = probes.stat(candidate)
+                guard case .regular(let stamp) = outcome else {
+                    if known.contains(key) { working.reportChange(candidate, outcome: outcome) }
+                    continue
                 }
-                continue
+                guard stamp.identity == identity || affected.contains(stamp.identity) else {
+                    if known.contains(key) && !represented.contains(stamp.identity) {
+                        working.reportChange(candidate, outcome: outcome)
+                    }
+                    continue
+                }
+                groups[stamp.identity, default: []].append(candidate)
             }
-            groups[stamp.identity, default: []].append(candidate)
+            return groups
         }
+        var groups = currentGroups()
         var reserved = Set(working.files.map(\.path)).subtracting(paths)
         if identity != nil, let path { reserved.insert(path) }
         var result = BatchResult(files: [])
         var unsupported: [DiscoveredFile] = []
         recovery: for old in removed where old.stamp.identity != identity {
-            let choices = groups[old.stamp.identity] ?? []
-            for (offset, spelling) in choices.enumerated() {
+            var tried = Set<Data>()
+            while let choices = groups[old.stamp.identity],
+                let spelling = choices.first(where: { !tried.contains(Data($0.utf8)) })
+            {
+                tried.insert(Data(spelling.utf8))
                 let outcome = probes.stat(spelling)
                 guard case .regular(let stamp) = outcome, stamp.identity == old.stamp.identity else {
                     working.reportChange(spelling, outcome: outcome)
@@ -776,7 +785,7 @@ public actor CatalogStore: FontCataloging {
                         path: spelling,
                         isInsideUserFolder: DiscoveredFileStamp.inside(
                             URL(fileURLWithPath: spelling), folder: configuration.userFontsFolder), isRegistered: false),
-                    stamp: stamp, registeredPostscriptNames: [], spellings: Array(choices[offset...]))
+                    stamp: stamp, registeredPostscriptNames: [], spellings: choices)
                 // Even an unchanged inode can now contain an unsupported format.
                 switch FontDiscovery.probeFormat(spelling, validating: { DiscoveredFileStamp(stat: $0) == stamp }) {
                 case .sfnt: break
@@ -793,6 +802,9 @@ public actor CatalogStore: FontCataloging {
                 }
                 let scanned = try await scan(survivor)
                 probes.invalidate()
+                // A later survivor can move to a different known spelling
+                // while the helper runs. Keep the order but refresh membership.
+                groups = currentGroups()
                 let live = probes.stat(spelling)
                 guard case .regular(let current) = live, current == stamp else {
                     // The helper read an unstable target. Try the next link, never cache
@@ -916,7 +928,12 @@ public actor CatalogStore: FontCataloging {
                 let alias = String(decoding: candidate, as: UTF8.self) as NSString
                 let basename = alias.lastPathComponent
                 if let oldID, let identity = known[candidate] {
-                    guard oldID == identity, basename == name else { continue }
+                    guard oldID == identity else { continue }
+                    if basename != name {
+                        guard basename.caseInsensitiveCompare(name) == .orderedSame,
+                            pathconf(alias.deletingLastPathComponent, _PC_CASE_SENSITIVE) == 0
+                        else { continue }
+                    }
                 } else if !basename.utf8.elementsEqual(name.utf8) {
                     // A missing entry has no identity to prove equivalence.
                     continue

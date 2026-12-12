@@ -731,6 +731,27 @@ struct CatalogStoreTests {
         #expect(try Set(f.entries().keys) == [live.path])
     }
 
+    @Test func replacementUsesTheParentVolumesCaseSensitivity() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let old = try f.stub("Font.ttf"), alias = f.fonts.appendingPathComponent("font.ttf")
+        let volume = try f.fonts.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        let sensitive = try #require(volume.volumeSupportsCaseSensitiveNames as Bool?)
+        if sensitive { try FileManager.default.linkItem(at: old, to: alias) }
+        f.registry.files = [.init(path: alias.path, postscriptNames: [])]
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        let new = try f.stub("New.ttf")
+        try FileManager.default.removeItem(at: old)
+        if sensitive { try FileManager.default.removeItem(at: alias) }
+        let result = try await store.noteInstalled(new, replacing: [old])
+        #expect(result.faces.map(\.path) == [new.path])
+        if sensitive {
+            #expect(result.issues == [FontDiscovery.discoveryFailure(alias.path, status: -1, errno: ENOENT)])
+        } else {
+            #expect(result.issues.isEmpty)
+        }
+    }
+
     @Test func confirmedReplacementOnlyRetiresTheIntendedMissingPath() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("Old.ttf"), other = try f.stub("Other.ttf")
@@ -1103,6 +1124,7 @@ struct CatalogStoreTests {
         await f.engine.release()
         let first = try await refresh.value
         #expect(first.counts.unreadableFiles == 1 && first.face(postscriptName: "Stub-B") == nil)
+        #expect(first.issues == [FontDiscovery.discoveryFailure(later.path, status: -1, errno: EAGAIN)])
         let installed = try await store.noteInstalled(later)
         #expect(installed.counts.unreadableFiles == 0 && installed.face(postscriptName: "Stub-B") != nil)
     }
@@ -1290,6 +1312,31 @@ struct CatalogStoreTests {
         let removed = await store.noteRemoved(missing)
         #expect(removed.faces.map(\.path) == [file.path] && removed.issues.isEmpty)
         #expect(await f.engine.calls == [[file.path]])
+    }
+
+    @Test func survivorMovingDuringAnEarlierScanUsesItsNewKnownSpelling() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let moved = f.root.appendingPathComponent("Moved.ttf")
+        let links = [a, b].map { f.root.appendingPathComponent($0.lastPathComponent) }
+        for (link, file) in zip(links, [a, b]) {
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        }
+        f.registry.files = (links + [moved]).map { .init(path: $0.path, postscriptNames: []) }
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        for link in links { try FileManager.default.removeItem(at: link) }
+        await f.engine.blockScan(1)
+        try await eventually { await f.engine.calls.last == [a.path] }
+        try FileManager.default.moveItem(at: b, to: moved)
+        await f.engine.release()
+        let result = try await pending.value
+        #expect(Set(result.faces.map(\.path)) == [a.path, moved.path])
+        #expect(await f.engine.calls.dropFirst() == [[a.path], [moved.path]])
+        #expect(try Set(f.entries().keys) == [a.path, moved.path])
+        #expect(result.issues.contains(FontDiscovery.discoveryFailure(b.path, status: -1, errno: ENOENT)))
     }
 
     @Test func winnerDisplacedDuringAnotherRecoveryGetsItsOwnAttempt() async throws {
