@@ -307,7 +307,6 @@ extension AppModel {
         // commands before the first suspension, including while hello drains.
         beginTermination()
         if build.isBusy { await build.cancelAndWait() }
-        let catalog = services.catalog
         // The launch probe owns a separate hello process. AppKit must not exit during its grace period.
         let probe = helloTask, launch = launchTask
         // Task.cancel invokes handlers synchronously. A launch handler can still be inside Process.run.
@@ -315,13 +314,14 @@ extension AppModel {
             launch?.cancel()
             probe?.cancel()
         }.value
-        await catalog.cancelRefresh()
+        await services.catalog.cancelRefresh()
         await launch?.value
-        await catalog.stopObservingSystemChanges()
+        await services.catalog.stopObservingSystemChanges()
         await probe?.value
         // The launch task may have reached startObservingSystemChanges just
         // before cancellation. Join any refresh admitted before observation stopped.
-        await catalog.cancelRefresh()
+        let catalog = services.catalog
+        await catalog.shutdown()
     }
     public func prepareForTermination() {
         beginTermination()

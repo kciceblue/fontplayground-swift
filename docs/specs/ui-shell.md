@@ -842,7 +842,7 @@ The live `QuitCoordinator` closures: `isBuilding = { model.isBuilding }`, `stopB
   - If nothing is building, it calls `flush()` and returns `.terminateLater`. It awaits `model.stopCatalog()` before calling `reply(true)`. The model rejects new build commands, rescans and late folder changes immediately. Pending conflict checks and save panels may no longer launch any work. Autosave and preview preferences still accept changes until the final termination flush. It cancels the launch probe and initial refresh, joins the launch task, stops observation, and drains the catalog again after the independent hello probe exits. While this is pending, `shouldTerminate()` returns `.terminateCancel`.
   - Otherwise it presents the quit alert and returns `.terminateLater`. **Quit** runs `await stopBuilding()`, then `flush()`, then `await stopCatalog()`, then `reply(true)`. **Keep Building** runs `reply(false)`.
 - `windowShouldClose()`:
-  - If nothing is building, it returns true.
+  - If nothing is building, it returns true without starting termination. Settings may still be open.
   - Otherwise it presents the same alert and returns false. **Quit** runs `await stopBuilding()`, sets an internal `allowClose` flag (so the next `windowShouldClose()` returns true), then calls `closeWindow()`. The app then terminates, and `shouldTerminate()` finds nothing building. **Keep Building** does nothing.
   - While the quit alert is already shown, a second `shouldTerminate()` returns `.terminateCancel` and a second `windowShouldClose()` returns false; neither presents another alert.
 - The quit alert (UI-10):

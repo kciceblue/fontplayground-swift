@@ -39,7 +39,9 @@ import AppKit
     func windowShouldClose() -> Bool {
         if allowClose { return true }
         guard !showingAlert else { return false }
-        guard isBuilding() else { beginQuit(); return true }
+        // Settings may stay open. Only AppKit's termination request (or
+        // explicit confirmation while building) commits to stopping work.
+        guard isBuilding() else { return true }
         show(close: true); return false
     }
     private func show(close: Bool) {

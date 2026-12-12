@@ -7,6 +7,22 @@ import Testing
 @testable import FPAppUI
 
 @MainActor struct QuitCoordinatorTests {
+    @Test func idleWindowCloseAllowsWorkUntilAppKitRequestsTermination() async throws {
+        let rig = try ShellRig(), model = AppModel(services: rig.services)
+        defer { model.prepareForTermination() }
+        var replied = false
+        let coordinator = QuitCoordinator(
+            isBuilding: { model.isBuilding }, stopBuilding: {}, flush: {},
+            stopCatalog: { await model.stopCatalog() }, present: { _ in },
+            reply: { replied = $0 }, closeWindow: {}, beginQuit: { model.beginTermination() })
+        #expect(coordinator.windowShouldClose())
+        #expect(!model.terminated)
+        model.rescanFonts()
+        await shellEventually { await rig.catalog.refreshModes == [.full] }
+        #expect(coordinator.shouldTerminate() == .terminateLater)
+        #expect(model.terminated)
+        await shellEventually { replied }
+    }
     @Test("UI-10: quitting during a build uses verb buttons") func ui10QuitWhileBuildingAsksWithVerbButtons()
         async throws
     {
