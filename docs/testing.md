@@ -105,9 +105,15 @@ Release jobs and local defaults retain the original test order.
 
 CI doesn't set `FP_PERF_FACTOR`. On the Mac mini runner, CPU-bound timings
 (`WP503 rows`, `WP503 open`) match a developer Mac. Its timers are coarse,
-though: a 16 ms `Task.sleep` can last over 100 ms there. Timing-sensitive
-tests therefore follow two rules:
+though. A 16 ms `Task.sleep` can last over 100 ms there. The appropriate
+way to wait depends on what the test measures.
 
+- **Offscreen controls use real display cycles.** The inspector and percentage
+  field use `drainOffscreenDisplayCycle()` to run the main loop through its
+  before-waiting observers and flush Core Animation. The one-second timeout
+  catches a missing turn. The inspector also crosses the main queue between
+  cycles to exercise deferred presentation. Its independent watchdog still
+  catches a synchronous layout hang.
 - **Debounces and throttles run on an injected clock.** A model whose waits
   a test checks takes a `clock: any Clock<Duration>` (`ContinuousClock()` by
   default), as `PickerModel` does. Tests pass `ManualClock` (`FPAppUITests/Support/ManualClock.swift`) and
