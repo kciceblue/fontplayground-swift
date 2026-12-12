@@ -9,7 +9,8 @@ import SwiftUI
     init(model: AppModel) { self.model = model }
     var body: some View {
         let state = RecipeColumnState.make(
-            recipe: model.recipe, analysis: model.analysis, catalog: model.faceCatalog, isBuilding: model.isBuilding)
+            recipe: model.structuralRecipe, analysis: model.structuralAnalysis, catalog: model.faceCatalog,
+            isBuilding: model.isBuilding, includeSampleDerived: false)
         VStack(alignment: .leading, spacing: 10) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
@@ -18,7 +19,7 @@ import SwiftUI
                     ForEach(state.cards) { card in
                         VStack(alignment: .leading, spacing: 5) {
                             FontCardView(
-                                state: card, renderer: model.renderer, colourByFont: model.colourByFont,
+                                state: card, model: model, renderer: model.renderer, colourByFont: model.colourByFont,
                                 isLocked: state.isLocked, announce: { model.announceSizeFieldError($0) },
                                 onAction: perform)
                             ForEach(Array(swaps.filter { $0.to.key == card.id }.enumerated()), id: \.offset) {
@@ -30,15 +31,7 @@ import SwiftUI
                             }
                         }
                     }
-                    if let prompt = state.prompt {
-                        GroupBox {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(prompt.text).fixedSize(horizontal: false, vertical: true)
-                                Button(prompt.buttonTitle) { perform(.pick(prompt.request)) }.buttonStyle(
-                                    .borderedProminent)
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.backgroundStyle(.tint.opacity(0.12)).disabled(state.isLocked)
-                    }
+                    RecipePromptView(model: model, isLocked: state.isLocked) { perform(.pick($0)) }
                     if state.showsAddButton {
                         Menu {
                             ForEach(RecipeText.addMenuLanguages, id: \.id) { language in
@@ -60,7 +53,7 @@ import SwiftUI
                 Text(RecipeText.advancedHint).font(.caption).foregroundStyle(.secondary)
             }.padding([.horizontal, .bottom], 12)
         }
-        .onChange(of: model.recipe) { _, recipe in
+        .onChange(of: model.structuralRecipe) { _, recipe in
             if recipe != recipeWithSwaps { swaps = []; beforeWeightChange = nil; recipeWithSwaps = nil }
         }
     }
@@ -95,12 +88,30 @@ import SwiftUI
         .accessibilityHidden(true)
     }
     private func perform(_ action: RecipeAction) {
-        let previous = model.recipe
+        let previous = model.structuralRecipe
         let result = model.perform(action)
-        if !result.isEmpty { beforeWeightChange = previous; recipeWithSwaps = model.recipe; swaps = result }
+        if !result.isEmpty { beforeWeightChange = previous; recipeWithSwaps = model.structuralRecipe; swaps = result }
     }
     private func undoWeight() {
         guard let previous = beforeWeightChange else { return }
-        model.edit { $0 = previous }; swaps = []; beforeWeightChange = nil; recipeWithSwaps = nil
+        model.edit { $0.restoreStructure(from: previous) }
+        swaps = []; beforeWeightChange = nil; recipeWithSwaps = nil
+    }
+}
+
+/// Observes `singleMaterialPrompt` on its own so typing does not re-evaluate `RecipeColumn.body` or its cards.
+@MainActor struct RecipePromptView: View {
+    let model: AppModel
+    let isLocked: Bool
+    let onPick: (PickRequest) -> Void
+    var body: some View {
+        if let prompt = model.singleMaterialPrompt {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(prompt.text).fixedSize(horizontal: false, vertical: true)
+                    Button(prompt.buttonTitle) { onPick(prompt.request) }.buttonStyle(.borderedProminent)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.backgroundStyle(.tint.opacity(0.12)).disabled(isLocked)
+        }
     }
 }

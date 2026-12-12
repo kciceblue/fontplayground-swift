@@ -152,6 +152,10 @@ struct RecipeDocumentTests {
     }
 
     @Test func oldDefaultSampleBecomesNewOne() {
+        var custom = RecipeDocument(recipe: recipe([a]))
+        custom.sampleText = Samples.oldDefaultSample.decomposedStringWithCanonicalMapping
+        let restored = custom.makeRecipe(catalog: FaceCatalog([a])).recipe
+        #expect(restored.sampleText.utf8.elementsEqual(custom.sampleText.utf8))
         for sample in ["", Samples.oldDefaultSample, Samples.defaultSample, "mine"] {
             var document = RecipeDocument(recipe: recipe([a])); document.sampleText = sample
             let r = document.makeRecipe(catalog: FaceCatalog([a])).recipe

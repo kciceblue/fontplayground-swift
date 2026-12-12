@@ -1,6 +1,8 @@
 import AppKit
 import FPCore
 import FPMacServices
+import Observation
+import SwiftUI
 import Testing
 
 @testable import FPAppUI
@@ -202,5 +204,162 @@ import Testing
         #expect(optimized < baseline)
         withExtendedLifetime(editor.scrollView) {}
         withExtendedLifetime(baselineEditor.scrollView) {}
+    }
+
+    private final class BenchmarkCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func increment() { lock.withLock { value += 1 } }
+    }
+
+    @Test func typingWithSidebarAndBuildBenchmarkFasterThanCoupledState() async throws {
+        let fixtures = try PreviewFixtureFonts()
+        let largeText = String(repeating: "abc1, 漢，한→Ω ", count: 250)
+        #expect(largeText.count >= 3000)
+        let fontData = try Data(contentsOf: URL(fileURLWithPath: fixtures.a.path))
+        func builtModel(_ temp: ShellTempDirectory, renderer: CountingFontRenderer) async throws -> AppModel {
+            let engine = ShellFakeEngine()
+            var services = AppServices.testing(root: temp.url, defaults: temp.defaults, renderer: renderer)
+            services.engine = engine
+            let model = AppModel(services: services)
+            model.edit { recipe in
+                // Use family labels the real fixtures can draw and non-nil shaping metadata as emitted by scan.
+                for (var face, label) in zip([fixtures.a, fixtures.b, fixtures.c], ["abc", "漢", "Ω"]) {
+                    face.family = label
+                    face.shapesGroups = []
+                    recipe.add(face)
+                }
+                recipe.setFamily("Bench Mix", byUser: true)
+                recipe.setStyle("Regular", byUser: true)
+                recipe.setSampleText(largeText)
+            }
+            model.build.build()
+            await shellEventually { engine.forgeRequests.count == 1 }
+            try engine.finish(
+                report: ForgeReport(
+                    outputPath: engine.forgeRequests.last?.outputPath ?? "", familyName: "Bench Mix",
+                    styleName: "Regular",
+                    postscriptName: "BenchMix-Regular", fullName: "Bench Mix Regular", totalCodepoints: 10,
+                    totalGlyphs: 11,
+                    licenceNotes: [], warnings: []), fontData: fontData)
+            await shellEventually { model.build.state == .built }
+            try #require(model.build.isFresh)
+            guard case .built = model.previewConfiguration.mode else { throw ShellTestError("Expected built preview") }
+            return model
+        }
+        let temp = try ShellTempDirectory(), baselineTemp = try ShellTempDirectory()
+        let spy = CountingFontRenderer(), baselineSpy = CountingFontRenderer()
+        let model = try await builtModel(temp, renderer: spy)
+        let baselineModel = try await builtModel(baselineTemp, renderer: baselineSpy)
+        defer {
+            model.prepareForTermination()
+            baselineModel.prepareForTermination()
+            withExtendedLifetime((temp, baselineTemp)) {}
+        }
+
+        let editor = PreviewTextEditor.makeEditor(model: model)
+        defer { withExtendedLifetime(editor.scrollView) {} }
+
+        let column = RecipeColumn(model: model)
+        let actionBar = ActionBarView(model: model)
+        let commands = AppCommands(model: model)
+        let pane = PreviewPane(model: model)
+        let columnInvalidations = BenchmarkCounter()
+        let actionBarInvalidations = BenchmarkCounter()
+        let commandsInvalidations = BenchmarkCounter()
+        let paneInvalidations = BenchmarkCounter()
+        withObservationTracking {
+            _ = column.body
+        } onChange: {
+            columnInvalidations.increment()
+        }
+        withObservationTracking {
+            _ = actionBar.body
+        } onChange: {
+            actionBarInvalidations.increment()
+        }
+        withObservationTracking {
+            _ = commands.body
+        } onChange: {
+            commandsInvalidations.increment()
+        }
+        withObservationTracking {
+            _ = pane.body
+        } onChange: {
+            paneInvalidations.increment()
+        }
+
+        let keystrokes = 50
+        spy.resetCounts()
+        let fileExistsBefore = model.build.fileExistsCheckCount
+        let commandStateBefore = model.commandStateEvaluationCount
+        let end = NSRange(location: NSNotFound, length: 0)
+
+        var optimizedSamples: [Double] = []
+        for step in 0..<keystrokes {
+            let ch = step.isMultiple(of: 2) ? "a" : "b"
+            optimizedSamples.append(
+                milliseconds {
+                    editor.textView.insertText(ch, replacementRange: end)
+                    editor.coordinator.refresh()
+                    _ = model.missingNote(for: model.previewConfiguration)
+                })
+        }
+
+        #expect(columnInvalidations.count == 0)
+        #expect(actionBarInvalidations.count == 0)
+        #expect(commandsInvalidations.count == 0)
+        #expect(paneInvalidations.count == 0)
+        #expect(model.build.fileExistsCheckCount == fileExistsBefore)
+        #expect(model.commandStateEvaluationCount == commandStateBefore)
+        #expect(spy.fontCalls == 0)
+
+        // Baseline: coupled keystroke path rebuilding sidebar cards + renderer stat() + commands + action bar +
+        // text comparison and caret attribution. Both paths use the memoized built-font missing note once.
+        let baselineEditor = PreviewTextEditor.makeEditor(model: baselineModel)
+        defer { withExtendedLifetime(baselineEditor.scrollView) {} }
+        let baselineColumnState = RecipeColumnState.make(
+            recipe: baselineModel.recipe, analysis: baselineModel.analysis, catalog: baselineModel.faceCatalog,
+            isBuilding: false)
+
+        var baselineSamples: [Double] = []
+        for step in 0..<keystrokes {
+            let ch = step.isMultiple(of: 2) ? "a" : "b"
+            baselineSamples.append(
+                milliseconds {
+                    baselineEditor.textView.insertText(ch, replacementRange: end)
+                    baselineEditor.coordinator.refresh()
+                    _ = baselineModel.missingNote(for: baselineModel.previewConfiguration)
+                    let state = RecipeColumnState.make(
+                        recipe: baselineModel.recipe, analysis: baselineModel.analysis,
+                        catalog: baselineModel.faceCatalog, isBuilding: false)
+                    for card in state.cards {
+                        if card.nameInOwnFace {
+                            _ = try? baselineModel.renderer.font(for: .init(face: card.face, pointSize: 17))
+                        }
+                        if card.nativeInOwnFace {
+                            _ = try? baselineModel.renderer.font(for: .init(face: card.face, pointSize: 12))
+                        }
+                    }
+                    _ = baselineModel.commandState
+                    _ = baselineModel.build.actionBarState
+                    _ = baselineEditor.textView.string != baselineModel.recipe.sampleText
+                    baselineEditor.coordinator.updateCaretAttribution(announce: false)
+                })
+        }
+        #expect(baselineColumnState.cards.count == 3)
+        #expect(baselineColumnState.cards.allSatisfy { $0.nameInOwnFace })
+        #expect(baselineSpy.fontCalls >= 3 * keystrokes)
+        #expect(model.recipe.sampleText == baselineModel.recipe.sampleText)
+
+        let optMedian = optimizedSamples.sorted()[optimizedSamples.count / 2]
+        let baseMedian = baselineSamples.sorted()[baselineSamples.count / 2]
+        let speedup = baseMedian / max(optMedian, 0.001)
+        print(
+            "Typing with sidebar & build (\(keystrokes) keystrokes, \(largeText.count) chars): "
+                + "baseline=\(baseMedian)ms; optimized=\(optMedian)ms; speedup=\(speedup)x; factor=\(factor)"
+        )
+        #expect(optMedian < baseMedian)
     }
 }

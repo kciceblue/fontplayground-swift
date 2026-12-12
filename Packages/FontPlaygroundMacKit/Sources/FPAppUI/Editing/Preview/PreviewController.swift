@@ -9,7 +9,7 @@ import FPMacServices
     private var failedURLs = Set<URL>()
     func replaceAllUndoably(with text: String) -> Bool {
         guard let view = textView else { return false }
-        guard view.string != text else { return true }
+        guard !view.string.utf8.elementsEqual(text.utf8) else { return true }
         let range = NSRange(location: 0, length: (view.string as NSString).length)
         view.breakUndoCoalescing()
         if view.shouldChangeText(in: range, replacementString: text) {
@@ -37,7 +37,8 @@ extension AppModel {
     var previewConfiguration: PreviewConfiguration {
         let coverage = builtFont.flatMap { previewController.builtCoverage(for: $0.url, renderer: renderer) }
         return .make(
-            recipe: recipe, mix: analysis.mix, forgeSpec: analysis.forgeSpec, trial: trial, built: builtFont,
-            builtCoverage: coverage, pointSize: previewPointSize, colourByFont: colourByFont)
+            recipe: structuralRecipe, mix: structuralAnalysis.mix, forgeSpec: structuralAnalysis.forgeSpec,
+            trial: trial, built: builtFont, builtCoverage: coverage, pointSize: previewPointSize,
+            colourByFont: colourByFont)
     }
 }

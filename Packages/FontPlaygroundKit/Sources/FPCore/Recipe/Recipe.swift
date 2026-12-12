@@ -11,6 +11,14 @@ public struct Recipe: Sendable, Equatable, Codable {
 
     public init() {}
 
+    // Coverage and saved samples operate on the exact scalars. Swift String equality alone
+    // treats composed and decomposed spelling as interchangeable.
+    public static func == (lhs: Recipe, rhs: Recipe) -> Bool {
+        lhs.materials == rhs.materials && lhs.baseKey == rhs.baseKey && lhs.pins == rhs.pins
+            && lhs.defaultWeight == rhs.defaultWeight && lhs.defaultScale == rhs.defaultScale
+            && lhs.names == rhs.names && lhs.sampleText.utf8.elementsEqual(rhs.sampleText.utf8)
+    }
+
     // Persistence restores rows as a batch: replaying reorder operations would clear saved main adjustments.
     static func restoring(
         materials: [Material], baseKey: FaceKey?, pins: [ScriptGroup: FaceKey],
@@ -20,7 +28,8 @@ public struct Recipe: Sendable, Equatable, Codable {
         recipe.materials = materials; recipe.baseKey = baseKey; recipe.pins = pins
         recipe.defaultWeight = defaultWeight; recipe.defaultScale = defaultScale; recipe.names = names
         recipe.sampleText =
-            sampleText.isEmpty || sampleText == Samples.oldDefaultSample ? Samples.defaultSample : sampleText
+            sampleText.isEmpty || sampleText.utf8.elementsEqual(Samples.oldDefaultSample.utf8)
+            ? Samples.defaultSample : sampleText
         recipe.refreshNames()
         return recipe
     }
@@ -137,16 +146,19 @@ public struct Recipe: Sendable, Equatable, Codable {
     }
 
     @discardableResult public mutating func setSampleText(_ text: String) -> Bool {
-        guard sampleText != text else { return false }
+        guard !sampleText.utf8.elementsEqual(text.utf8) else { return false }
         sampleText = text
         return true
     }
 
-    public mutating func reset() {
+    /// A weight undo restores the earlier materials while retaining the editor's exact scalar sequence.
+    public mutating func restoreStructure(from previous: Recipe) {
         let sample = sampleText
-        self = Recipe()
+        self = previous
         sampleText = sample
     }
+
+    public mutating func reset() { restoreStructure(from: Recipe()) }
 
     public mutating func refreshFileAvailability(using probe: any FileSystemProbe) -> [Int] {
         var gone: [Int] = []

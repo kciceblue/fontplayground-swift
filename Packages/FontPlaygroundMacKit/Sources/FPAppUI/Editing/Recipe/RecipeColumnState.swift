@@ -7,10 +7,16 @@ struct RecipeColumnState: Equatable {
     var isLocked: Bool
     var showsAddButton: Bool { !isEmpty }
 
-    static func make(recipe: Recipe, analysis: RecipeAnalysis, catalog: FaceCatalog, isBuilding: Bool) -> Self {
+    static func make(
+        recipe: Recipe, analysis: RecipeAnalysis, catalog: FaceCatalog, isBuilding: Bool,
+        includeSampleDerived: Bool = true
+    ) -> Self {
         let cards = recipe.materials.enumerated().map { index, material in
             let face = material.face, tally = analysis.tallies[index]
-            let problems = ShapingRule.problems(for: face, index: index, recipe: recipe, analysis: analysis)
+            let problems =
+                includeSampleDerived
+                ? ShapingRule.problems(for: face, index: index, recipe: recipe, analysis: analysis)
+                : []
             let native = face.localNames.first
             return FontCardState(
                 id: face.key, index: index, count: recipe.materials.count, face: face,
@@ -29,17 +35,20 @@ struct RecipeColumnState: Equatable {
                     languageID: index == 0 ? "latin" : RecipeText.tallyLanguage(tally), replaceKey: face.key),
                 dotColourIndex: index)
         }
-        var prompt: PromptState?
-        if recipe.materials.count == 1 {
-            let languages = Languages.languagesForMissing(analysis.missingSampleCharacters)
-            if let language = languages.first, let main = recipe.main {
-                prompt = .init(
-                    text: RecipeText.promptText(languages, family: main.family),
-                    buttonTitle: RecipeText.promptButtonTitle(language),
-                    request: PickRequest(languageID: language.id.rawValue))
-            }
-        }
+        let prompt =
+            includeSampleDerived
+            ? Self.prompt(for: recipe, missingSampleCharacters: analysis.missingSampleCharacters)
+            : nil
         return .init(isEmpty: cards.isEmpty, cards: cards, prompt: prompt, isLocked: isBuilding)
+    }
+    static func prompt(for recipe: Recipe, missingSampleCharacters: [Unicode.Scalar]) -> PromptState? {
+        guard recipe.materials.count == 1, let main = recipe.main else { return nil }
+        let languages = Languages.languagesForMissing(missingSampleCharacters)
+        guard let language = languages.first else { return nil }
+        return .init(
+            text: RecipeText.promptText(languages, family: main.family),
+            buttonTitle: RecipeText.promptButtonTitle(language),
+            request: PickRequest(languageID: language.id.rawValue))
     }
     private static func canDraw(_ text: String, face: FaceRecord) -> Bool {
         TextUtil.visibleScalars(in: text).allSatisfy { face.coverage.contains($0.value) }

@@ -93,7 +93,7 @@ public struct AdvancedInspectorView: View {
                 }.frame(maxHeight: 240)
             }
         }.formStyle(.grouped)
-            .onChange(of: model.recipe) { old, recipe in
+            .onChange(of: model.structuralRecipe) { old, recipe in
                 if recipe != recipeWithSwaps { swaps = []; previousRecipe = nil; recipeWithSwaps = nil }
                 if Self.startedOver(from: old, to: recipe) { defaultSizeFieldIdentity += 1 }
             }
@@ -109,12 +109,13 @@ public struct AdvancedInspectorView: View {
         return isFresh(recipe) && !isFresh(old)
     }
     private func applyDefaults(weightIndex: Int?, sizePercent: Int?) {
-        let previous = model.recipe
+        let previous = model.structuralRecipe
         let result = AdvancedIntents.applyDefaults(model, weightIndex: weightIndex, sizePercent: sizePercent)
-        if !result.isEmpty { previousRecipe = previous; recipeWithSwaps = model.recipe; swaps = result }
+        if !result.isEmpty { previousRecipe = previous; recipeWithSwaps = model.structuralRecipe; swaps = result }
     }
     private func undoDefaults() {
         guard let previousRecipe else { return }
-        model.edit { $0 = previousRecipe }; swaps = []; self.previousRecipe = nil; recipeWithSwaps = nil
+        model.edit { $0.restoreStructure(from: previousRecipe) }
+        swaps = []; self.previousRecipe = nil; recipeWithSwaps = nil
     }
 }
