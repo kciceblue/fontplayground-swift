@@ -665,6 +665,63 @@ struct CatalogStoreTests {
         #expect(await store.refreshCount == 2)
     }
 
+    @Test func native7CancellingANoteOnlyStopsItsOwnHelper() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let running = Task { try await store.noteInstalled(a) }
+        try await eventually { await f.engine.calls == [[a.path]] }
+        let queued = Task { try await store.noteInstalled(b) }
+        queued.cancel()
+        await #expect(throws: CancellationError.self) { try await queued.value }
+        #expect(await f.engine.cancelled.isEmpty)
+        running.cancel()
+        try await eventually { await f.engine.cancelled == [0] }
+        await #expect(throws: CancellationError.self) { try await running.value }
+        #expect(await store.retainedPaths.isEmpty)
+        let next = try await store.noteInstalled(b)
+        #expect(next.faces.map(\.path) == [b.path])
+    }
+
+    @Test func cancelledVanishedReplacementDoesNotRestoreStalePreviousInode() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf")
+        var config = f.configuration
+        config.batchMaxFiles = 1; config.maxConcurrentScans = 1
+        let store = await f.store(config: config)
+        _ = try await store.refresh(.full)
+        try Data([0, 1, 0, 0, 3]).write(to: a, options: .atomic)
+        let b = try f.stub("B.ttf")
+        await f.engine.resetCalls()
+        await f.engine.blockScan(1)
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls == [[a.path], [b.path]] }
+        try FileManager.default.removeItem(at: a)
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        let current = await store.currentSnapshot()
+        #expect(current.faces.isEmpty && current.counts.unreadableFiles == 1)
+        #expect(await store.retainedPaths.isEmpty)
+    }
+
+    @Test func changedWalkedAliasOfSkippedFontIsReportedAfterScan() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf", bytes: Data("unsupported".utf8)), b = f.fonts.appendingPathComponent("B.ttf")
+        try FileManager.default.linkItem(at: a, to: b)
+        _ = try f.stub("Other.ttf")
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try Data([0, 1, 0, 0, 4]).write(to: b, options: .atomic)
+        await f.engine.release()
+        let current = try await pending.value
+        #expect(current.counts.skippedFiles == 1 && current.counts.unreadableFiles == 1)
+        let recovered = try await store.noteInstalled(b)
+        #expect(recovered.counts.skippedFiles == 1 && recovered.counts.unreadableFiles == 0)
+    }
+
     @Test func native7ShutdownCancelsAndJoinsInstallerScansAndRejectsQueuedNotes() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")

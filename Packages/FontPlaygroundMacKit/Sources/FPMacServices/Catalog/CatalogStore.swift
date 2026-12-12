@@ -101,9 +101,9 @@ public actor CatalogStore: FontCataloging {
             // A surviving link can change while a different spelling is being
             // scanned. Revalidate the entire group using this phase's probes.
             if let probes {
-                let represented = Set(files.map(\.stamp))
+                let represented = Set(records.map(\.stamp))
                 var aliases: [DiscoveredFileStamp: [String]] = [:]
-                for file in files {
+                for file in records {
                     for path in file.orderedPaths where registryIdentities[path] == nil {
                         if path.utf8.elementsEqual(file.path.utf8) { continue }
                         let outcome = probes.stat(path)
@@ -117,11 +117,14 @@ public actor CatalogStore: FontCataloging {
                 for index in files.indices {
                     files[index].spellings = [files[index].path] + (aliases[files[index].stamp] ?? [])
                 }
+                for (key, file) in unsupported {
+                    unsupported[key]?.spellings = [file.path] + (aliases[file.stamp] ?? [])
+                }
             }
             // A recovered path is still missing from this snapshot until we have its
             // record. A new stat alone cannot supply the helper's result.
             if !registryIssues.isEmpty || !transientIssues.isEmpty {
-                let represented = Set(files.map(\.stamp))
+                let represented = Set(records.map(\.stamp))
                 let identities = Set(represented.map(\.identity))
                 func unresolved(_ key: Data) -> Bool {
                     let path = String(decoding: key, as: UTF8.self)
@@ -222,7 +225,8 @@ public actor CatalogStore: FontCataloging {
     }
     private var subscribers: [UUID: AsyncStream<CatalogSnapshot>.Continuation] = [:]
     private var active: Task<Void, Never>?
-    private var applyingNote = false
+    private var activeNoteID: UUID?
+    private var waitingNotes: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var shuttingDown = false
     private var activeWaiters: [UUID: CheckedContinuation<CatalogSnapshot, any Error>] = [:]
     private var queuedWaiters: [UUID: CheckedContinuation<CatalogSnapshot, any Error>] = [:]
@@ -321,12 +325,16 @@ public actor CatalogStore: FontCataloging {
             queuedMode = nil; activeWaiters = queuedWaiters; queuedWaiters = [:]
             start(mode)
         }
+        if active == nil {
+            for waiter in waitingNotes.values { waiter.resume() }
+            waitingNotes.removeAll()
+        }
     }
     /// Cancels the running refresh and returns once it has wound down, so its helper process has stopped (NATIVE-7).
     public func cancelRefresh() async {
         guard let running = active else { return }
         // A note owns the same serialization slot, but is an independent installation.
-        let cancelActive = !applyingNote || shuttingDown
+        let cancelActive = activeNoteID == nil || shuttingDown
         if cancelActive { running.cancel() }
         for waiter in activeWaiters.values { waiter.resume(throwing: CancellationError()) }
         for waiter in queuedWaiters.values { waiter.resume(throwing: CancellationError()) }
@@ -490,6 +498,7 @@ public actor CatalogStore: FontCataloging {
             // target of each registry path, including aliases of the path chosen by discovery.
             let probes = PathStatCache(statPath: statPath)
             working.refreshIdentities(using: probes.stat)
+            let attemptedPaths = Set(completed.map(\.path))
             let finishedIDs = Set(completed.map(\.stamp.identity))
             // Validate before deciding which previous entries to discard. A
             // vanished alias cannot displace an earlier still-live spelling.
@@ -511,7 +520,8 @@ public actor CatalogStore: FontCataloging {
                         // Keep an earlier live spelling when recovery of a
                         // different spelling of this file was interrupted.
                         finishedPaths.contains($0.path) || recoveredIDs.contains($0.stamp.identity)
-                            || (finishedIDs.contains($0.stamp.identity) && probes.stat($0.path).stamp != $0.stamp)
+                            || ((attemptedPaths.contains($0.path) || finishedIDs.contains($0.stamp.identity))
+                                && probes.stat($0.path).stamp != $0.stamp)
                     }.map(\.path)))
             for file in finished {
                 working.transientIssues.removeValue(forKey: Data(file.path.utf8))
@@ -734,19 +744,34 @@ public actor CatalogStore: FontCataloging {
     private func serializedNote<Value: Sendable>(
         _ update: @escaping @Sendable (isolated CatalogStore) async -> Value
     ) async -> Value? {
-        while let active { await active.value }
-        guard !shuttingDown else { return nil }
-        return await withCheckedContinuation { continuation in
-            applyingNote = true
-            active = Task {
-                let previous = working, previousCache = cache
-                let result = shuttingDown ? nil : await update(self)
-                if shuttingDown { working = previous; cache = previousCache }
-                applyingNote = false
-                finish(.success(snapshot))
-                continuation.resume(returning: shuttingDown ? nil : result)
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            while active != nil {
+                guard !shuttingDown, !Task.isCancelled else { return nil }
+                await withCheckedContinuation { waitingNotes[id] = $0 }
             }
+            guard !shuttingDown, !Task.isCancelled else { return nil }
+            return await withCheckedContinuation { continuation in
+                activeNoteID = id
+                active = Task {
+                    let previous = working, previousCache = cache
+                    let result = shuttingDown || Task.isCancelled ? nil : await update(self)
+                    let interrupted = shuttingDown || Task.isCancelled
+                    if interrupted { working = previous; cache = previousCache }
+                    activeNoteID = nil
+                    finish(.success(snapshot))
+                    continuation.resume(returning: interrupted ? nil : result)
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelNote(id) }
         }
+    }
+    private func cancelNote(_ id: UUID) {
+        // The owner can cancel its own note even while queued. A late callback
+        // must never interrupt another owner's work in the same slot.
+        waitingNotes.removeValue(forKey: id)?.resume()
+        if activeNoteID == id { active?.cancel() }
     }
     public func noteInstalled(_ fileURL: URL) async throws -> CatalogSnapshot {
         let result: Result<CatalogSnapshot, any Error>? = await serializedNote { store in
@@ -848,7 +873,7 @@ public actor CatalogStore: FontCataloging {
         working.transientIssues.removeValue(forKey: Data(path.utf8))
         if !working.files.contains(where: { $0.path == path }) { cache?.removeValues(forKeys: [path]) }
         await revalidateWinners(using: probes, scan: scanForNote)
-        guard !shuttingDown else { return snapshot }
+        guard !shuttingDown, !Task.isCancelled else { return snapshot }
         working.refreshIdentities(using: probes.stat, removing: path)
         working.reconcileRegistrations(using: probes)
         publish(buildSnapshot(complete: snapshot.isComplete, activity: .idle))
