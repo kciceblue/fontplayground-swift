@@ -13,7 +13,7 @@ from fontTools.ttLib import TTFont
 from fpengine.naming import FORGED_NOTICE as FORGED_NOTICE
 from fpengine.naming import ForgeStamp, clean_name, font_revision, unique_id, version_string
 from fpengine.naming import postscript_name as postscript_name
-from fpengine.prepare import disable_hb_repacker, normalize_cmap, subset_options
+from fpengine.prepare import _keep_name_table, disable_hb_repacker, normalize_cmap, subset_options
 from fpengine.spec import ForgeError, ForgeSpec
 
 STANDARD_STYLES = {"Regular", "Bold", "Italic", "Bold Italic"}
@@ -36,7 +36,95 @@ def final_subset(font: TTFont, codepoints) -> None:
     """Drop every glyph not reachable from the planned code points (e.g. a duplicate .notdef)."""
     s = Subsetter(subset_options())
     s.populate(unicodes=sorted(codepoints))
-    s.subset(font)
+    name = font["name"] if "name" in font else None
+    if name is not None:
+        name.prune_post_subset = _keep_name_table
+    try:
+        s.subset(font)
+    finally:
+        if name is not None and "prune_post_subset" in name.__dict__:
+            del name.prune_post_subset
+
+
+def drop_duplicate_notdefs(font: TTFont) -> None:
+    """Drop unreferenced secondary .notdef.* glyphs without running a full post-merge Subsetter pass."""
+    order = font.getGlyphOrder()
+    candidates = {g for g in order[1:] if g.startswith(".notdef.")}
+    if not candidates:
+        return
+
+    if "cmap" in font:
+        for table in font["cmap"].tables:
+            if table.format == 14:
+                for entries in table.uvsDict.values():
+                    for _, glyph_name in entries:
+                        if glyph_name is not None:
+                            candidates.discard(glyph_name)
+            else:
+                candidates.difference_update(table.cmap.values())
+    if not candidates:
+        return
+
+    if "glyf" in font:
+        glyf = font["glyf"]
+        changed = True
+        while changed and candidates:
+            changed = False
+            for name, glyph in glyf.glyphs.items():
+                if name in candidates:
+                    continue
+                for comp in glyph.getComponentNames(glyf):
+                    if comp in candidates:
+                        candidates.remove(comp)
+                        changed = True
+    if not candidates:
+        return
+
+    drop = candidates
+    new_order = [g for g in order if g not in drop]
+    surviving = set(new_order)
+
+    if "glyf" in font:
+        glyf = font["glyf"]
+        old_order = getattr(glyf, "glyphOrder", order)
+        indices = [i for i, g in enumerate(old_order) if g not in drop]
+        glyphmap = {old_id: new_id for new_id, old_id in enumerate(indices)}
+        for g in drop:
+            glyf.glyphs.pop(g, None)
+        for glyph in glyf.glyphs.values():
+            if hasattr(glyph, "data"):
+                glyph.remapComponentsFast(glyphmap)
+        glyf.glyphOrder = [g for g in old_order if g not in drop]
+
+    if "hmtx" in font:
+        metrics = font["hmtx"].metrics
+        for g in drop:
+            metrics.pop(g, None)
+
+    if "post" in font:
+        post = font["post"]
+        if hasattr(post, "glyphOrder") and post.glyphOrder is not None:
+            post.glyphOrder = [g for g in post.glyphOrder if g not in drop]
+        if hasattr(post, "mapping") and isinstance(post.mapping, dict):
+            for g in drop:
+                post.mapping.pop(g, None)
+        if hasattr(post, "extraNames") and post.extraNames is not None:
+            post.extraNames = [g for g in post.extraNames if g not in drop]
+
+    layout_tags = [tag for tag in ("GDEF", "GSUB", "GPOS", "kern") if tag in font]
+    if layout_tags:
+        s = Subsetter(subset_options())
+        s.glyphs_gsubed = surviving
+        s.glyphs_retained = surviving
+        s.used_mark_sets = []
+        for tag in layout_tags:
+            s.glyphs = surviving
+            if not font[tag].subset_glyphs(s):
+                del font[tag]
+
+    font.setGlyphOrder(new_order)
+    if "maxp" in font:
+        font["maxp"].numGlyphs = len(new_order)
 
 
 def _mac_roman_safe(value: str) -> bool:
@@ -178,7 +266,10 @@ def finish(
     notices: Mapping[int, Sequence[str]] | None = None,
 ) -> None:
     notices = notices or {}
-    final_subset(font, codepoints)
+    if set(font.getBestCmap() or {}) == set(codepoints):
+        drop_duplicate_notdefs(font)
+    else:
+        final_subset(font, codepoints)
     set_names(font, *_spec_names(spec), stamp, notices)
     font["head"].fontRevision = font_revision(stamp)
     if licence_description is not None:

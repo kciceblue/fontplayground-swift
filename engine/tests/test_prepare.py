@@ -989,3 +989,24 @@ def test_scale_font_avoids_visitor_and_coord_getitem_on_prepared_ttf(tmp_path, m
         assert font["head"].unitsPerEm == 1000
         assert font["hmtx"]["uni0061"] == (293, 24)
         assert list(font["glyf"]["uni0061"].coordinates.array) == [24.0, 0.0, 122.0, 0.0, 122.0, 342.0, 24.0, 342.0]
+
+
+def test_subset_font_and_final_subset_bypass_name_record_visitor(tmp_path, monkeypatch):
+    from fontTools.subset import NameRecordVisitor
+
+    src = build_font(tmp_path / "names.ttf", "Names", "Regular", cps("ab"))
+
+    def fail_visit(self, font):
+        raise AssertionError("NameRecordVisitor.visit should not be called")
+
+    monkeypatch.setattr(NameRecordVisitor, "visit", fail_visit)
+
+    with TTFont(src) as font:
+        subset_font(font, cps("a"))
+        assert "prune_post_subset" not in font["name"].__dict__
+        assert set(font.getBestCmap() or {}) == cps("a")
+
+    with TTFont(src) as font:
+        final_subset(font, cps("a"))
+        assert "prune_post_subset" not in font["name"].__dict__
+        assert set(font.getBestCmap() or {}) == cps("a")
