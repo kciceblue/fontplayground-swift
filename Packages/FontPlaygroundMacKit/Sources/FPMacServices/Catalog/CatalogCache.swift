@@ -124,7 +124,11 @@ struct CatalogCache: Sendable {
     @discardableResult
     mutating func removeValues<S: Sequence<String>>(forKeys keys: S) -> Int {
         var removed = 0
-        for key in keys where entries.removeValue(forKey: key) != nil {
+        for key in keys {
+            guard let index = entries.index(forKey: key), entries[index].key.utf8.elementsEqual(key.utf8) else {
+                continue
+            }
+            entries.remove(at: index)
             removed += 1
         }
         if removed > 0 { isDirty = true }

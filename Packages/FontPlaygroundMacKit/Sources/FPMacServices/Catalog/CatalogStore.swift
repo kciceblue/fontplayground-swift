@@ -113,6 +113,8 @@ public actor CatalogStore: FontCataloging {
                         registryIssues[key] = FontDiscovery.discoveryFailure(path, status: -1, errno: EAGAIN)
                     }
                     registryIdentities[path] = .found(stamp.identity)
+                    // A current read error supersedes an earlier missing registration.
+                    if failedReads.contains(key) { registryIssues.removeValue(forKey: key) }
                 } else {
                     if removing?.utf8.elementsEqual(path.utf8) == true {
                         registryIssues.removeValue(forKey: key)
@@ -665,26 +667,33 @@ public actor CatalogStore: FontCataloging {
             guard case .regular(let stamp) = probes.stat(file.path) else { return true }
             return stamp != file.stamp
         }
-        let displaced = working.records.filter { changed($0) }
-        guard !displaced.isEmpty else { return }
-        // Remove invalidated results before suspending. Cancellation can preserve
-        // completed batches, but must never resurrect a rejected winner.
-        let invalid = Set(displaced.map(\.path))
-        working.discard(invalid)
-        for file in displaced { working.clearUnsupported(file.path) }
-        cache?.removeValues(forKeys: invalid)
-        _ = try await removeRecords(displaced, replacing: nil, identity: nil, using: probes, scan: scan)
-        let unstable = working.files.filter { changed($0) }
-        if !unstable.isEmpty {
-            let paths = Set(unstable.map(\.path))
-            working.discard(paths)
-            cache?.removeValues(forKeys: paths)
+        var attempted = Set<DiscoveredFileStamp.Identity>()
+        var affected = Set<Data>()
+        while true {
+            let displaced = working.records.filter { changed($0) }
+            if displaced.isEmpty { break }
+            // Another winner can move during an awaited scan. Give each
+            // original identity one recovery attempt, even if it moves late.
+            // Retire rejected records before suspending for cancellation safety.
+            let invalid = Set(displaced.map(\.path))
+            working.discard(invalid)
+            for file in displaced {
+                working.clearUnsupported(file.path)
+                affected.insert(Data(file.path.utf8))
+                affected.formUnion(file.orderedPaths.map { Data($0.utf8) })
+            }
+            cache?.removeValues(forKeys: invalid)
+            let recoverable = displaced.filter { attempted.insert($0.stamp.identity).inserted }
+            if recoverable.isEmpty { break }
+            _ = try await removeRecords(recoverable, replacing: nil, identity: nil, using: probes, scan: scan)
         }
-        let represented = Set(working.records.map(\.stamp.identity))
-        for file in displaced + unstable {
-            let outcome = probes.stat(file.path)
-            if case .regular(let stamp) = outcome, represented.contains(stamp.identity) { continue }
-            working.reportChange(file.path, outcome: outcome)
+        guard !affected.isEmpty else { return }
+        let represented = Set(working.records.map(\.stamp))
+        for key in affected {
+            let path = String(decoding: key, as: UTF8.self)
+            let outcome = probes.stat(path)
+            if case .regular(let stamp) = outcome, represented.contains(stamp) { continue }
+            working.reportChange(path, outcome: outcome)
         }
     }
 
@@ -903,17 +912,28 @@ public actor CatalogStore: FontCataloging {
             working.clearTransientIssue(path)
             working.registryIssues.removeValue(forKey: key)
             working.clearUnsupported(path)
+            cache?.removeValues(forKeys: [path])
         }
     }
     private func applyInstall(_ fileURL: URL, replacing previous: [URL]) async throws -> CatalogSnapshot {
         let path = fileURL.standardized.path(percentEncoded: false)
         let probes = PathStatCache(statPath: statPath)
         if cache == nil {
-            guard case .regular = probes.stat(path) else { throw CocoaError(.fileNoSuchFile) }
+            if previous.isEmpty {
+                guard case .regular = probes.stat(path) else { throw CocoaError(.fileNoSuchFile) }
+            }
             try await loadCache()
             probes.invalidate()
         }
-        guard case .regular(let stamp) = probes.stat(path) else { throw CocoaError(.fileNoSuchFile) }
+        guard case .regular(let stamp) = probes.stat(path) else {
+            // A queued note can outlive the new file. The installer has
+            // already confirmed which old copies were moved to Trash.
+            if !previous.isEmpty {
+                let retired = retiredSpellings(previous, using: probes)
+                try await finishInstall(retiring: retired, using: probes, complete: snapshot.isComplete)
+            }
+            throw CocoaError(.fileNoSuchFile)
+        }
         for old in working.files where old.path == path && !old.path.utf8.elementsEqual(path.utf8) {
             if let live = probes.stat(old.path).stamp, live.identity != stamp.identity {
                 throw CocoaError(.fileWriteFileExists)
@@ -957,14 +977,17 @@ public actor CatalogStore: FontCataloging {
             cache?.removeValues(forKeys: [path])
             working.reportChange(path, outcome: live)
         }
+        try await finishInstall(retiring: retired, using: probes, complete: true)
+        return snapshot
+    }
+    private func finishInstall(retiring retired: Set<Data>, using probes: PathStatCache, complete: Bool) async throws {
         await revalidateWinners(using: probes, scan: scanForNote)
         try Task.checkCancellation()
         working.refreshIdentities(using: probes.stat)
         working.reconcileRegistrations(using: probes)
         clearRetiredIssues(retired, using: probes)
-        publish(buildSnapshot(complete: true, activity: .idle))
+        publish(buildSnapshot(complete: complete, activity: .idle))
         if cache?.isDirty == true { saveCache() }
-        return snapshot
     }
     public func noteRemoved(_ fileURL: URL) async -> CatalogSnapshot {
         await serializedNote { store in await store.applyRemoval(fileURL) } ?? snapshot

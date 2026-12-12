@@ -672,6 +672,39 @@ struct CatalogStoreTests {
         #expect(await store.refreshCount == 2)
     }
 
+    @Test(arguments: [false, true])
+    func missingReplacementStillRetiresConfirmedCopiesUnlessCancelled(cancel: Bool) async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let old = try f.stub("A.ttf"), second = try f.stub("B.ttf")
+        let survivor = f.fonts.appendingPathComponent("C.ttf")
+        try FileManager.default.linkItem(at: old, to: survivor)
+        f.registry.files = [old, second].map { .init(path: $0.path, postscriptNames: []) }
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        let new = try f.stub("New.ttf")
+        for file in [old, second, new] { try FileManager.default.removeItem(at: file) }
+        await f.engine.blockNextScan()
+        let note = Task { try await store.noteInstalled(new, replacing: [old, second]) }
+        try await eventually { await f.engine.calls.last == [survivor.path] }
+        if cancel {
+            note.cancel()
+            await #expect(throws: CancellationError.self) { try await note.value }
+            #expect(await store.retainedPaths == [old.path, second.path])
+            #expect(try Set(f.entries().keys) == [old.path, second.path])
+        } else {
+            await f.engine.release()
+            do {
+                _ = try await note.value
+                Issue.record("Expected a missing installation error")
+            } catch let error as CocoaError {
+                #expect(error.code == .fileNoSuchFile)
+            }
+            let current = await store.currentSnapshot()
+            #expect(current.faces.map(\.path) == [survivor.path] && current.issues.isEmpty)
+            #expect(try Set(f.entries().keys) == [survivor.path])
+        }
+    }
+
     @Test func confirmedReplacementOnlyRetiresTheIntendedMissingPath() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("Old.ttf"), other = try f.stub("Other.ttf")
@@ -1212,6 +1245,48 @@ struct CatalogStoreTests {
         let current = try await pending.value
         #expect(current.counts.skippedFiles == 0 && current.counts.unreadableFiles == 1)
         #expect(current.issues.contains(FontDiscovery.discoveryFailure(bad.path, status: -1, errno: ENOENT)))
+    }
+
+    @Test func winnerDisplacedDuringAnotherRecoveryGetsItsOwnAttempt() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf"), c = try f.stub("C.ttf")
+        let links = [a, b].map { f.root.appendingPathComponent($0.lastPathComponent) }
+        for (link, file) in zip(links, [a, b]) {
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        }
+        f.registry.files = links.map { .init(path: $0.path, postscriptNames: []) }
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        for (index, link) in links.enumerated() {
+            try FileManager.default.removeItem(at: link)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: c)
+            if index == 0 {
+                await f.engine.blockScan(1)
+                try await eventually { await f.engine.calls.last == [a.path] }
+            }
+        }
+        await f.engine.release()
+        let result = try await pending.value
+        #expect(Set(result.faces.map(\.path)) == [a.path, b.path, c.path])
+        #expect(result.issues.isEmpty && result.isComplete)
+        #expect(try Set(f.entries().keys) == [a.path, b.path, c.path])
+        #expect(await f.engine.calls.dropFirst() == [[a.path], [b.path]])
+    }
+
+    @Test func newlyPresentRegistrySurvivorReportsTheCurrentReadError() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = f.root.appendingPathComponent("B.ttf")
+        f.registry.files = [.init(path: b.path, postscriptNames: [])]
+        let store = await f.store()
+        let first = try await store.refresh(.full)
+        #expect(first.issues == [FontDiscovery.discoveryFailure(b.path, status: -1, errno: ENOENT)])
+        try FileManager.default.moveItem(at: a, to: b)
+        #expect(chmod(b.path, 0) == 0); defer { chmod(b.path, 0o600) }
+        let current = await store.noteRemoved(a)
+        #expect(current.issues == [FontDiscovery.discoveryFailure(b.path, status: -1, errno: EACCES)])
+        #expect(current.counts.unreadableFiles == 1)
     }
 
     @Test func cancellationRetainsAlreadyRecoveredSurvivors() async throws {
