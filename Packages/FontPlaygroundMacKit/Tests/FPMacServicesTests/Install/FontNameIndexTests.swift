@@ -510,6 +510,36 @@ extension InstallationIntegration {
             #expect(throws: InstallError.self) { try source.nameEntries() }
         }
 
+        @Test func standaloneNamedInstanceCannotHideAnOmittedBaseFace() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let name = "Variable" + TestEnv.tag()
+            _ = try FixtureFonts.build(
+                [
+                    FontSpec(
+                        file: "Variable.ttf", family: name, postscriptName: name + "-Regular",
+                        axes: [.init(tag: "wght", min: 100, default: 400, max: 900)])
+                ], in: f.fonts)
+            let complete = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts)
+            #expect(try complete.nameEntries().contains { $0.postscriptName == name + "-Regular" })
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                var read = SystemFontNameSource.extractEntries(at: url, domain: domain)
+                for i in read.entries.indices { read.entries[i].postscriptName = name + "-Bold" }
+                return read
+            }
+            #expect(throws: InstallError.self) { try source.nameEntries() }
+        }
+
+        @Test func metadataValidationDistinguishesStatFailuresFromChanges() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let stamp = try #require(InstallerFileStat(f.fonts.path))
+            #expect(InstallerPathState.present(stamp).validationError(for: stamp) == nil)
+            #expect(InstallerPathState(f.root.path).validationError(for: stamp) == EAGAIN)
+            for code in [EACCES, EIO, ENOENT] {
+                #expect(InstallerPathState.unavailable(code).validationError(for: stamp) == code)
+            }
+        }
+
         @Test func headerReadFailureKeepsTheOriginalFileError() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let file = f.fonts.appendingPathComponent("Locked.ttf")

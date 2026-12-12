@@ -51,6 +51,12 @@ enum InstallerPathState: Equatable, Sendable {
         var info = stat()
         if stat(path, &info) == 0 { self = .present(InstallerFileStat(info)) } else { self = .unavailable(errno) }
     }
+    func validationError(for expected: InstallerFileStat) -> Int32? {
+        switch self {
+        case .present(let actual): actual == expected ? nil : EAGAIN
+        case .unavailable(let code): code
+        }
+    }
 }
 
 public struct SystemFontNameSource: FontNameSource {
@@ -127,7 +133,9 @@ public struct SystemFontNameSource: FontNameSource {
     // conflict decisions and file existence checks.
     private func parse(_ candidate: FontFileCandidate) -> CandidateRead {
         let target = candidate.url.resolvingSymlinksInPath()
-        guard InstallerFileStat(target.path) == candidate.stat else { return ([], false, .unreadable(errno: EAGAIN)) }
+        if let code = InstallerPathState(target.path).validationError(for: candidate.stat) {
+            return ([], false, .unreadable(errno: code))
+        }
         var parsed = parseFile(target, candidate.domain)
         if parsed.complete {
             do {
@@ -142,7 +150,9 @@ public struct SystemFontNameSource: FontNameSource {
         // The format verdict must cover the exact destination read by CoreText.
         // A different file at the alias cannot excuse an incomplete font read.
         let probe = parsed.entries.isEmpty || !parsed.complete ? FontDiscovery.probeFormat(target.path) : nil
-        guard InstallerFileStat(target.path) == candidate.stat else { return ([], false, .unreadable(errno: EAGAIN)) }
+        if let code = InstallerPathState(target.path).validationError(for: candidate.stat) {
+            return ([], false, .unreadable(errno: code))
+        }
         for index in parsed.entries.indices {
             parsed.entries[index].path = candidate.path
         }
@@ -152,8 +162,8 @@ public struct SystemFontNameSource: FontNameSource {
     private struct MetadataReadFailure: Error { let code: Int32 }
 
     // NATIVE-M2: several named instances of one variable face cannot account
-    // for a different missing face. Check the name table at each TTC offset
-    // independently of CoreText's expanded descriptors.
+    // for a different missing face. Verify the base name of a variable font
+    // and every member of a collection independently of CoreText's expansion.
     private static func coversDeclaredFaces(
         at url: URL, stamp: InstallerFileStat, entries: [FontNameEntry]
     ) throws -> Bool {
@@ -181,16 +191,29 @@ public struct SystemFontNameSource: FontNameSource {
             bytes[offset..<(offset + width)].reduce(0) { ($0 << 8) | Int($1) }
         }
         let header = try readBytes(0, 12)
-        guard header.prefix(4) == Data("ttcf".utf8) else { return !entries.isEmpty }
-        let count = number(header, at: 8)
-        guard count > 0, count <= entries.count else { return false }
-        let offsets = try readBytes(12, 4 * count)
+        let collection = header.prefix(4) == Data("ttcf".utf8)
+        let offsets: [Int]
+        if collection {
+            let count = number(header, at: 8)
+            guard count > 0, count <= entries.count else { return false }
+            let raw = try readBytes(12, 4 * count)
+            offsets = (0..<count).map { number(raw, at: 4 * $0) }
+        } else {
+            guard MacServicesConstants.sfntMagics.contains(UInt32(number(header, at: 0))) else {
+                return !entries.isEmpty
+            }
+            offsets = [0]
+        }
         var available = Dictionary(grouping: entries, by: \.postscriptName).mapValues(\.count)
-        for index in 0..<count {
-            let offset = number(offsets, at: 4 * index)
-            let sfnt = try readBytes(offset, 12)
+        for offset in offsets {
+            let sfnt = try collection ? readBytes(offset, 12) : header
             let tables = number(sfnt, at: 4, width: 2)
             let directory = try readBytes(offset + 12, tables * 16)
+            let records = stride(from: 0, to: directory.count, by: 16)
+            if !collection && !records.contains(where: { number(directory, at: $0) == 0x6676_6172 }) {
+                // Without fvar a standalone face cannot expand into named instances.
+                return !entries.isEmpty
+            }
             guard
                 let entry = stride(from: 0, to: directory.count, by: 16).first(where: {
                     number(directory, at: $0) == 0x6E61_6D65  // name
@@ -379,8 +402,12 @@ public struct SystemFontNameSource: FontNameSource {
         for (index, candidate) in candidates.enumerated() {
             let (entries, complete, probe) = entriesByCandidate[index]
             // A path can change owners while other files are being parsed. Never bind names to the wrong inode.
-            guard InstallerFileStat(candidate.path) == candidate.stat else {
+            if let code = InstallerPathState(candidate.path).validationError(for: candidate.stat) {
                 stable = false
+                if readFailure == nil {
+                    readFailure = .fileSystem(
+                        operation: "read", message: "\(candidate.path) — \(String(cString: strerror(code)))")
+                }
                 NSLog("Font changed during name indexing: %@", candidate.url.lastPathComponent)
                 continue
             }
