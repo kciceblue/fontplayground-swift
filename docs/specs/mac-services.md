@@ -1221,6 +1221,8 @@ Direct callers and the cached index both validate the file stamps and registry f
 - **Files** are the union of `registry.registeredFontFiles()` paths, the paths of `registry.registeredFaces(includeDisabled: true)` (disabled fonts count too, CRIT-9), and a recursive `FileManager.default.enumerator(at:includingPropertiesForKeys:options:)` walk of every folder in `folders` and of `userFontsFolder` (options `.skipsHiddenFiles`, `.skipsPackageDescendants`; extensions in `MacServicesConstants.fontExtensions`, case-insensitive). Dedupe by identity (S4), keeping the first spelling; a path whose `stat` fails is dropped.
 - **Domain** of a file: `FontDomain.classify` (S3) with `isInsideUserFolder` = inside `userFontsFolder`, `injectedDomain` = the domain of the first `folders` entry that contains the file, `isRegistered` = its identity is among the registry's.
 
+Only regular files are parsed. Count other candidates and unavailable paths in the log. A descriptor failure for a path known from either registry list, including a disabled face, is an incomplete read regardless of its signature. Conflict extraction requires a complete name record array and in-bounds strings for the selected IDs. The public `NameTable` reader continues to salvage valid records.
+
 For each file, `CTFontManagerCreateFontDescriptorsFromURL` gives one `FontNameEntry` per descriptor (an unregistered file with no font signature and no descriptors gives none and is counted in the log):
 
 - `postscriptName` = `kCTFontNameAttribute`;
@@ -1236,7 +1238,7 @@ A disabled `RegisteredFaceInfo` whose path is nil adds one entry with `path == n
 
 **Folding:** `fold(s) = s.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.folding(options: [.caseInsensitive], locale: nil)`. An empty folded string is never a key.
 
-**Caching:** the entries are built lazily on the first `conflict(for:)` and kept. Before each query the index computes a fingerprint (the sorted `path|size|mtime|ctime` of `registeredFontFiles()`, then `folder|mtime` of every folder root and of `userFontsFolder`, then the sorted PS names of disabled `registeredFaces(includeDisabled: true)`) and rebuilds when it differs. The installer also invalidates it after its own install or uninstall. Budget: build ≤ 1.5 s and a warm query (fingerprint + lookup) ≤ 50 ms on the S6b machine class.
+**Caching.** Build the entries lazily on the first `conflict(for:)`. Before each query compare the sorted `path|size|mtime|ctime` of `registeredFontFiles()`, the timestamp of each folder root including `userFontsFolder`, and the sorted disabled PostScript names. Also compare the stored file stamps of candidates absent from the registered file list. In-place writes can leave the folder timestamp unchanged. Rejecting a rebuild invalidates the failed generation's fingerprint and file cache, preserving any newer publication. The installer also invalidates the index after its own install or uninstall. The S6b budgets are 1.5 s for a build and 50 ms for a warm query including the lookup.
 
 #### 4. `ConflictChecker` (a pure decision; ports `ui/build.py:142-179`)
 

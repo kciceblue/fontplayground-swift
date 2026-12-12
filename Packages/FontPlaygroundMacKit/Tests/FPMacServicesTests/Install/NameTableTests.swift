@@ -72,6 +72,20 @@ struct NameTableTests {
         #expect(parsed.preferred(nameID: 99) == nil)
     }
 
+    @Test func conflictNamesRequireCompleteRecordsButPublicReaderSalvagesNames() throws {
+        let valid = Record(bytes: Data([0, 65]))
+        let short = table([valid], count: 2)
+        let overlaps = table([.init(bytes: Data(repeating: 0, count: 16))], count: 2)
+        let invalidOffset = table([valid, .init(name: 4, bytes: Data([0, 66]), offset: 0xFFFF)])
+        #expect(try NameTable(data: short).strings(nameID: 1) == ["A"])
+        #expect(try NameTable(data: invalidOffset).strings(nameID: 1) == ["A"])
+        for data in [short, overlaps, invalidOffset] {
+            #expect(throws: NameTableError.malformed) {
+                try NameTable.conflictNameKeys(in: data, fold: SystemFontNameSource.fold)
+            }
+        }
+    }
+
     @Test func filteredFastPathDecodesOnlyConflictNameIDs() throws {
         func utf16BE(_ string: String) -> Data {
             Data(string.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 255)] })

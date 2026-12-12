@@ -23,7 +23,8 @@ public struct NameTable: Sendable {
     ) {
         var families: Set<String> = []
         var fullNames: Set<String> = []
-        try forEachRecord(in: data, matching: { $0 == 1 || $0 == 4 || $0 == 16 || $0 == 21 }) { record in
+        try forEachRecord(in: data, requireComplete: true, matching: { $0 == 1 || $0 == 4 || $0 == 16 || $0 == 21 }) {
+            record in
             let folded = fold(record.value)
             guard !folded.isEmpty else { return }
             if record.nameID == 4 {
@@ -35,7 +36,8 @@ public struct NameTable: Sendable {
         return (families, fullNames)
     }
     private static func forEachRecord(
-        in data: Data, matching includeNameID: (UInt16) -> Bool, body: (NameRecord) -> Void
+        in data: Data, requireComplete: Bool = false, matching includeNameID: (UInt16) -> Bool,
+        body: (NameRecord) -> Void
     ) throws {
         try data.withUnsafeBytes { raw in
             let count = raw.count
@@ -43,6 +45,9 @@ public struct NameTable: Sendable {
             guard count >= 6, word(0) <= 1, word(4) <= count else { throw NameTableError.malformed }
             let recordCount = word(2)
             let base = word(4)
+            // The public reader salvages individual records. The conflict index must never
+            // interpret string storage as more records or cache a truncated record array.
+            if requireComplete && 6 + recordCount * 12 > base { throw NameTableError.malformed }
             let dataStart = data.startIndex
             for index in 0..<recordCount {
                 let offset = 6 + index * 12
@@ -50,7 +55,10 @@ public struct NameTable: Sendable {
                 let nameID = UInt16(word(offset + 6))
                 guard includeNameID(nameID) else { continue }
                 let start = base + word(offset + 10); let length = word(offset + 8)
-                guard start <= count, length <= count - start else { continue }
+                guard start <= count, length <= count - start else {
+                    if requireComplete { throw NameTableError.malformed }
+                    continue
+                }
                 let platform = word(offset); let encoding = word(offset + 2)
                 let stringEncoding: String.Encoding
                 if platform == 0 || (platform == 3 && (encoding == 0 || encoding == 1 || encoding == 10)) {

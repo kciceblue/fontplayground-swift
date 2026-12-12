@@ -158,6 +158,59 @@ extension InstallationIntegration {
             #expect(throws: InstallError.self) { try supplemental.nameEntries() }
         }
 
+        @Test func failedRetryCannotResurrectThePreviousWarmIndex() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = f.fonts.appendingPathComponent("folder-only.ttf")
+            try FileManager.default.copyItem(at: f.source(), to: file)
+            let transient = f.root.appendingPathComponent("transient.ttf")
+            try Data("bad registration".utf8).write(to: transient, options: .atomic)
+            let registry = FakeRegistry()
+            let calls = OSAllocatedUnfairLock(initialState: 0)
+            let index = FontNameIndex(
+                source: .init(registry: registry, folders: [], userFontsFolder: f.fonts) {
+                    url, domain in
+                    if url.path == transient.path { return ([], false) }
+                    calls.withLock { $0 += 1 }
+                    return SystemFontNameSource.extractEntries(at: url, domain: domain)
+                })
+            #expect(try index.entries().count == 1)
+            registry.files = [.init(path: transient.path, postscriptNames: ["Temporary"])]
+            #expect(throws: InstallError.self) { try index.entries() }
+            registry.files = []
+            let before = calls.withLock { $0 }
+            #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
+            #expect(calls.withLock { $0 } == before + 1)
+        }
+
+        @Test func fontSuffixDirectoryIsTraversedButNeverParsed() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let directory = f.fonts.appendingPathComponent("folder.otf")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: f.source(), to: directory.appendingPathComponent("font.ttf"))
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                #expect(url.lastPathComponent == "font.ttf")
+                return SystemFontNameSource.extractEntries(at: url, domain: domain)
+            }
+            #expect(try source.nameEntries().map(\.postscriptName) == [f.query.postscriptName])
+        }
+
+        @Test func disabledFaceWithoutRecognizedSignatureStillNeedsDescriptors() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = f.root.appendingPathComponent("disabled")
+            try Data("unrecognized".utf8).write(to: file, options: .atomic)
+            let registry = DisabledRegistry(
+                face: .init(
+                    postscriptName: "Disabled", path: file.path, priority: 1, enabled: false))
+            let calls = OSAllocatedUnfairLock(initialState: 0)
+            let source = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts) { _, _ in
+                calls.withLock { $0 += 1 }
+                return ([], false)
+            }
+            #expect(throws: InstallError.self) { try source.nameEntries() }
+            #expect(calls.withLock { $0 } == 2)
+        }
+
         @Test func preservedModificationTimeDoesNotHideInPlaceChanges() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let url = f.fonts.appendingPathComponent("test.ttf")
@@ -180,7 +233,7 @@ extension InstallationIntegration {
             #expect(initial.identity == current.identity && initial.size == current.size)
             #expect(
                 initial.modifiedSeconds == current.modifiedSeconds && initial.modifiedNanos == current.modifiedNanos)
-            index.invalidate()
+            // No install notification or change to the parent directory.
             _ = try index.entries()
             #expect(count.withLock { $0 } == 2)
         }

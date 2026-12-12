@@ -6,6 +6,7 @@ import os
 struct InstallerFileStat: Hashable, Sendable {
     struct Identity: Hashable, Sendable { let device: Int32; let inode: UInt64 }
     let identity: Identity
+    let isRegular: Bool
     let size: Int64
     let modifiedSeconds: Int
     let modifiedNanos: Int
@@ -15,6 +16,7 @@ struct InstallerFileStat: Hashable, Sendable {
         var value = stat()
         guard stat(path, &value) == 0 else { return nil }
         identity = .init(device: value.st_dev, inode: value.st_ino)
+        isRegular = value.st_mode & S_IFMT == S_IFREG
         size = value.st_size; modifiedSeconds = value.st_mtimespec.tv_sec; modifiedNanos = value.st_mtimespec.tv_nsec
         changedSeconds = value.st_ctimespec.tv_sec; changedNanos = value.st_ctimespec.tv_nsec
     }
@@ -80,13 +82,14 @@ public struct SystemFontNameSource: FontNameSource {
         reusing previousCache: [InstallerFileStat.Identity: CachedFontFile]
     ) -> (
         entries: [FontNameEntry], fileCache: [InstallerFileStat.Identity: CachedFontFile], stable: Bool,
-        fingerprint: [String]
+        fingerprint: [String], extraStamps: [String: InstallerFileStat]
     ) {
         let registered = registry.registeredFontFiles()
         let faces = registry.registeredFaces(includeDisabled: true)
         let observed = fingerprint(
             paths: registered.map(\.path), disabledNames: faces.filter { !$0.enabled }.map(\.postscriptName))
-        let registeredIDs = Set(registered.compactMap { InstallerFileStat($0.path)?.identity })
+        let registeredPaths = Set(registered.map(\.path))
+        let facePaths = Set(faces.compactMap(\.path))
         var urls = registered.map { URL(fileURLWithPath: $0.path) }
         urls += faces.compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
         for folder in folders.map(\.0) + [userFontsFolder] {
@@ -99,12 +102,21 @@ public struct SystemFontNameSource: FontNameSource {
             where MacServicesConstants.fontExtensions.contains(url.pathExtension.lowercased()) { urls.append(url) }
         }
         var seen: Set<InstallerFileStat.Identity> = []
+        var knownFonts: Set<InstallerFileStat.Identity> = []
+        var extraStamps: [String: InstallerFileStat] = [:]
+        var nonFonts = 0, unavailable = 0
         // All faces in one directory share identity-based containment; cache only for this snapshot.
         var containment: [String: (user: Bool, injected: FontDomain?)] = [:]
         var candidates: [FontFileCandidate] = []
         candidates.reserveCapacity(urls.count)
         for url in urls {
-            guard let stat = InstallerFileStat(url.path), seen.insert(stat.identity).inserted else { continue }
+            guard let stat = InstallerFileStat(url.path) else { unavailable += 1; continue }
+            let registered = registeredPaths.contains(url.path)
+            if registered || facePaths.contains(url.path) { knownFonts.insert(stat.identity) }
+            // A folder mtime misses in-place writes to unregistered or disabled fonts.
+            if !registered { extraStamps[url.path] = stat }
+            guard seen.insert(stat.identity).inserted else { continue }
+            guard stat.isRegular else { nonFonts += 1; continue }
             let parent = url.deletingLastPathComponent().path
             let location: (user: Bool, injected: FontDomain?)
             if let cached = containment[parent] {
@@ -120,7 +132,7 @@ public struct SystemFontNameSource: FontNameSource {
                 path: url.standardizedFileURL.path,
                 isInsideUserFolder: location.user,
                 injectedDomain: location.injected,
-                isRegistered: registeredIDs.contains(stat.identity))
+                isRegistered: registered)
             candidates.append(.init(url: url, stat: stat, domain: domain))
         }
 
@@ -180,7 +192,7 @@ public struct SystemFontNameSource: FontNameSource {
         var result: [FontNameEntry] = []
         result.reserveCapacity(candidates.count)
         var stable = true
-        var incomplete = 0, nonFonts = 0
+        var incomplete = 0
         for (index, candidate) in candidates.enumerated() {
             let (entries, complete) = entriesByCandidate[index]
             // A path can change owners while other files are being parsed. Never bind names to the wrong inode.
@@ -193,7 +205,7 @@ public struct SystemFontNameSource: FontNameSource {
             guard complete, !entries.isEmpty else {
                 // Non-font files with a font suffix can occupy an install destination. They have
                 // no names to index. A real font with a failed descriptor/table read needs a retry.
-                if !entries.isEmpty || registeredIDs.contains(candidate.stat.identity)
+                if !entries.isEmpty || knownFonts.contains(candidate.stat.identity)
                     || FontDiscovery.probeFormat(candidate.url.path) != .other
                 {
                     incomplete += 1
@@ -206,8 +218,10 @@ public struct SystemFontNameSource: FontNameSource {
             nextCache[candidate.stat.identity] = .init(
                 stat: candidate.stat, path: candidate.url.path, domain: candidate.domain, entries: entries)
         }
-        if incomplete > 0 || nonFonts > 0 {
-            NSLog("Font name index: %ld incomplete reads, %ld non-font files", incomplete, nonFonts)
+        if incomplete > 0 || nonFonts > 0 || unavailable > 0 {
+            NSLog(
+                "Font name index: %ld incomplete reads, %ld non-fonts, %ld unavailable paths", incomplete, nonFonts,
+                unavailable)
         }
         for face in faces where !face.enabled && face.path == nil {
             let family = Self.fold(face.familyName)
@@ -217,7 +231,7 @@ public struct SystemFontNameSource: FontNameSource {
                     familyKeys: family.isEmpty ? [] : [family], fullNameKeys: [], displayFamily: face.familyName,
                     displayStyle: "", displayFullName: ""))
         }
-        return (result, nextCache, stable, observed)
+        return (result, nextCache, stable, observed, extraStamps)
     }
     static func extractEntries(at url: URL, domain: FontDomain) -> ParsedNames {
         var complete = true
