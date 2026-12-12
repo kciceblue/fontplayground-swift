@@ -611,7 +611,7 @@ Table configuration:
 - Colours use `kCTForegroundColorFromContextAttributeName` with the context fill set in `draw(_:)`: `labelColor` / `secondaryLabelColor`, or `alternateSelectedControlTextColor` when `backgroundStyle == .emphasized`. A greyed row uses `tertiaryLabelColor` and replaces the tag with its reason, "Can't shape \(short): its shaping is Apple-only" (11 pt, secondary).
 - While a font is not ready (see below), that line is drawn in the system font at the same size in `secondaryLabelColor`, and redrawn when the font arrives.
 - For tests, the cell records `private(set) var drewInOwnFace: Bool` in every `draw(_:)`: true when the sample line was drawn with the face's own `CTFont`.
-- Group row cell: the header text (`.headline`-sized system font, secondary), baseline 6 pt above the bottom.
+- Group row cell: the header text (`.headline`-sized system font, secondary), baseline 6 pt above the bottom. Truncate in the middle to preserve the filtered count and show the complete header in the tooltip.
 
 **Fonts for rows (`RowFontCache`, main actor).**
 

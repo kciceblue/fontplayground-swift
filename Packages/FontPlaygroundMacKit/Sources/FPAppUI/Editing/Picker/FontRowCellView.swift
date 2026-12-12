@@ -52,7 +52,7 @@ struct PickerRowMetrics {
         setAccessibilityElement(true)
         switch row {
         case .header(let header):
-            toolTip = nil
+            toolTip = header.title
             if #available(macOS 26.0, *) {
                 setAccessibilityRole(.headingRole)
             } else {
@@ -82,7 +82,7 @@ struct PickerRowMetrics {
             draw(
                 header.title, font: systemFont(13 * metrics.scale), x: 8, baseline: 6 * metrics.scale,
                 width: bounds.width - 16,
-                colour: .secondaryLabelColor, context: context)
+                colour: .secondaryLabelColor, context: context, truncation: .middle)
         case .family(let family):
             let selected = backgroundStyle == .emphasized
             let foreground: NSColor =
@@ -144,12 +144,16 @@ struct PickerRowMetrics {
         CGFloat(CTLineGetTypographicBounds(line(text, font: font), nil, nil, nil))
     }
     private func draw(
-        _ text: String, font: CTFont, x: CGFloat, baseline: CGFloat, width: CGFloat, colour: NSColor, context: CGContext
+        _ text: String, font: CTFont, x: CGFloat, baseline: CGFloat, width: CGFloat, colour: NSColor,
+        context: CGContext,
+        truncation: CTLineTruncationType = .end
     ) {
         guard width > 0, !text.isEmpty else { return }
         let source = line(text, font: font)
         // At 200% the reserved slot can be narrower than the truncation token.
-        guard let drawn = CTLineCreateTruncatedLine(source, Double(width), .end, line("…", font: font)) else { return }
+        guard let drawn = CTLineCreateTruncatedLine(source, Double(width), truncation, line("…", font: font)) else {
+            return
+        }
         context.setFillColor(colour.cgColor); context.textPosition = CGPoint(x: x, y: baseline);
         CTLineDraw(drawn, context)
     }

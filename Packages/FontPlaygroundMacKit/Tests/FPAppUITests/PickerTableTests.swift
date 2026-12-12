@@ -116,6 +116,13 @@ import Testing
         rig.draw()
         let cell = try #require(rig.table.view(atColumn: 0, row: 2, makeIfNecessary: true))
         #expect(cell.toolTip == "Picker Zeta, 测试黑体, in your font")
+        let header = try #require(rig.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        #expect(header.toolTip == "All Latin fonts · 2")
+        rig.model.query = "Zeta"
+        rig.coordinator.update(textScale: 2)
+        rig.draw()
+        let filtered = try #require(rig.table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        #expect(filtered.toolTip == "All Latin fonts · 1")
     }
     @Test func arrowMovesSkipTableReloadData() {
         let emptyModel = PickerModel(locale: Locale(identifier: "en_US"))
