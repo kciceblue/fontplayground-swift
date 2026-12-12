@@ -782,6 +782,62 @@ struct CatalogStoreTests {
         #expect(recovered.counts.unreadableFiles == 0 && recovered.counts.files == 2)
     }
 
+    @Test func cancellationRetainsAlreadyRecoveredSurvivors() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let links = [a, b].map { f.root.appendingPathComponent($0.lastPathComponent) }
+        for (link, file) in zip(links, [a, b]) {
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        }
+        f.registry.files = links.map { .init(path: $0.path, postscriptNames: []) }
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        for link in links { try FileManager.default.removeItem(at: link) }
+        await f.engine.blockScan(2)
+        try await eventually { await f.engine.calls.last == [b.path] }
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        #expect(await store.retainedPaths == [a.path])
+        #expect(try Set(f.entries().keys) == [a.path])
+    }
+
+    @Test func divergedWalkedSpellingIsReportedUntilInstalled() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = f.fonts.appendingPathComponent("B.ttf")
+        try FileManager.default.linkItem(at: a, to: b)
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        try Data([0, 1, 0, 0, 2]).write(to: b, options: .atomic)
+        try FileManager.default.removeItem(at: a)
+        let removed = await store.noteRemoved(a)
+        #expect(removed.counts.unreadableFiles == 1 && removed.faces.isEmpty)
+        let recovered = try await store.noteInstalled(b)
+        #expect(recovered.counts.unreadableFiles == 0 && recovered.faces.map(\.path) == [b.path])
+    }
+
+    @Test func removingExactCollisionDoesNotRetainItsDiagnostic() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("Café.ttf"), b = try f.stub("B.ttf", in: f.root)
+        let other =
+            a.path.utf8.elementsEqual(a.path.precomposedStringWithCanonicalMapping.utf8)
+            ? a.path.decomposedStringWithCanonicalMapping : a.path.precomposedStringWithCanonicalMapping
+        f.registry.files = [a.path, other].map { .init(path: $0, postscriptNames: []) }
+        let store = await f.store()
+        await store.setStatPath { path in
+            if path.utf8.elementsEqual(other.utf8) { return FolderWalker.defaultStat(b.path) }
+            return FolderWalker.defaultStat(path)
+        }
+        #expect(try await store.refresh(.full).counts.unreadableFiles == 1)
+        try FileManager.default.removeItem(at: b)
+        let url = try #require(URL(string: "file://" + other))
+        #expect(url.standardized.path(percentEncoded: false).utf8.elementsEqual(other.utf8))
+        let removed = await store.noteRemoved(url)
+        #expect(removed.issues.isEmpty)
+        #expect(removed.faces.map(\.path) == [a.path])
+    }
+
     @Test func vanishedInstallationAliasDoesNotDisplaceTheOriginal() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = f.fonts.appendingPathComponent("B.ttf")

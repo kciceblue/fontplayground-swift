@@ -11,6 +11,8 @@ extension InstallationIntegration {
             let second = try #require(URL(string: "file:///tmp/Cafe%CC%81.ttf#postscript-name=Second"))
             let snapshot = CoreTextFontRegistry().snapshot(
                 urls: [first, second, first], descriptors: [], menuVisible: [])
+            let fingerprint = CoreTextFontRegistry().fingerprintSnapshot(urls: [first, second, first], descriptors: [])
+            #expect(fingerprint.paths.map { Data($0.utf8) } == snapshot.fingerprintPaths.map { Data($0.utf8) })
             #expect(snapshot.registeredFontFiles.map(\.postscriptNames) == [["First"], ["Second"]])
             #expect(
                 snapshot.fingerprintPaths.map { Data($0.utf8) } == [

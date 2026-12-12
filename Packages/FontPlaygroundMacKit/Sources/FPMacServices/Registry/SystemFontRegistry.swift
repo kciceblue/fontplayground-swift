@@ -115,17 +115,21 @@ public struct CoreTextFontRegistry: SystemFontRegistry {
     }
     // Fingerprints need paths, not every face name. Inspect enabled status only once per descriptor.
     func fingerprintSnapshot() -> (paths: [String], disabledNames: [String]) {
+        fingerprintSnapshot(urls: availableFontURLs(), descriptors: descriptors(includeDisabled: true))
+    }
+    func fingerprintSnapshot(urls: [URL], descriptors: [CTFontDescriptor]) -> (paths: [String], disabledNames: [String])
+    {
         var paths: [String] = []
-        var seen: Set<String> = []
+        var seen: Set<Data> = []
         var standardized: [String: String] = [:]
         var disabledNames: [String] = []
         func add(_ url: URL) {
             guard url.isFileURL else { return }
             let path = standardPath(url, cache: &standardized)
-            if seen.insert(path).inserted { paths.append(path) }
+            if seen.insert(Data(path.utf8)).inserted { paths.append(path) }
         }
-        for url in availableFontURLs() { add(url) }
-        for descriptor in descriptors(includeDisabled: true) {
+        for url in urls { add(url) }
+        for descriptor in descriptors {
             if (CTFontDescriptorCopyAttribute(descriptor, kCTFontEnabledAttribute) as? NSNumber)?.boolValue == false {
                 if let name = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String {
                     disabledNames.append(name)
