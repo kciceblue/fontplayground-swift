@@ -464,7 +464,7 @@ Imports: `shaping.py` imports only the standard library, `fontTools.unicodedata`
 - `shapes_groups = shapes_groups(codepoints, unshaped)`
 - `group_counts = _group_counts(codepoints - unshaped)`
 
-`_face` computes these values from `codepoint_ranges` (S2) without expanding them: `unshaped_codepoints_from_ranges`/`explain_unshaped_ranges` intersect the ranges with the script table and return the same results as `unshaped_codepoints`/`explain_unshaped`, and `shapes_groups` is read off the non-empty `group_counts`.
+`_face` computes these values from `codepoint_ranges` (S2) without expanding them: `unshaped_codepoints_from_ranges`/`explain_unshaped_ranges` intersect the ranges with the script table and return the same results as `unshaped_codepoints`/`explain_unshaped`; `group_counts` is `scripts.group_counts_in_ranges(codepoint_ranges, unshaped)`, which intersects the ranges with the precomputed group table (`scripts._GROUP_RANGES`) and subtracts the unshaped code points, equal to `scripts.group_counts(codepoints - unshaped)`; and `shapes_groups` is read off the non-empty `group_counts`. `FontFace.counts` uses the same range-based count for its fallback (below), so it never builds `face.codepoints`.
 
 It then increments `READER_VERSION`. `records.face_record` already emits these fields (WP-106).
 

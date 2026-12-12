@@ -91,6 +91,9 @@ def test_script_ranges_handle_full_unicode_without_per_character_script_lookup(m
     explanation = explain_unshaped(ARABIC | {97, 0x0307}, (), ())
     assert explanation[0x0640] == explanation[0x064E] == "Arab"
     assert 97 not in explanation and 0x0307 not in explanation
+    assert shapes_groups(ARABIC | HEBREW | {97}, HEBREW) == ("arabic",)
+    assert shapes_groups(ARABIC, ARABIC) == ()
+    assert shapes_groups((), ()) == ()
 
 
 def test_responsible_scripts_order_counts_and_ties() -> None:

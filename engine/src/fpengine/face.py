@@ -24,7 +24,7 @@ from fpengine.licence import (
     vendor_id_of,
 )
 from fpengine.naming import FORGED_NOTICE
-from fpengine.scripts import GROUP_IDS, group_of
+from fpengine.scripts import GROUP_IDS, group_counts, group_counts_in_ranges
 from fpengine.shaping import COMPLEX_GROUPS, unshaped_codepoints_from_ranges
 
 READER_VERSION = 8
@@ -144,16 +144,8 @@ class FontFace:
         if self.group_counts:
             counts.update(self.group_counts)
         else:  # a face built by hand (tests) or read by an older reader
-            unshaped = self.unshaped
-            if unshaped:
-                for lo, hi in self.codepoint_ranges:
-                    for cp in range(lo, hi + 1):
-                        if cp not in unshaped:
-                            counts[group_of(cp)] += 1
-            else:
-                for lo, hi in self.codepoint_ranges:
-                    for cp in range(lo, hi + 1):
-                        counts[group_of(cp)] += 1
+            # Range-based, so the fallback neither expands coverage nor builds the lazy codepoints set.
+            counts.update(group_counts_in_ranges(self.codepoint_ranges, self.unshaped))
         return counts
 
     @cached_property
@@ -250,6 +242,11 @@ def _local_names(name, family: str) -> tuple[str, ...]:
     return tuple(names)
 
 
+def _group_counts(codepoints) -> tuple[tuple[str, int], ...]:
+    """Set-based form of the count `_face` takes from cmap ranges with scripts.group_counts_in_ranges."""
+    return group_counts(codepoints)
+
+
 def _is_canonical(rs: object) -> TypeGuard[tuple[tuple[int, int], ...]]:
     if type(rs) is not tuple:
         return False
@@ -299,22 +296,6 @@ def _ranges_from_codepoints(codepoints: Iterable[int]) -> tuple[tuple[int, int],
             lo = hi = cp
     out.append((lo, hi))
     return tuple(out)
-
-
-def _group_counts_from_ranges(
-    codepoint_ranges: tuple[tuple[int, int], ...], unshaped: frozenset[int]
-) -> tuple[tuple[str, int], ...]:
-    counts = dict.fromkeys(GROUP_IDS, 0)
-    if unshaped:
-        for lo, hi in codepoint_ranges:
-            for cp in range(lo, hi + 1):
-                if cp not in unshaped:
-                    counts[group_of(cp)] += 1
-    else:
-        for lo, hi in codepoint_ranges:
-            for cp in range(lo, hi + 1):
-                counts[group_of(cp)] += 1
-    return tuple((g, n) for g, n in counts.items() if n)
 
 
 def _head(font: TTFont):
@@ -603,9 +584,8 @@ def _face(
     cp_ranges = unicode_codepoint_ranges(font)
     ot_gsub, ot_gpos = script_tags(font, "GSUB"), script_tags(font, "GPOS")
     unshaped = unshaped_codepoints_from_ranges(cp_ranges, ot_gsub, ot_gpos)
-    group_counts = _group_counts_from_ranges(cp_ranges, unshaped)
-    present_groups = {g for g, _ in group_counts}
-    face_shapes_groups = tuple(group for group in COMPLEX_GROUPS if group in present_groups)
+    counts = group_counts_in_ranges(cp_ranges, unshaped)
+    present_groups = {group for group, _ in counts}
     n_codepoints = sum(hi - lo + 1 for lo, hi in cp_ranges)
     glyph_count = int(font["maxp"].numGlyphs)
     forged = _is_forged(name)
@@ -633,9 +613,9 @@ def _face(
         size=size,
         mtime=mtime,
         local_names=_local_names(name, family),
-        group_counts=group_counts,
+        group_counts=counts,
         unshaped=unshaped,
-        shapes_groups=face_shapes_groups,
+        shapes_groups=tuple(group for group in COMPLEX_GROUPS if group in present_groups),
         full_name=_best_name(name, (4,)) or f"{family} {style}",
         postscript_name=postscript_name,
         fs_type=int(os2.fsType) if os2 else None,
