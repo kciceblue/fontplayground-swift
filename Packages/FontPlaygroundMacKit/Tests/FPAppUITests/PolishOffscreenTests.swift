@@ -113,4 +113,54 @@ import Testing
         // The strip's 10-pt padding on both sides, and the button at its full title width.
         #expect(minimum.width >= button.width + 20)
     }
+    @Test func integratedWindowFitsMinimumAndNormalSizesAtAccessibilityDynamicType() async throws {
+        for (sizeName, size) in [
+            ("minimum", MainWindowGeometry.minContentSize), ("normal", NSSize(width: 1200, height: 800)),
+        ] {
+            let fixtures = try PreviewFixtureFonts(),
+                model = fixtures.model([fixtures.a, fixtures.b], text: "abc 1, 漢 한\nabc漢abc漢")
+            model.colourByFont = true; model.catalogFaces = [fixtures.a, fixtures.b]
+            model.previewPointSize = 96
+            _ = model.perform(.setSizePercent(fixtures.b.key, 1000))
+            model.setLaunchPhase(.ready); model.recipe.setFamily("Preview Study", byUser: true)
+            defer { model.terminated = true; model.autosaveTask?.cancel(); model.preferenceTask?.cancel() }
+            let controller = NSHostingController(
+                rootView: MainWindowView(model: model)
+                    .environment(\.colorScheme, .light)
+                    .environment(\.dynamicTypeSize, .accessibility3)
+                    .background(Color(nsColor: .windowBackgroundColor)))
+            controller.sizingOptions = [.minSize]
+            controller.sceneBridgingOptions = [.toolbars, .title]
+            let window = NSWindow(contentViewController: controller)
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            window.contentMinSize = MainWindowGeometry.minContentSize
+            let host = controller.view
+            window.isReleasedWhenClosed = false
+            let named = try #require(NSAppearance(named: .aqua)); window.appearance = named; host.appearance = named
+            window.setContentSize(size); host.layoutSubtreeIfNeeded()
+            for _ in 0..<3 {
+                window.setContentSize(size)
+                host.needsLayout = true; host.layoutSubtreeIfNeeded()
+                window.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(30))
+            }
+            host.layoutSubtreeIfNeeded()
+            print(
+                "POLISH_RENDER_AX3 \(sizeName) requested=\(size), actual=\(host.bounds.size), minimum=\(window.contentMinSize)"
+            )
+            #expect(window.contentMinSize.width <= size.width && window.contentMinSize.height <= size.height)
+            #expect(host.bounds.size == size)
+            func checkSplits(_ view: NSView) {
+                if view is NSSplitView {
+                    #expect(view.bounds.width <= size.width && view.bounds.height <= size.height)
+                }
+                for child in view.subviews { checkSplits(child) }
+            }
+            checkSplits(host)
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            named.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: bitmap) }
+            #expect(!window.isVisible && bitmap.pixelsWide > 0)
+            window.close()
+        }
+    }
 }

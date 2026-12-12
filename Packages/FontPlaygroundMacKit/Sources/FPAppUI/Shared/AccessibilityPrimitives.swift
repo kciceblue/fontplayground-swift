@@ -1,6 +1,44 @@
 import AppKit
 import SwiftUI
 
+public extension Font {
+    /// Creates a system font from a point size that has already been scaled with `@ScaledMetric`.
+    /// Prefer semantic text styles (`.body`, `.headline`, `.caption`) whenever a numeric point size is unnecessary.
+    static func scaledSystem(size: CGFloat, weight: Weight = .regular, design: Design = .default) -> Font {
+        .system(size: size, weight: weight, design: design)
+    }
+}
+
+/// A numbered step badge whose capsule grows with Dynamic Type instead of clipping digits in a fixed circle.
+@MainActor public struct ScalableStepBadge: View {
+    let step: Int
+    let filled: Bool
+    @ScaledMetric(relativeTo: .caption) private var minSize: CGFloat = 22
+    @ScaledMetric(relativeTo: .caption) private var horizontalPadding: CGFloat = 6
+
+    public init(_ step: Int, filled: Bool) {
+        self.step = step
+        self.filled = filled
+    }
+
+    public var body: some View {
+        Text(verbatim: step.formatted(.number))
+            .font(.caption.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(filled ? Color.white : Color.secondary)
+            .padding(.horizontal, horizontalPadding)
+            .frame(minWidth: minSize, minHeight: minSize)
+            .background(Capsule().fill(filled ? Color.accentColor : .clear))
+            .overlay(
+                Capsule().stroke(
+                    filled ? Color.clear : Color(nsColor: MixPalette.cardStroke),
+                    lineWidth: 1)
+            )
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+}
+
 @MainActor public struct SectionHeading: View {
     let title: String
     let font: Font
@@ -55,6 +93,7 @@ import SwiftUI
     @State private var fieldState: PercentStepperFieldState
     @State private var fieldIdentity = 0
     @FocusState private var isFocused: Bool
+    @ScaledMetric(relativeTo: .body) private var fieldMinWidth: CGFloat = 52
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.locale) private var locale
 
@@ -84,7 +123,7 @@ import SwiftUI
             HStack(spacing: 4) {
                 TextField(title, text: $fieldState.draft)
                     .labelsHidden()
-                    .frame(width: 52)
+                    .frame(minWidth: fieldMinWidth, idealWidth: fieldMinWidth, maxWidth: fieldMinWidth * 1.5)
                     .id(fieldIdentity)
                     .focused($isFocused)
                     .onSubmit { commit() }

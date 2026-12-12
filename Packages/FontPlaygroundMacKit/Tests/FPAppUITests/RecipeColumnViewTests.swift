@@ -51,6 +51,58 @@ import Testing
         }
         #expect(pixels.count > 1); #expect(!window.isVisible)
     }
+    @Test func rendersOffScreenAtAccessibilityDynamicTypeSize() throws {
+        _ = NSApplication.shared.setActivationPolicy(.prohibited)
+        let faces = try RecipeTestFaces.coveredNames()
+        let defaultRig = try RecipeTestRig(); defer { defaultRig.cleanup() }
+        defaultRig.load(faces)
+        _ = defaultRig.model.perform(.setSizePercent(faces[1].key, 1000))
+
+        let largeRig = try RecipeTestRig(); defer { largeRig.cleanup() }
+        largeRig.load(faces)
+        _ = largeRig.model.perform(.setSizePercent(faces[1].key, 1000))
+
+        func render(_ view: some View) throws -> (NSBitmapImageRep, Bool) {
+            let host = NSHostingView(rootView: view)
+            host.frame = NSRect(x: 0, y: 0, width: 320, height: 700)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            return (bitmap, window.isVisible)
+        }
+
+        _ = try render(RecipeColumn(model: defaultRig.model).environment(\.dynamicTypeSize, .large))
+        let (largeBitmap, largeVisible) = try render(
+            RecipeColumn(model: largeRig.model).environment(\.dynamicTypeSize, .accessibility3))
+        #expect(!largeVisible && largeBitmap.pixelsWide > 0)
+        #expect(Set(largeRig.renderer.calls).isSuperset(of: faces.map(\.key)))
+        let defaultMax = try #require(defaultRig.renderer.requestedSizes.max())
+        let largeMax = try #require(largeRig.renderer.requestedSizes.max())
+        let defaultMin = try #require(defaultRig.renderer.requestedSizes.min())
+        let largeMin = try #require(largeRig.renderer.requestedSizes.min())
+        #expect(largeMax > defaultMax, "Family name point size should scale at .accessibility3")
+        #expect(largeMin > defaultMin, "Native name point size should scale at .accessibility3")
+
+        // Empty-state onboarding badges scale cleanly at .accessibility3 without clipping in a fixed circle.
+        let emptyRig = try RecipeTestRig(); defer { emptyRig.cleanup() }
+        let (emptyBitmap, emptyVisible) = try render(
+            RecipeColumn(model: emptyRig.model).environment(\.dynamicTypeSize, .accessibility3))
+        #expect(!emptyVisible && emptyBitmap.pixelsWide > 0)
+
+        let unconstrained = CGSize(width: CGFloat.infinity, height: .infinity)
+        let defaultBadge = NSHostingController(
+            rootView: ScalableStepBadge(1, filled: true).environment(\.dynamicTypeSize, .large)
+        ).sizeThatFits(in: unconstrained)
+        let largeBadge = NSHostingController(
+            rootView: ScalableStepBadge(1, filled: true).environment(\.dynamicTypeSize, .accessibility3)
+        ).sizeThatFits(in: unconstrained)
+        #expect(largeBadge.width > defaultBadge.width)
+        #expect(largeBadge.height > defaultBadge.height)
+    }
     @Test("UI-5: recipe controls use stock native styles") func ui5RecipeControlsUseStockNativeStyles() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()

@@ -79,9 +79,14 @@ enum RecipeTestFaces {
 final class RecipeTestRenderer: FontRendering, @unchecked Sendable {
     private let lock = NSLock()
     private var requested: [FaceKey] = []
+    private var sizes: [CGFloat] = []
     var calls: [FaceKey] { lock.withLock { requested } }
+    var requestedSizes: [CGFloat] { lock.withLock { sizes } }
     func font(for request: FaceRenderRequest) throws -> RenderedFont {
-        lock.withLock { requested.append(request.face.key) }
+        lock.withLock {
+            requested.append(request.face.key)
+            sizes.append(request.pointSize)
+        }
         return RenderedFont(
             ctFont: CTFontCreateUIFontForLanguage(.system, request.pointSize, nil)!,
             fileURL: URL(fileURLWithPath: request.face.path), postscriptName: "RecipeSystem",

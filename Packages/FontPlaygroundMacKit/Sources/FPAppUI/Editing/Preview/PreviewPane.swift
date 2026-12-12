@@ -3,6 +3,7 @@ import SwiftUI
 
 public struct PreviewPane: View {
     @Bindable var model: AppModel
+    @ScaledMetric(relativeTo: .body) private var sizeReadoutMinWidth: CGFloat = 42
     public init(model: AppModel) { self.model = model }
     public var body: some View {
         let configuration = model.previewConfiguration
@@ -82,7 +83,8 @@ public struct PreviewPane: View {
             )
             .frame(width: 140).accessibilityLabel(Text(PreviewText.sizeAccessibilityLabel)).accessibilityValue(
                 Text(PreviewText.sizeAccessibilityValue(model.previewPointSize)))
-            Text(PreviewText.sizeText(model.previewPointSize)).monospacedDigit().frame(width: 42)
+            Text(PreviewText.sizeText(model.previewPointSize)).monospacedDigit().frame(
+                minWidth: sizeReadoutMinWidth, alignment: .trailing)
         }.fixedSize(horizontal: true, vertical: false)
     }
     private var samples: some View {
