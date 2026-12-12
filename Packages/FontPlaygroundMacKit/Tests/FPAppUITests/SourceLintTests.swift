@@ -96,7 +96,7 @@ import Testing
                     negative: "Text(name).font(.scaledSystem(size: familyNameSize))"),
                 // L17's pattern only finds `Text(` / `TextField(`; `matches` reads the balanced call and its chain.
                 LintRule(
-                    id: "L17", pattern: try Regex(#"\bText(?:Field)?\s*\("#), allowedFiles: [],
+                    id: "L17", pattern: try Regex(#"(?:^|[^\w])Text(?:Field)?\s*\("#), allowedFiles: [],
                     positive: "Text(value).monospacedDigit().frame(width: 42)",
                     negative:
                         "Text(value).monospacedDigit().frame(minWidth: sizeReadoutMinWidth, alignment: .trailing)"),
@@ -255,6 +255,8 @@ import Testing
             "TextField(title, text: $draft)\n    .labelsHidden()\n    .frame(width: 52)",
             "TextField(value: $x, format: .number) { Text(title) }.frame(width: 60)",
             "Text(value).frame(height: 22, width: 42)",
+            "SwiftUI.Text(value).frame(width: 42)",
+            "SwiftUI.TextField(title, text: $draft).frame(width: 52)",
         ] {
             #expect(Self.matches(fixedWidth, text: forbidden), "Expected L17 to reject: \(forbidden)")
         }
@@ -264,6 +266,7 @@ import Testing
             "Text(title).frame(maxWidth: .infinity, alignment: .leading)",
             "Text(value).frame(minWidth: 22, minHeight: 22)",
             "Text(value).frame(minWidth: CGSize(width: 42, height: 22).width)",
+            "MyTextField(title).frame(width: 42)",
             "Canvas { _, _ in }.frame(width: 18, height: 8)",
             "Slider(value: $v, in: 10...96).frame(width: 140)",
             "Color.clear.frame(width: 0, height: 0)",
@@ -305,7 +308,7 @@ import Testing
             }
         }
         if rule.id == "L14" { return unmarkedHeading(in: text) }
-        if rule.id == "L17" { return fixedWidthTextControl(in: text) }
+        if rule.id == "L17" { return fixedWidthTextControl(in: text, pattern: rule.pattern) }
         let source =
             switch rule.id {
             case "L4": withoutLabelImages(text)
@@ -337,11 +340,11 @@ import Testing
     }
     /// A `Text(…)` or `TextField(…)` whose modifier chain pins a fixed `.frame(width:)` (WCAG 1.4.4).
     /// Non-text geometry frames (`Canvas`, `Slider`, `Form`, `Color`, `Circle`) sit outside these chains.
-    static func fixedWidthTextControl(in text: String) -> Bool {
+    static func fixedWidthTextControl(in text: String, pattern: Regex<AnyRegexOutput>) -> Bool {
         let chars = Array(text)
         let frame = try! Regex(#"^\.\s*frame\s*\("#)
         let width = try! Regex(#"(?:^|,)\s*width\s*:"#)
-        return text.matches(of: try! Regex(#"\bText(?:Field)?\s*\("#)).contains { match in
+        return text.matches(of: pattern).contains { match in
             let chain = modifierChain(
                 in: chars, after: text.distance(from: text.startIndex, to: match.range.upperBound) - 1)
             return chain.contains { modifier in

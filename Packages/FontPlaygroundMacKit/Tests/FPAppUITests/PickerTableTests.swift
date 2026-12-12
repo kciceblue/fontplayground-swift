@@ -77,6 +77,29 @@ import Testing
         #expect(rig.table.reloadCount == reloads)
         #expect(rig.table.visibleRect.origin == origin)
     }
+    @Test func editingTextSizeScalesPickerRowsFontsAndPageNavigation() async throws {
+        let faces = (0..<20).map { F.make("Family \($0)", names: ["测试黑体"]) }
+        let renderer = RecipeTestRenderer()
+        let rig = PickerTableRig(model: F.model(catalog: faces), renderer: renderer)
+        defer { rig.cache.removeAll(); rig.window.close() }
+        let selected = rig.table.selectedRow
+        let page = rig.table.visibleRowCount
+        let headerHeight = rig.table.rect(ofRow: 0).height
+        let rowHeight = rig.table.rect(ofRow: 1).height
+        rig.coordinator.update(textScale: 2)
+        rig.draw()
+        #expect(rig.table.selectedRow == selected)
+        #expect(rig.table.rect(ofRow: 0).height == 2 * headerHeight)
+        #expect(rig.table.rect(ofRow: 1).height == 2 * rowHeight)
+        #expect(rig.model.visibleRowCount() == page / 2)
+        try await pickerEventually { Set(renderer.requestedSizes).isSuperset(of: [22, 28, 36]) }
+        let reloads = rig.table.reloadCount
+        rig.coordinator.update(textScale: 2)
+        #expect(rig.table.reloadCount == reloads)
+        rig.coordinator.update(textScale: 1)
+        #expect(rig.table.rect(ofRow: 1).height == rowHeight)
+        #expect(rig.model.visibleRowCount() == page)
+    }
     @Test func arrowMovesSkipTableReloadData() {
         let emptyModel = PickerModel(locale: Locale(identifier: "en_US"))
         #expect(emptyModel.rowsVersion == 0)

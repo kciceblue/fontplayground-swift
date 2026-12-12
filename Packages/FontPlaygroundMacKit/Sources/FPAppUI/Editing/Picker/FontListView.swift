@@ -5,11 +5,12 @@ import SwiftUI
 import os
 
 struct FontListView: NSViewRepresentable {
+    @Environment(\.editingTextScale) private var textScale
     let model: PickerModel
     let cache: RowFontCache
     func makeCoordinator() -> Coordinator { Coordinator(model: model, cache: cache) }
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.makeScrollView() }
-    func updateNSView(_ scroll: NSScrollView, context: Context) { context.coordinator.update() }
+    func makeNSView(context: Context) -> NSScrollView { context.coordinator.makeScrollView(textScale: textScale) }
+    func updateNSView(_ scroll: NSScrollView, context: Context) { context.coordinator.update(textScale: textScale) }
 
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         let model: PickerModel
@@ -18,17 +19,19 @@ struct FontListView: NSViewRepresentable {
         private var previousRows: [PickerRow] = []
         private var previousRowsVersion: UInt64?
         private var previousLanguage: String?
+        private var metrics = PickerRowMetrics()
         private var notification: PickerObservationToken?
         private var synchronizing = false
         init(model: PickerModel, cache: RowFontCache) { self.model = model; self.cache = cache; super.init() }
-        func makeScrollView() -> NSScrollView {
+        func makeScrollView(textScale: CGFloat = 1) -> NSScrollView {
+            metrics.scale = textScale
             let scroll = NSScrollView()
             scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
             scroll.scrollerStyle = NSScroller.preferredScrollerStyle
             table.model = model; table.delegate = self; table.dataSource = self
             table.style = .inset; table.headerView = nil; table.selectionHighlightStyle = .regular
             table.floatsGroupRows = false; table.allowsTypeSelect = false; table.usesAutomaticRowHeights = false
-            table.rowHeight = 64; table.intercellSpacing = .zero;
+            table.rowHeight = metrics.height; table.intercellSpacing = .zero;
             table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
             table.setAccessibilityLabel(PickerText.tableLabel)
             let column = NSTableColumn(identifier: .init("font")); column.resizingMask = .autoresizingMask
@@ -58,21 +61,26 @@ struct FontListView: NSViewRepresentable {
             }
             model.visibleRowCount = { [weak table] in table?.visibleRowCount ?? 1 }
             model.scanStarted = { [weak cache] in cache?.removeAll() }
-            update(); return scroll
+            update(textScale: textScale); return scroll
         }
-        func update() {
+        func update(textScale: CGFloat = 1) {
             // SwiftUI can coalesce a filter change and its reversal. Compare snapshots only when
             // revisions were skipped. Navigation and a single changed revision both stay constant-time.
             let rowsChanged =
                 previousRowsVersion.map { version in
                     version != model.rowsVersion && (version &+ 1 == model.rowsVersion || previousRows != model.rows)
                 } ?? true
-            let changed = rowsChanged || previousLanguage != model.languageID
+            let changed = rowsChanged || previousLanguage != model.languageID || metrics.scale != textScale
             previousRowsVersion = model.rowsVersion
             if changed {
+                synchronizing = true
+                if metrics.scale != textScale {
+                    metrics.scale = textScale
+                    table.rowHeight = metrics.height
+                }
                 previousRows = model.rows
                 previousLanguage = model.languageID
-                synchronizing = true; table.reloadData(); synchronizing = false
+                table.reloadData(); synchronizing = false
             }
             let current = model.rows.firstIndex { $0.id == model.currentRowID }
             let selectionChanged = table.selectedRow != current
@@ -91,7 +99,7 @@ struct FontListView: NSViewRepresentable {
             if case .header = previousRows[row] { true } else { false }
         }
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            previousRows[row].familyRow == nil ? 28 : 64
+            previousRows[row].familyRow == nil ? metrics.headerHeight : metrics.height
         }
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
             previousRows.indices.contains(row) && previousRows[row].isSelectable
@@ -104,7 +112,9 @@ struct FontListView: NSViewRepresentable {
             cell.identifier = identifier;
             cell.configure(
                 row: previousRows[row],
-                language: Languages.language(rawID: previousLanguage ?? "any") ?? Languages.language(.any), cache: cache
+                language: Languages.language(rawID: previousLanguage ?? "any") ?? Languages.language(.any),
+                cache: cache,
+                metrics: metrics
             )
             return cell
         }
@@ -125,7 +135,9 @@ struct FontListView: NSViewRepresentable {
             let range = table.rows(in: visible.insetBy(dx: 0, dy: -visible.height))
             guard range.location != NSNotFound else { return }
             let indices = range.location..<min(previousRows.count, NSMaxRange(range))
-            cache.prefetch(indices.compactMap { previousRows[$0].familyRow?.face }, sizes: [18, 14, 11])
+            cache.prefetch(
+                indices.compactMap { previousRows[$0].familyRow?.face },
+                sizes: [metrics.sample, metrics.family, metrics.detail])
         }
 
     }
@@ -142,7 +154,7 @@ struct FontListView: NSViewRepresentable {
         // An unattached AppKit view may report an unbounded visibleRect; use the viewport's actual height.
         let height = enclosingScrollView?.contentSize.height ?? bounds.height
         guard height.isFinite, height > 0 else { return 1 }
-        return max(1, Int(min(height / 64, CGFloat(max(1, model?.rows.count ?? 1)))))
+        return max(1, Int(min(height / rowHeight, CGFloat(max(1, model?.rows.count ?? 1)))))
     }
     override func draw(_ dirtyRect: NSRect) { super.draw(dirtyRect); model?.firstTableDraw() }
     override func keyDown(with event: NSEvent) {

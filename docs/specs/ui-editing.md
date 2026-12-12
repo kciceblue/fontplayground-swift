@@ -599,7 +599,7 @@ Fallback rule: a SwiftUI `List` may replace the table **only** if it passes ever
 
 Table configuration:
 - `style = .inset`, `headerView = nil`, one column, `selectionHighlightStyle = .regular`, `floatsGroupRows = false`, `allowsTypeSelect = false`.
-- Row height 64 pt; group rows 28 pt; `usesAutomaticRowHeights = false`.
+- Row height 64 pt and group rows 28 pt at 100%, with `usesAutomaticRowHeights = false`. WP-507 applies the editing text scale to these heights, the point sizes and vertical offsets below, and prefetch sizes. Page navigation uses the scaled row height.
 - The scroll view has `autohidesScrollers = true`. Leave `scrollerStyle` at the system preference (UI-14: overlay scrollers are native; no custom right inset).
 - `PickerRowView: NSTableRowView` only overrides `isEmphasized` (`get { window?.isKeyWindow ?? false } set { }`: AppKit's writes are ignored), so the current row shows the accent while the search field has focus (as in Xcode's Open Quickly). It does **not** override any drawing method.
 - `doubleAction` calls `coordinator.handleDoubleClick(row: tableView.clickedRow)`, which selects and uses that row when it is selectable and does nothing otherwise. Clicking a row selects it; the preview tries it after the debounce.
