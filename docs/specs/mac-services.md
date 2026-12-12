@@ -617,6 +617,7 @@ For each candidate:
 
 - `stat`. It must be a regular file. A candidate that fails is reported once, never dropped silently. It may have vanished, lost access, or stopped being a file between enumeration and this call. The report is `.unreadable(path, code: "not_found", "File not found.")` for `ENOENT`, or `code: "io_error"` with "Not a regular file." or the `strerror` text. The issue goes into the discovery issues and counts in `counts.unreadableFiles` (`registeredPathsThatFailDiscoveryAreReported`).
 - Dedupe by identity (S4, `CATALOG-9`). It must survive NFC/NFD spellings and symlinked folders.
+- Check distinct UTF-8 spellings separately. When two different inodes have canonically equal paths, the string-keyed catalog and persisted cache cannot represent both. Keep the first, report the collision as an unreadable path and never reuse a cache record from a different spelling.
 - Assign the origin (S3, `FaceOrigin.classify`). A file that is both CoreText-registered and inside an extra folder is `.activated`.
 - Record `DiscoveredFile(path, origin, stamp(size, mtime, dev, ino), registeredPostscriptNames)`, where `mtime` = `st_mtimespec` as `Double(tv_sec) + Double(tv_nsec) / 1e9`.
 
@@ -735,7 +736,7 @@ No scan process is started when there are no misses (the warm path); the only he
 - `noteInstalled(url)`: standardize the path; `stat` it (a failure throws `CocoaError(.fileNoSuchFile)`); set the origin with S3 (the user folder check by identity; `isRegistered` from the registered identities kept from the last refresh); on a cache miss, `engine.scan(files: [path])` (a thrown error or `file_error` becomes an `.unreadable` issue, as in §7). Add the file to the working set (replacing any entry with the same identity), add its faces' PostScript names to the stored `menuVisible` set (fontd will activate a file in the user folder, so it must not be marked hidden-from-menus), rebuild, publish, save without pruning. **No discovery or registry call.** If a refresh is running, wait for it to finish first (the note is applied to its result).
 - `noteRemoved(url)`: remove the file (matched by path string, else by the identity recorded in its stamp) from the working set and the cache, rebuild, publish, save. Removing a file requires no scan.
 
-For either note, if a removed or retargeted alias was the winning spelling of a **surviving** file, scan that survivor once under its own path. The reader chooses a collection format by extension and classifies licences by path. Reusing the alias's faces or error would give the survivor incorrect metadata. Revalidation failures for previously resolved registry paths are reported once and cleared on recovery.
+Serialize both notes with refreshes, including while waiting for the helper. If a removed or retargeted alias was the winning spelling of a **surviving** file, choose the first remaining spelling in discovery order by device and inode, refresh its stamp and scan it under its own path. The reader chooses a collection format by extension and classifies licences by path. Reusing the alias's faces or error would give the survivor incorrect metadata. Registry failures are reported once per path and cleared on recovery.
 
 #### 9. Change observation (`CATALOG-6`; do not port Qt's app-font signal, INSTALL-6 verifier)
 

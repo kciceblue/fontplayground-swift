@@ -14,6 +14,15 @@ public actor CatalogStore: FontCataloging {
         var registeredFiles: [RegisteredFontFile] = []
         var registryIdentities = RegistryIdentities()
         var registryIssues: [Data: CatalogIssue] = [:]
+        mutating func recordDiscoveryIssues(_ issues: [CatalogIssue]) {
+            for issue in issues {
+                if case .unreadable(let path, _, _) = issue, registryIdentities[path] == .missing {
+                    registryIssues[Data(path.utf8)] = issue
+                } else {
+                    folderIssues.append(issue)
+                }
+            }
+        }
         mutating func refreshIdentities(using statPath: FolderWalker.StatFunction, removing: String? = nil) {
             // A registry alias can retarget independently of the edited file. Reconcile once
             // per distinct path at a mutation or scan boundary, never per face or progress tick.
@@ -26,7 +35,7 @@ public actor CatalogStore: FontCataloging {
                 } else {
                     if path == removing {
                         registryIssues.removeValue(forKey: key)
-                    } else if registryIdentities[path]?.identity != nil {
+                    } else if registryIdentities[path]?.identity != nil || registryIssues[key] != nil {
                         if case .failed(let status, let code) = outcome {
                             registryIssues[key] = FontDiscovery.discoveryFailure(path, status: status, errno: code)
                         } else {
@@ -106,6 +115,7 @@ public actor CatalogStore: FontCataloging {
     private var changeGeneration = 0
     private(set) var refreshCount = 0
     private(set) var snapshotBuildCount = 0
+    var queuedRefreshCount: Int { queuedWaiters.count }
     /// Paths whose faces or errors are held for the next snapshot; tests check none outlives its file entry.
     var retainedPaths: Set<String> { Set(working.faces.keys).union(working.errors.keys) }
 
@@ -245,10 +255,11 @@ public actor CatalogStore: FontCataloging {
             let baseline = prefetched ?? source.baseline(extraFolders: folders)
             let discovery = source.discover(extraFolders: folders, registrySnapshot: baseline.snapshot)
             working = Working(
-                files: [], skipped: discovery.skipped, folderIssues: discovery.issues,
+                files: [], skipped: discovery.skipped,
                 menuVisible: discovery.menuVisible, registeredFaces: discovery.registeredFaces,
                 registeredFiles: baseline.snapshot.registeredFontFiles,
                 registryIdentities: discovery.registryIdentities)
+            working.recordDiscoveryIssues(discovery.issues)
             var misses: [DiscoveredFile] = []
             for file in discovery.files {
                 if mode == .incremental, let hit = cache?.hit(file) {
@@ -415,24 +426,25 @@ public actor CatalogStore: FontCataloging {
     // spelling in its own right before caching it, even if its inode and timestamp match.
     private func removeRecords(
         _ removed: [DiscoveredFile], replacing path: String, identity: DiscoveredFileStamp.Identity?
-    ) async -> Set<String> {
+    ) async -> [String] {
         let paths = Set(removed.map(\.path))
-        var aliases: Set<String> = []
+        var aliases: [String] = []
         var survivors: [DiscoveredFile] = []
         for old in removed {
-            var surviving: Set<String> = []
-            for candidate in old.alternatePaths.union([old.path]) where candidate != path {
+            var surviving: [(String, DiscoveredFileStamp)] = []
+            for candidate in [old.path] + old.alternatePaths where !candidate.utf8.elementsEqual(path.utf8) {
                 guard case .regular(let stamp) = statPath(candidate) else { continue }
                 if stamp.identity == identity {
-                    aliases.insert(candidate)
-                } else if stamp == old.stamp {
-                    surviving.insert(candidate)
+                    aliases.append(candidate)
+                } else if stamp.identity == old.stamp.identity {
+                    surviving.append((candidate, stamp))
                 }
             }
-            guard let spelling = surviving.min(), old.stamp.identity != identity else { continue }
+            guard let (spelling, stamp) = surviving.first, old.stamp.identity != identity else { continue }
             var survivor = old
             survivor.path = spelling
-            survivor.alternatePaths = surviving.subtracting([spelling])
+            survivor.stamp = stamp
+            survivor.alternatePaths = surviving.dropFirst().map(\.0)
             survivor.origin = .classify(
                 path: spelling,
                 isInsideUserFolder: DiscoveredFileStamp.inside(
@@ -459,10 +471,34 @@ public actor CatalogStore: FontCataloging {
         return aliases
     }
 
-    public func noteInstalled(_ fileURL: URL) async throws -> CatalogSnapshot {
+    // Notes can suspend in the helper just like full refreshes. Use the same active slot
+    // so observations queue a fresh enumeration instead of publishing across that gap.
+    private func serializedNote<Value: Sendable>(
+        _ update: @escaping @Sendable (isolated CatalogStore) async -> Value
+    ) async -> Value {
         while let active { await active.value }
+        return await withCheckedContinuation { continuation in
+            active = Task {
+                let result = await update(self)
+                finish(.success(snapshot))
+                continuation.resume(returning: result)
+            }
+        }
+    }
+    public func noteInstalled(_ fileURL: URL) async throws -> CatalogSnapshot {
+        let result: Result<CatalogSnapshot, any Error> = await serializedNote { store in
+            do { return .success(try await store.applyInstall(fileURL)) } catch { return .failure(error) }
+        }
+        return try result.get()
+    }
+    private func applyInstall(_ fileURL: URL) async throws -> CatalogSnapshot {
         let path = fileURL.standardizedFileURL.path
         guard let stamp = DiscoveredFileStamp(path) else { throw CocoaError(.fileNoSuchFile) }
+        if working.files.contains(where: {
+            $0.path == path && !$0.path.utf8.elementsEqual(path.utf8) && $0.stamp.identity != stamp.identity
+        }) {
+            throw CocoaError(.fileWriteFileExists)
+        }
         try await loadCache()
         var file = DiscoveredFile(
             path: path,
@@ -487,7 +523,7 @@ public actor CatalogStore: FontCataloging {
         let replaced = working.files.filter { old in
             old.stamp.identity == stamp.identity || old.path == path
                 || working.registryIdentities[old.path]?.identity == stamp.identity
-                || (old.alternatePaths.contains(path) && statPath(old.path).stamp?.identity == stamp.identity)
+                || (!old.alternatePaths.isEmpty && statPath(old.path).stamp?.identity == stamp.identity)
         }
         file.alternatePaths = await removeRecords(replaced, replacing: path, identity: stamp.identity)
         working.files.append(file); merge(result)
@@ -498,10 +534,12 @@ public actor CatalogStore: FontCataloging {
         return snapshot
     }
     public func noteRemoved(_ fileURL: URL) async -> CatalogSnapshot {
-        while let active { await active.value }
+        await serializedNote { store in await store.applyRemoval(fileURL) }
+    }
+    private func applyRemoval(_ fileURL: URL) async -> CatalogSnapshot {
         let path = fileURL.standardizedFileURL.path, identity = DiscoveredFileStamp(fileURL.path)?.identity
         let removed = working.files.filter { old in
-            old.path == path || old.stamp.identity == identity
+            old.path.utf8.elementsEqual(path.utf8) || old.stamp.identity == identity
                 || (old.alternatePaths.contains(path) && statPath(old.path).stamp == nil)
         }
         working.refreshIdentities(using: statPath, removing: path)

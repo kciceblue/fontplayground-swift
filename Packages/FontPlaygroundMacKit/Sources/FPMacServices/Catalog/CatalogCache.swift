@@ -86,12 +86,20 @@ struct CatalogCache: Sendable {
     }
 
     func hit(_ file: DiscoveredFile) -> Entry? {
-        guard let entry = entries[file.path], entry.size == file.stamp.size,
+        guard let index = entries.index(forKey: file.path), entries[index].key.utf8.elementsEqual(file.path.utf8) else {
+            return nil
+        }
+        let entry = entries[index].value
+        guard entry.size == file.stamp.size,
             abs(entry.mtime - file.stamp.mtime) <= 1e-6
         else { return nil }
         return entry
     }
     mutating func put(_ file: DiscoveredFile, faces: [FaceRecord], error: Failure?) {
+        if let index = entries.index(forKey: file.path), !entries[index].key.utf8.elementsEqual(file.path.utf8) {
+            entries.remove(at: index)
+            isDirty = true
+        }
         let existing = entries[file.path]
         guard error?.code != "helper_failed", error?.code != "no_faces",
             faces.allSatisfy({ $0.size == file.stamp.size })

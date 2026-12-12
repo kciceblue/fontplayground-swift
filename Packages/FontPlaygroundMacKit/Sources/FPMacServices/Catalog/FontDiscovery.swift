@@ -39,7 +39,7 @@ struct DiscoveredFile: Hashable, Sendable {
     var origin: FaceOrigin
     var stamp: DiscoveredFileStamp
     var registeredPostscriptNames: [String]
-    var alternatePaths: Set<String> = []
+    var alternatePaths: [String] = []
 }
 struct DiscoveryResult: Sendable {
     var files: [DiscoveredFile] = []
@@ -84,6 +84,7 @@ struct FontDiscovery: Sendable {
         let cache = PathStatCache(statPath: statPath)
         var registeredIDs: Set<DiscoveredFileStamp.Identity> = []
         var positions: [DiscoveredFileStamp.Identity: Int] = [:]
+        var represented: Set<String> = []
         var locations: [Data: Bool] = [:]
         var failed: Set<Data> = []
         for candidate in candidates {
@@ -106,9 +107,21 @@ struct FontDiscovery: Sendable {
             }
             if candidate.registered { registeredIDs.insert(stamp.identity) }
             if let index = positions[stamp.identity] {
-                if result.files[index].path != path { result.files[index].alternatePaths.insert(path) }
+                if !result.files[index].path.utf8.elementsEqual(path.utf8),
+                    !result.files[index].alternatePaths.contains(where: { $0.utf8.elementsEqual(path.utf8) })
+                {
+                    result.files[index].alternatePaths.append(path)
+                }
                 var seen = Set(result.files[index].registeredPostscriptNames)
                 result.files[index].registeredPostscriptNames += candidate.names.filter { seen.insert($0).inserted }
+                continue
+            }
+            // FaceKey and the persisted cache use Swift String equality. Report a second
+            // distinct inode with a canonically equal path instead of mixing their faces.
+            guard represented.insert(path).inserted else {
+                if failed.insert(Data(path.utf8)).inserted {
+                    result.issues.append(Self.discoveryFailure(path, status: -1, errno: EEXIST))
+                }
                 continue
             }
             let url = URL(fileURLWithPath: path)

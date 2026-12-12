@@ -128,6 +128,27 @@ struct FontDiscoveryTests {
         #expect(result.registryIdentities[present]?.identity == DiscoveredFileStamp(valid.path)?.identity)
     }
 
+    @Test func normalizationCollisionIsReportedBeforeScan() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let nfc = f.root.path + "/Caf\u{e9}.ttf", nfd = nfc.decomposedStringWithCanonicalMapping
+        f.registry.files = [nfc, nfd].map { .init(path: $0, postscriptNames: []) }
+        let discovery = FontDiscovery(registry: f.registry, configuration: f.configuration) { path in
+            if path.utf8.elementsEqual(nfc.utf8) { return FolderWalker.defaultStat(a.path) }
+            if path.utf8.elementsEqual(nfd.utf8) { return FolderWalker.defaultStat(b.path) }
+            return FolderWalker.defaultStat(path)
+        }
+        let result = discovery.discover(extraFolders: [])
+        #expect(result.files.map(\.stamp) == [DiscoveredFileStamp(a.path)!])
+        #expect(result.issues == [FontDiscovery.discoveryFailure(nfd, status: -1, errno: EEXIST)])
+        var cache = CatalogCache(directory: f.cache, readerVersion: 1)
+        var file = try #require(result.files.first)
+        cache.put(file, faces: [], error: nil)
+        #expect(cache.hit(file) != nil)
+        file.path = nfd
+        #expect(cache.hit(file) == nil)
+    }
+
     @Test func externalTargetsCanDivergeBeforeDeduplication() throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf", in: f.root)

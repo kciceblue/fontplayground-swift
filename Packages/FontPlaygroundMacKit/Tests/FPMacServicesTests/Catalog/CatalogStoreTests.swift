@@ -513,6 +513,7 @@ struct CatalogStoreTests {
         _ = try f.stub("A.ttf")
         let added = try await store.noteInstalled(file)
         #expect(added.counts.disabledFaces == 1)
+        #expect(added.counts.unreadableFiles == 0)
         try FileManager.default.moveItem(at: file, to: f.root.appendingPathComponent("old.ttf"))
         _ = try f.stub("A.ttf", bytes: Data([0, 1, 0, 0, 1, 2]))
         let replaced = try await store.noteInstalled(file)
@@ -633,6 +634,51 @@ struct CatalogStoreTests {
         #expect(await store.retainedPaths == [a.path, b.path])
         let cachedPaths = try Set(f.entries().keys)
         #expect(cachedPaths == [a.path, b.path])
+    }
+
+    @Test func retargetingWalkedSymlinkRescansModifiedSurvivorBeforeQueuedRefresh() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let b = try f.stub("B.ttf"), c = try f.stub("C.ttf")
+        let a = f.fonts.appendingPathComponent("A.ttf")
+        try FileManager.default.createSymbolicLink(at: a, withDestinationURL: b)
+        let store = await f.store()
+        let first = try await store.refresh(.incremental)
+        #expect(first.counts.files == 2)
+        try FileManager.default.removeItem(at: a)
+        try FileManager.default.createSymbolicLink(at: a, withDestinationURL: c)
+        // Simulate an in-place edit that preserves B's inode.
+        try Data([0, 1, 0, 0, 7]).write(to: b)
+        await f.engine.resetCalls()
+        await f.engine.blockNextScan()
+        let note = Task { try await store.noteInstalled(c) }
+        try await eventually { await f.engine.calls == [[b.path]] }
+        let refresh = Task { try await store.refresh(.incremental) }
+        try await eventually { await store.queuedRefreshCount == 1 }
+        #expect(await store.refreshCount == 1)
+        await f.engine.release()
+        let installed = try await note.value
+        #expect(installed.counts.files == 2 && installed.face(postscriptName: "Stub-B")?.size == 5)
+        #expect(Set(installed.faces.map(\.path)) == [b.path, c.path])
+        let final = try await refresh.value
+        #expect(final.counts.files == 2 && final.counts.duplicateFaces == 0)
+        #expect(final.generation > installed.generation)
+        #expect(await store.refreshCount == 2)
+    }
+
+    @Test func registeredSurvivorsPrecedeLexicographicallyEarlierWalkedFiles() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf")
+        let first = f.root.appendingPathComponent("First.ttc")
+        let other = f.root.appendingPathComponent("Z.ttc")
+        try FileManager.default.linkItem(at: file, to: first)
+        try FileManager.default.linkItem(at: file, to: other)
+        f.registry.files = [first, other].map { .init(path: $0.path, postscriptNames: []) }
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        try FileManager.default.removeItem(at: first)
+        let result = await store.noteRemoved(first)
+        #expect(result.faces.map(\.path) == [other.path])
+        #expect(result.counts.files == 1)
     }
 
     @Test func installingThroughRegisteredSymlinkPreservesPostScriptNames() async throws {
