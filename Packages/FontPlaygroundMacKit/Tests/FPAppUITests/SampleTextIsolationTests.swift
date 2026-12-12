@@ -103,6 +103,31 @@ import Testing
         #expect(RecipeDocument(recipe: model.recipe).sampleText.unicodeScalars.map(\.value) == [97, 101, 769])
     }
 
+    @Test func trialWarningObservesCanonicallyEquivalentSampleEdits() throws {
+        let rig = try ShellRig()
+        let model = AppModel(services: rig.services)
+        defer { model.prepareForTermination() }
+        model.edit {
+            $0.add(ShellFaces.make(text: "a\u{e9}e\u{301}"))
+            $0.setSampleText("a\u{e9}")
+        }
+        let trial = ShellFaces.make("Trial", path: "/fixture/Trial.ttf", text: "a\u{e9}")
+        model.trial = PreviewTrial(mix: Mix(fonts: [.init(face: trial)]), banner: "Trying")
+        let view = PreviewMissingNoteView(model: model, configuration: model.previewConfiguration)
+        #expect(model.missingNote() == nil)
+        let warning = trackInvalidation { _ = view.body }
+        let recipe = trackInvalidation { _ = model.recipe }
+        let structure = trackInvalidation { _ = model.structuralRecipe }
+        let host = trackInvalidation { _ = model.externalSampleTextRevision }
+        model.setSampleText("ae\u{301}", fromEditor: true)
+        #expect(model.missingSampleCharacters.isEmpty)
+        #expect(warning.count == 1 && recipe.count == 1)
+        #expect(structure.count == 0 && host.count == 0)
+        #expect(model.missingNote() != nil)
+        let unchanged = trackInvalidation { _ = view.body }
+        model.setSampleText("ae\u{301}", fromEditor: true)
+        #expect(unchanged.count == 0)
+    }
     @Test func weightUndoPreservesDecomposedSampleScalars() throws {
         let rig = try RecipeTestRig()
         defer { rig.cleanup() }

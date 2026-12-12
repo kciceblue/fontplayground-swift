@@ -44,7 +44,13 @@ private struct MissingNoteCacheKey: Equatable {
     @ObservationIgnored private var analysisStorage: RecipeAnalysis
     private(set) var structuralRecipe: Recipe
     private(set) var structuralAnalysis: RecipeAnalysis
-    public private(set) var previewSampleText: String
+    // The synthesized String setter suppresses canonically equivalent edits. Coverage and
+    // missing-glyph warnings depend on exact scalars, so publish our own mutation below.
+    @ObservationIgnored private var sampleStorage: String
+    public var previewSampleText: String {
+        access(keyPath: \.previewSampleText)
+        return sampleStorage
+    }
     public private(set) var missingSampleCharacters: [Unicode.Scalar]
     private(set) var singleMaterialPrompt: PromptState?
     private(set) var shapingProblemsByFaceKey: [FaceKey: [ShapingProblem]]
@@ -209,7 +215,7 @@ private struct MissingNoteCacheKey: Equatable {
         analysisStorage = initialAnalysis
         structuralRecipe = empty
         structuralAnalysis = initialAnalysis
-        previewSampleText = empty.sampleText
+        sampleStorage = empty.sampleText
         missingSampleCharacters = initialAnalysis.missingSampleCharacters
         singleMaterialPrompt = RecipeColumnState.prompt(
             for: empty, missingSampleCharacters: initialAnalysis.missingSampleCharacters)
@@ -250,9 +256,11 @@ private struct MissingNoteCacheKey: Equatable {
             structuralRecipe = recipeStorage
             structuralAnalysis = nextAnalysis
         }
-        if !previewSampleText.utf8.elementsEqual(recipeStorage.sampleText.utf8) {
-            previewSampleText = recipeStorage.sampleText
-            sampleTextRevision &+= 1
+        if !sampleStorage.utf8.elementsEqual(recipeStorage.sampleText.utf8) {
+            withMutation(keyPath: \.previewSampleText) {
+                sampleStorage = recipeStorage.sampleText
+                sampleTextRevision &+= 1
+            }
             if !fromEditor {
                 externalSampleTextRevision &+= 1
             }
