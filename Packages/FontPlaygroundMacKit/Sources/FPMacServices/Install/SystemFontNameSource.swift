@@ -53,7 +53,8 @@ public struct SystemFontNameSource: FontNameSource {
     let registry: any SystemFontRegistry
     let folders: [(URL, FontDomain)]
     let userFontsFolder: URL
-    private let parseFile: @Sendable (URL, FontDomain) -> [FontNameEntry]
+    typealias ParsedNames = (entries: [FontNameEntry], complete: Bool)
+    private let parseFile: @Sendable (URL, FontDomain) -> ParsedNames
 
     public init(registry: any SystemFontRegistry, folders: [(URL, FontDomain)], userFontsFolder: URL) {
         self.init(
@@ -62,7 +63,7 @@ public struct SystemFontNameSource: FontNameSource {
     }
     init(
         registry: any SystemFontRegistry, folders: [(URL, FontDomain)], userFontsFolder: URL,
-        parseFile: @escaping @Sendable (URL, FontDomain) -> [FontNameEntry]
+        parseFile: @escaping @Sendable (URL, FontDomain) -> ParsedNames
     ) {
         self.registry = registry; self.folders = folders; self.userFontsFolder = userFontsFolder
         self.parseFile = parseFile
@@ -75,7 +76,7 @@ public struct SystemFontNameSource: FontNameSource {
         buildSnapshot(reusing: [:]).entries
     }
     func buildSnapshot(
-        reusing previousCache: [InstallerFileStat.Identity: CachedFontFile], retryChanges: Bool = true
+        reusing previousCache: [InstallerFileStat.Identity: CachedFontFile]
     ) -> (entries: [FontNameEntry], fileCache: [InstallerFileStat.Identity: CachedFontFile], stable: Bool) {
         let registered = registry.registeredFontFiles()
         let faces = registry.registeredFaces(includeDisabled: true)
@@ -117,19 +118,21 @@ public struct SystemFontNameSource: FontNameSource {
             candidates.append(.init(url: url, stat: stat, domain: domain))
         }
 
-        var entriesByCandidate: [[FontNameEntry]] = Array(repeating: [], count: candidates.count)
+        var entriesByCandidate = [ParsedNames](repeating: ([], false), count: candidates.count)
         var toParse: [(index: Int, candidate: FontFileCandidate)] = []
         for (index, candidate) in candidates.enumerated() {
             if let cached = previousCache[candidate.stat.identity], cached.stat == candidate.stat {
                 if cached.path == candidate.url.path && cached.domain == candidate.domain {
-                    entriesByCandidate[index] = cached.entries
+                    entriesByCandidate[index] = (cached.entries, true)
                 } else {
-                    entriesByCandidate[index] = cached.entries.map { entry in
-                        var updated = entry
-                        updated.path = candidate.url.path
-                        updated.domain = candidate.domain
-                        return updated
-                    }
+                    entriesByCandidate[index] = (
+                        cached.entries.map { entry in
+                            var updated = entry
+                            updated.path = candidate.url.path
+                            updated.domain = candidate.domain
+                            return updated
+                        }, true
+                    )
                 }
             } else {
                 toParse.append((index, candidate))
@@ -143,10 +146,10 @@ public struct SystemFontNameSource: FontNameSource {
             let workItems = toParse
             let workerCount = max(1, min(ProcessInfo.processInfo.activeProcessorCount, workItems.count))
             let nextWorkIndex = OSAllocatedUnfairLock(initialState: 0)
-            let parsedBatches = OSAllocatedUnfairLock(initialState: [(Int, [FontNameEntry])]())
+            let parsedBatches = OSAllocatedUnfairLock(initialState: [(Int, ParsedNames)]())
             let parseFile = self.parseFile
             DispatchQueue.concurrentPerform(iterations: workerCount) { _ in
-                var localBatch: [(Int, [FontNameEntry])] = []
+                var localBatch: [(Int, ParsedNames)] = []
                 while true {
                     let current = nextWorkIndex.withLock { index -> Int in
                         let value = index
@@ -172,22 +175,21 @@ public struct SystemFontNameSource: FontNameSource {
         result.reserveCapacity(candidates.count)
         var stable = true
         for (index, candidate) in candidates.enumerated() {
-            let entries = entriesByCandidate[index]
+            let (entries, complete) = entriesByCandidate[index]
             // A path can change owners while other files are being parsed. Never bind names to the wrong inode.
             guard InstallerFileStat(candidate.url.path) == candidate.stat else {
-                if retryChanges { return buildSnapshot(reusing: previousCache, retryChanges: false) }
                 stable = false
                 NSLog("Font changed during name indexing: %@", candidate.url.lastPathComponent)
                 continue
             }
-            guard !entries.isEmpty else {
-                // CoreText can temporarily fail to read descriptors without a change to the file stamp.
-                NSLog("No font names read for %@", candidate.url.lastPathComponent)
+            result.append(contentsOf: entries)
+            guard complete, !entries.isEmpty else {
+                // Keep descriptor names for this query but retry incomplete localized names on invalidation.
+                NSLog("Incomplete font names for %@", candidate.url.lastPathComponent)
                 continue
             }
             nextCache[candidate.stat.identity] = .init(
                 stat: candidate.stat, path: candidate.url.path, domain: candidate.domain, entries: entries)
-            result.append(contentsOf: entries)
         }
         for face in faces where !face.enabled && face.path == nil {
             let family = Self.fold(face.familyName)
@@ -199,7 +201,8 @@ public struct SystemFontNameSource: FontNameSource {
         }
         return (result, nextCache, stable)
     }
-    static func extractEntries(at url: URL, domain: FontDomain) -> [FontNameEntry] {
+    static func extractEntries(at url: URL, domain: FontDomain) -> ParsedNames {
+        var complete = true
         var tables: [Data: (families: Set<String>, fullNames: Set<String>)] = [:]
         var result: [FontNameEntry] = []
         for descriptor in CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] ?? [] {
@@ -215,9 +218,13 @@ public struct SystemFontNameSource: FontNameSource {
                 } else {
                     if let parsed = try? NameTable.conflictNameKeys(in: data, fold: Self.fold) {
                         keys = parsed
+                    } else {
+                        complete = false
                     }
                     tables[data] = keys
                 }
+            } else {
+                complete = false
             }
             let family = string(kCTFontFamilyNameAttribute); let full = string(kCTFontDisplayNameAttribute)
             let familyKey = Self.fold(family); let fullKey = Self.fold(full)
@@ -229,7 +236,7 @@ public struct SystemFontNameSource: FontNameSource {
                     familyKeys: keys.families, fullNameKeys: keys.fullNames,
                     displayFamily: family, displayStyle: string(kCTFontStyleNameAttribute), displayFullName: full))
         }
-        return result
+        return (result, complete && !result.isEmpty)
     }
     func fingerprint() -> [String] {
         let snapshot: (paths: [String], disabledNames: [String])

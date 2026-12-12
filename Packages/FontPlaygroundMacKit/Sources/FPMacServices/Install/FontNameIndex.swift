@@ -12,6 +12,7 @@ final class FontNameIndex: Sendable {
     private let source: SystemFontNameSource
     init(source: SystemFontNameSource) { self.source = source }
     func entries() throws -> [FontNameEntry] {
+        var retried = false
         while true {
             let snapshot = state.withLock { $0 }
             let fingerprint = source.fingerprint()
@@ -20,8 +21,10 @@ final class FontNameIndex: Sendable {
                 continue
             }
             let rebuilt = source.buildSnapshot(reusing: snapshot.fileCache)
-            // The retry also observed a moving file. An incomplete index cannot authorize installation.
-            guard rebuilt.stable else {
+            // Retry enumeration and fingerprinting together. A stamp from an earlier attempt can
+            // falsely validate a different set of registered files.
+            guard rebuilt.stable, source.fingerprint() == fingerprint else {
+                if !retried { retried = true; continue }
                 throw InstallError.fileSystem(operation: "stat", message: String(cString: strerror(EAGAIN)))
             }
             let published = state.withLock { current in

@@ -148,7 +148,7 @@ extension InstallationIntegration {
             let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
                 url, _ in
                 do { try Data("replacement".utf8).write(to: url, options: .atomic) } catch { Issue.record(error) }
-                return []
+                return ([], false)
             }
             #expect(throws: InstallError.self) { try FontNameIndex(source: source).entries() }
         }
@@ -189,13 +189,62 @@ extension InstallationIntegration {
                 let attempt = calls.withLock {
                     $0 += 1; return $0
                 }
-                return attempt == 1 ? [] : SystemFontNameSource.extractEntries(at: url, domain: domain)
+                return attempt == 1 ? ([], false) : SystemFontNameSource.extractEntries(at: url, domain: domain)
             }
             let index = FontNameIndex(source: source)
             #expect(try index.entries().isEmpty)
             index.invalidate()
             #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
             #expect(calls.withLock { $0 } == 2)
+        }
+
+        @Test func descriptorOnlyReadDoesNotHideLocalizedNamesOnRebuild() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            try FileManager.default.copyItem(at: f.source(), to: f.fonts.appendingPathComponent("test.ttf"))
+            let calls = OSAllocatedUnfairLock(initialState: 0)
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                let first = calls.withLock {
+                    $0 += 1; return $0 == 1
+                }
+                var read = SystemFontNameSource.extractEntries(at: url, domain: domain)
+                if first {
+                    read.complete = false
+                } else {
+                    for i in read.entries.indices { read.entries[i].familyKeys.insert("localized") }
+                }
+                return read
+            }
+            let index = FontNameIndex(source: source)
+            let first = try #require(try index.entries().first)
+            #expect(!first.familyKeys.contains("localized"))
+            index.invalidate()
+            let recovered = try #require(try index.entries().first)
+            #expect(recovered.familyKeys.contains("localized"))
+            #expect(calls.withLock { $0 } == 2)
+        }
+
+        @Test func retryPublishesTheNewEnumerationFingerprint() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let path = f.fonts.appendingPathComponent("test.ttf")
+            try FileManager.default.copyItem(at: f.source(), to: path)
+            let registry = FakeRegistry()
+            let disabled = RegisteredFaceInfo(postscriptName: "Disabled", path: nil, priority: 1, enabled: false)
+            registry.faces = [disabled]
+            let calls = OSAllocatedUnfairLock(initialState: 0)
+            let source = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                let first = calls.withLock {
+                    $0 += 1; return $0 == 1
+                }
+                if first { registry.faces = [] }
+                return SystemFontNameSource.extractEntries(at: url, domain: domain)
+            }
+            let index = FontNameIndex(source: source)
+            let whileDisabledIsAbsent = try index.entries()
+            #expect(!whileDisabledIsAbsent.contains { $0.postscriptName == "Disabled" })
+            registry.faces = [disabled]
+            #expect(try index.entries().contains { $0.postscriptName == "Disabled" })
         }
 
         @Test func replacementDuringParsingCannotPoisonMovedFilesCache() throws {
@@ -239,13 +288,14 @@ extension InstallationIntegration {
                 let attempt = calls.withLock {
                     $0 += 1; return $0
                 }
-                var entries = SystemFontNameSource.extractEntries(at: url, domain: domain)
+                let read = SystemFontNameSource.extractEntries(at: url, domain: domain)
+                var entries = read.entries
                 if attempt == 1 {
                     entered.signal()
                     #expect(resume.wait(timeout: .now() + 5) == .success)
                     for i in entries.indices { entries[i].postscriptName = "Stale" }
                 }
-                return entries
+                return (entries, read.complete)
             }
             let index = FontNameIndex(source: source)
             let expected = [f.query.postscriptName]
@@ -268,16 +318,16 @@ extension InstallationIntegration {
             _ = try await installer.install(f.source(), expecting: f.query)
             let other = InstallQuery(
                 family: f.family + " Other", style: "Regular", postscriptName: f.query.postscriptName + "Other")
-            try await withThrowingTaskGroup(of: InstallConflict.self) { group in
+            try await withThrowingTaskGroup(of: (Bool, InstallConflict).self) { group in
                 for index in 0..<16 {
                     let query = index.isMultiple(of: 2) ? f.query : other
-                    group.addTask { try await installer.conflict(for: query) }
+                    group.addTask { (index.isMultiple(of: 2), try await installer.conflict(for: query)) }
                 }
                 var count = 0
-                for try await result in group {
+                for try await (matches, result) in group {
                     count += 1
-                    switch result {
-                    case .noConflict, .replaceOurs: break
+                    switch (matches, result) {
+                    case (false, .noConflict), (true, .replaceOurs): break
                     default: Issue.record("Unexpected conflict result: \(result)")
                     }
                 }
