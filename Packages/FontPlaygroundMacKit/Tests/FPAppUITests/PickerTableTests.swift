@@ -56,6 +56,22 @@ import Testing
         rig.coordinator.handleDoubleClick(row: 40); #expect(!used)
         rig.coordinator.update(); #expect(rig.table.numberOfRows == 0)
     }
+    @Test func unchangedScanKeepsViewportAwayFromSelection() {
+        let faces = (0..<40).map { F.make("Family \($0)") }
+        let rig = PickerTableRig(model: F.model(catalog: faces))
+        defer { rig.cache.removeAll(); rig.window.close() }
+        var status = rig.model.status
+        status.isScanning = true
+        rig.model.statusChanged(status)
+        rig.table.scrollRowToVisible(40)
+        let origin = rig.table.visibleRect.origin
+        let reloads = rig.table.reloadCount
+        #expect(origin.y > 0)
+        rig.model.statusChanged(.init())
+        rig.coordinator.update()
+        #expect(rig.table.reloadCount == reloads)
+        #expect(rig.table.visibleRect.origin == origin)
+    }
     @Test func arrowMovesSkipTableReloadData() {
         let emptyModel = PickerModel(locale: Locale(identifier: "en_US"))
         #expect(emptyModel.rowsVersion == 0)

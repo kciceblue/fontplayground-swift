@@ -167,6 +167,8 @@ import os
     }
     private func rebuild() {
         guard isOpen else { return }
+        let interval = signposter.beginInterval("PickerRows")
+        defer { signposter.endInterval("PickerRows", interval) }
         let prepared: PickerRows.Prepared
         if let cached = self.prepared {
             prepared = cached
@@ -176,7 +178,10 @@ import os
             self.prepared = prepared
         }
         let result = prepared.filter(query: query, showsUnshapable: showsUnshapable, locale: locale)
-        rows = result.rows; rowsVersion &+= 1
+        // Compare once per rebuild. A scan finishing with identical rows must not scroll back to selection.
+        if rows != result.rows {
+            rows = result.rows; rowsVersion &+= 1
+        }
         listedFamilyCount = result.listedFamilyCount; unshapableCount = result.unshapableCount
         let selectable = rows.filter(\.isSelectable)
         var selected = selectable.first { $0.id == wish }

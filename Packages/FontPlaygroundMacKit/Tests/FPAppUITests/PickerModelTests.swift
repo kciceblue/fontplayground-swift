@@ -145,7 +145,7 @@ import Testing
         model.query = "zeta"
         #expect(model.indexBuildCount == 1 && model.prepareCount == 1 && model.rowsVersion == 2)
         model.showsUnshapable = true
-        #expect(model.indexBuildCount == 1 && model.prepareCount == 1 && model.rowsVersion == 3)
+        #expect(model.indexBuildCount == 1 && model.prepareCount == 1 && model.rowsVersion == 2)
 
         model.open(F.context("latin", keys: [F.z.key]), catalog: F.catalog, status: .init())
         #expect(model.indexBuildCount == 1 && model.prepareCount == 2)
