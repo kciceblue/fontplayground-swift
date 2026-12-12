@@ -4,10 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -21,7 +22,7 @@ jobs:
     env:
       SWIFT_TEST_FLAGS: --no-parallel
     name: macOS
-    if: ${{ success() && !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ success() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.state == 'open' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     timeout-minutes: 60
     runs-on: [self-hosted, macOS, ARM64, kcice-ci, kcice-build]
     steps:
@@ -35,8 +36,9 @@ jobs:
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           version: ${{ env.UV_VERSION }}
-          enable-cache: true
-          cache-dependency-glob: engine/uv.lock
+          # Cache on this runner. Split PRs from protected-branch builds and releases.
+          enable-cache: false
+          cache-local-path: ${{ runner.tool_cache }}/uv/${{ github.repository_id }}/${{ github.event_name == 'pull_request' && 'pr' || 'branch' }}
       - run: make setup
       # Setup is the only step that may use the network (AGENTS.md rule 6).
       - run: make lint

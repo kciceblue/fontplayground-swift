@@ -3,7 +3,9 @@
 This repository uses the shared personal-account fleet managed in
 the maintainer's private `kciceblue/github-ci` repository.
 
-- macOS and Codex review: Mac mini, one shared job slot across repositories. CI runs on macOS only (ADR-0014).
+- App tests and builds run on macOS only (ADR-0014), one job at a time on the Mac mini.
+- Advisory Codex reviews use the two dedicated Bastion slots. A review never runs the app tests.
+- The runner retains the uv package cache separately for this repository's PR and branch builds. Signed releases keep their original cache setup.
 - Label: `[self-hosted, macOS, ARM64, kcice-ci, kcice-build]`.
 - Python remains pinned to 3.12.
 
