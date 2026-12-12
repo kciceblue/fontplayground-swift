@@ -391,6 +391,47 @@ struct ProcessTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: area.output.path).isEmpty)
     }
 
+    @Test func native7CancellationWhileHandlingAnEventWaitsForCleanup() async throws {
+        let area = try TestArea()
+        defer { area.remove() }
+        let processing = Locked(false)
+        let client: any EngineRunning = EngineClient(configuration: area.configuration("ignore_term"))
+        let task = Task {
+            let operation = client.startScan(files: [], maxWorkers: 1)
+            for try await event in operation.events {
+                if case .progress = event {
+                    processing.update { $0 = true }
+                    while !Task.isCancelled { await Task.yield() }
+                    break
+                }
+            }
+            await operation.cancelAndWait()
+            #expect(try FileManager.default.contentsOfDirectory(atPath: area.temporary.path).isEmpty)
+        }
+        try await eventually { processing.read() }
+        task.cancel()
+        try await task.value
+    }
+
+    @Test func completedScanReleasesItsProcessObserver() async throws {
+        final class Probe: Sendable {
+            let released: Locked<Bool>
+            init(_ released: Locked<Bool>) { self.released = released }
+            deinit { released.update { $0 = true } }
+        }
+        let area = try TestArea()
+        defer { area.remove() }
+        let released = Locked(false)
+        func scan() async throws {
+            var configuration = area.configuration("scan_ok")
+            configuration.processObserver = { [probe = Probe(released)] _ in _ = probe }
+            let events = try await collect(EngineClient(configuration: configuration).scan(files: []))
+            #expect(events.count == 8)
+        }
+        try await scan()
+        try await eventually { released.read() }
+    }
+
     @Test func scanIdleUsesSingleDeadlineTimerAcrossHundredsOfLines() async throws {
         let area = try TestArea()
         defer { area.remove() }

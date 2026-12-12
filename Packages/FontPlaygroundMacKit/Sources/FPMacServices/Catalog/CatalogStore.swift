@@ -286,8 +286,9 @@ public actor CatalogStore: FontCataloging {
         var result = BatchResult(files: files)
         let paths = Set(files.map(\.path))
         do {
-            for try await event in engine.scan(files: files.map(\.path), maxWorkers: maxWorkers) {
-                try Task.checkCancellation()
+            let operation = engine.startScan(files: files.map(\.path), maxWorkers: maxWorkers)
+            for try await event in operation.events {
+                if Task.isCancelled { break }
                 switch event {
                 case .face(let face): if paths.contains(face.path) { result.faces[face.path, default: []].append(face) }
                 case .fileError(let error):
@@ -297,7 +298,8 @@ public actor CatalogStore: FontCataloging {
                 default: break
                 }
             }
-            try Task.checkCancellation()
+            // NATIVE-7: a cancellation between events may bypass the stream's next cancellation handler.
+            if Task.isCancelled { await operation.cancelAndWait(); throw CancellationError() }
             for file in files where result.faces[file.path] == nil && result.errors[file.path] == nil {
                 result.errors[file.path] = .init(code: "no_faces", message: "The font reader returned no faces.")
             }

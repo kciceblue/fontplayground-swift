@@ -1,6 +1,25 @@
 import FPCore
 import Foundation
 
+/// A cancelled AsyncThrowingStream iterator may stop without invoking its unfolding closure again.
+/// Callers that own files or promise to wait for helper exit need a separate cleanup handle.
+public struct EngineOperation<Event: Sendable>: Sendable {
+    public let events: AsyncThrowingStream<Event, any Error>
+    public let cancelAndWait: @Sendable () async -> Void
+}
+
+extension EngineRunning {
+    public func startScan(files: [String], maxWorkers: Int?) -> EngineOperation<ScanEvent> {
+        if let client = self as? EngineClient { return client.scanOperation(files: files, maxWorkers: maxWorkers) }
+        return EngineOperation(events: scan(files: files, maxWorkers: maxWorkers), cancelAndWait: {})
+    }
+
+    public func startForge(_ request: ForgeRequest) -> EngineOperation<ForgeEvent> {
+        if let client = self as? EngineClient { return client.forgeOperation(request) }
+        return EngineOperation(events: forge(request), cancelAndWait: {})
+    }
+}
+
 public final class EngineClient: EngineRunning {
     public static let supportedProtocol = 1
     private let configuration: EngineConfiguration
@@ -58,6 +77,10 @@ public final class EngineClient: EngineRunning {
     }
 
     public func scan(files: [String], maxWorkers: Int?) -> AsyncThrowingStream<ScanEvent, any Error> {
+        scanOperation(files: files, maxWorkers: maxWorkers).events
+    }
+
+    fileprivate func scanOperation(files: [String], maxWorkers: Int?) -> EngineOperation<ScanEvent> {
         struct Request: Encodable {
             let files: [String]
             enum CodingKeys: String, CodingKey { case files }
@@ -83,6 +106,10 @@ public final class EngineClient: EngineRunning {
     }
 
     public func forge(_ request: ForgeRequest) -> AsyncThrowingStream<ForgeEvent, any Error> {
+        forgeOperation(request).events
+    }
+
+    fileprivate func forgeOperation(_ request: ForgeRequest) -> EngineOperation<ForgeEvent> {
         stream(
             command: "forge", outputDirectory: URL(fileURLWithPath: request.outputPath).deletingLastPathComponent(),
             encode: { try request.encodedJSON() }
@@ -99,7 +126,7 @@ public final class EngineClient: EngineRunning {
         command: String, outputDirectory: URL? = nil, extraEnvironment: [String: String] = [:],
         encode: @escaping @Sendable () throws -> Data,
         map: @escaping @Sendable (DecodedEvent) -> Event?
-    ) -> AsyncThrowingStream<Event, any Error> {
+    ) -> EngineOperation<Event> {
         let session = StreamSession<Event>()
         let worker = Task { [self] in
             do {
@@ -129,13 +156,14 @@ public final class EngineClient: EngineRunning {
         }
         session.install(worker)
         let handle = StreamHandle(session)
-        return AsyncThrowingStream(unfolding: {
+        let events = AsyncThrowingStream<Event, any Error>(unfolding: {
             try await withTaskCancellationHandler {
                 try await handle.session.produce()
             } onCancel: {
                 handle.session.cancel()
             }
         })
+        return EngineOperation(events: events, cancelAndWait: { await session.cancelAndWait() })
     }
 
     @discardableResult
@@ -234,6 +262,7 @@ private final class StreamSession<Event: Sendable>: @unchecked Sendable {
 
     func install(_ worker: Task<Void, Never>) {
         let shouldCancel = lock.withLock {
+            guard !finished else { return cancelled }
             self.worker = worker
             return cancelled
         }
@@ -265,6 +294,9 @@ private final class StreamSession<Event: Sendable>: @unchecked Sendable {
         let pending: (CheckedContinuation<Event?, any Error>, Result<Event?, any Error>)? = lock.withLock {
             guard !finished else { return nil }
             finished = true
+            // HelperRun owns the delivery closures. Break the cycle only after its cleanup callback.
+            run = nil
+            worker = nil
             if cancelled {
                 buffer.removeAll()
                 bufferHead = 0
@@ -309,6 +341,13 @@ private final class StreamSession<Event: Sendable>: @unchecked Sendable {
         action.1?.cancel()
         action.0?.cancel()
         action.2?.resume(returning: nil)
+    }
+
+    func cancelAndWait() async {
+        cancel()
+        // Once cancelled no new run can be installed. A cleared run has already completed cleanup.
+        let active = lock.withLock { run }
+        await active?.waitUntilFinished()
     }
 
     func produce() async throws -> Event? {
