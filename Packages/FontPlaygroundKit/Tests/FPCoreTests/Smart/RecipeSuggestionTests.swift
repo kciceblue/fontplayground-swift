@@ -38,4 +38,93 @@ struct RecipeSuggestionTests {
         #expect(Set(recipe.suggestions(for: .any, in: catalog, preferences: .none).map(\.family)) == ["Good", "Poor"])
         #expect(recipe.suggestions(for: .latin, in: catalog, preferences: .none).isEmpty)
     }
+
+    private final class PlanCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func increment() { lock.withLock { value += 1 } }
+    }
+
+    @Test func cachedAnalysisMatchesUncachedAndSkipsPlanning() {
+        var main = TestFaces.a, big = TestFaces.c
+        main.glyphCount = 57535; big.glyphCount = 10000
+        let sym = fakeFace(cps("→"), path: "sym.ttf", family: "Sym")
+        let catalog = FaceCatalog([main, TestFaces.b, big, sym])
+
+        var single = Recipe(); single.setSampleText("a b漢 →→Ω"); single.add(main)
+        let singlePlans = PlanCounter()
+        let singleGlyphs = Planner.$planObserver.withValue({ singlePlans.increment() }) {
+            single.glyphsNeeded()
+        }
+        #expect(singleGlyphs == 57535)
+        #expect(singlePlans.count == 0)
+
+        let singleAnalysis = single.analyze()
+        let singleSuggested = Planner.$planObserver.withValue({ singlePlans.increment() }) {
+            (
+                single.suggestions(in: catalog, preferences: .none),
+                single.suggestions(in: catalog, preferences: .none, analysis: singleAnalysis),
+                single.suggestions(for: .any, in: catalog, preferences: .none),
+                single.suggestions(for: .any, in: catalog, preferences: .none, analysis: singleAnalysis)
+            )
+        }
+        #expect(singlePlans.count == 0)
+        #expect(singleSuggested.0 == singleSuggested.1)
+        #expect(singleSuggested.2 == singleSuggested.3)
+
+        var multi = single; multi.add(TestFaces.b)
+        let expectedGeneral = multi.suggestions(in: catalog, preferences: .none)
+        let expectedAny = multi.suggestions(for: .any, in: catalog, preferences: .none)
+        let expectedGlyphs = multi.glyphsNeeded()
+        let multiAnalysis = multi.analyze()
+
+        let cachedPlans = PlanCounter()
+        let cached = Planner.$planObserver.withValue({ cachedPlans.increment() }) {
+            (
+                multi.glyphsNeeded(plan: multiAnalysis.plan),
+                multi.suggestions(in: catalog, preferences: .none, analysis: multiAnalysis),
+                multi.suggestions(for: .any, in: catalog, preferences: .none, analysis: multiAnalysis)
+            )
+        }
+        #expect(cachedPlans.count == 0)
+        #expect(cached.0 == expectedGlyphs)
+        #expect(cached.1 == expectedGeneral)
+        #expect(cached.2 == expectedAny)
+
+        let uncachedPlans = PlanCounter()
+        _ = Planner.$planObserver.withValue({ uncachedPlans.increment() }) {
+            multi.suggestions(in: catalog, preferences: .none)
+        }
+        #expect(uncachedPlans.count == 1)
+    }
+
+    @Test func emptyMissingAndZeroLimitExitBeforePlanning() {
+        let catalog = FaceCatalog(TestFaces.all)
+        var complete = Recipe(); complete.setSampleText("a b漢 →→Ω")
+        complete.add(TestFaces.a); complete.add(TestFaces.b); complete.add(TestFaces.c)
+        let completePlans = PlanCounter()
+        let completeResults = Planner.$planObserver.withValue({ completePlans.increment() }) {
+            (
+                complete.suggestions(in: catalog, preferences: .none),
+                complete.suggestions(for: .chineseSimplified, in: catalog, preferences: .none)
+            )
+        }
+        #expect(completeResults.0.isEmpty)
+        #expect(completeResults.1.isEmpty)
+        #expect(completePlans.count == 0)
+
+        var incomplete = Recipe(); incomplete.setSampleText("a b漢 →→Ω")
+        incomplete.add(TestFaces.a); incomplete.add(TestFaces.b)
+        let zeroLimitPlans = PlanCounter()
+        let zeroLimitResults = Planner.$planObserver.withValue({ zeroLimitPlans.increment() }) {
+            (
+                incomplete.suggestions(in: catalog, limit: 0, preferences: .none),
+                incomplete.suggestions(for: .any, in: catalog, limit: 0, preferences: .none)
+            )
+        }
+        #expect(zeroLimitResults.0.isEmpty)
+        #expect(zeroLimitResults.1.isEmpty)
+        #expect(zeroLimitPlans.count == 0)
+    }
 }

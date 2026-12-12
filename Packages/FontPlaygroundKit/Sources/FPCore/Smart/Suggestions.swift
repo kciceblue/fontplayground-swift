@@ -13,14 +13,57 @@ public enum Suggestions {
             return count > 0 ? Candidate(face: face, covered: count, order: order) : nil
         }
         let families = familyChoices(covered, near: main)
-        func rank(_ candidate: Candidate) -> (Int, Int, Int, Int, Int) {
-            (
-                GlyphBudget.exceedsGlyphBudget(candidate.face, mainGlyphs: mainGlyphs) ? 1 : 0,
-                -candidate.covered, PlatformPreferences.rank(of: candidate.face, in: preferred),
-                candidate.face.glyphCount, candidate.order
-            )
+        let lookup = PlatformPreferences.RankLookup(preferred)
+        return topFaces(from: families, limit: limit) { candidate in
+            MaterialRankKey(
+                exceedsBudget: GlyphBudget.exceedsGlyphBudget(candidate.face, mainGlyphs: mainGlyphs) ? 1 : 0,
+                negativeCovered: -candidate.covered,
+                preferenceRank: lookup.rank(of: candidate.face),
+                glyphCount: candidate.face.glyphCount,
+                order: candidate.order)
         }
-        return families.sorted { rank($0) < rank($1) }.prefix(limit).map(\.face)
+    }
+
+    private struct MaterialRankKey: Comparable {
+        let exceedsBudget: Int
+        let negativeCovered: Int
+        let preferenceRank: Int
+        let glyphCount: Int
+        let order: Int
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            (lhs.exceedsBudget, lhs.negativeCovered, lhs.preferenceRank, lhs.glyphCount, lhs.order)
+                < (rhs.exceedsBudget, rhs.negativeCovered, rhs.preferenceRank, rhs.glyphCount, rhs.order)
+        }
+    }
+
+    static func topFaces<Key: Comparable>(
+        from families: [Candidate], limit: Int, key: (Candidate) -> Key
+    ) -> [FaceRecord] {
+        guard limit > 0, !families.isEmpty else { return [] }
+        if limit >= families.count || limit > 64 {
+            let ranked = families.map { (key: key($0), face: $0.face) }
+            return ranked.sorted { $0.key < $1.key }.prefix(limit).map(\.face)
+        }
+        var best: [(key: Key, face: FaceRecord)] = []
+        best.reserveCapacity(limit)
+        for candidate in families {
+            let candidateKey = key(candidate)
+            if best.count == limit, !(candidateKey < best[limit - 1].key) {
+                continue
+            }
+            if best.count < limit {
+                best.append((candidateKey, candidate.face))
+            } else {
+                best[limit - 1] = (candidateKey, candidate.face)
+            }
+            var index = best.count - 1
+            while index > 0 && best[index].key < best[index - 1].key {
+                best.swapAt(index, index - 1)
+                index -= 1
+            }
+        }
+        return best.map(\.face)
     }
 
     struct Candidate {

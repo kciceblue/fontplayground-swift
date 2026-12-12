@@ -52,4 +52,35 @@ struct ShapingAlternativesTests {
                 .family("Noto Nastaliq Urdu"),
             ])
     }
+
+    @Test func shapingAlternativesPreserveTieBreakingAcrossLimitsAndMixedPreferences() {
+        let full = CodepointSet(ranges: [0x600...0x6FF])
+        let medium = CodepointSet(ranges: [0x600...0x680])
+        let customFirst = fakeFace(
+            medium, path: "c1.ttf", family: "Custom One", postscriptName: "CustomOne-Regular", shapesGroups: [.arabic])
+        let customSecond = fakeFace(
+            full, path: "c2.ttf", family: "Custom Two", postscriptName: "CustomTwo-Regular", shapesGroups: [.arabic])
+        let unrankedHigh = fakeFace(
+            full, path: "u1.ttf", family: "Unranked High", shapesGroups: [.arabic])
+        let unrankedTieA = fakeFace(
+            medium, path: "u2.ttf", family: "Unranked Tie A", shapesGroups: [.arabic])
+        let unrankedTieB = fakeFace(
+            medium, path: "u3.ttf", family: "Unranked Tie B", shapesGroups: [.arabic])
+
+        let preferences = PlatformPreferences([
+            .arabic: [
+                .family("Custom Two"),
+                .postscriptName("CustomOne-Regular"),
+                .postscriptName("CustomTwo-Regular"),
+                .family("Custom One"),
+            ]
+        ])
+        let catalog = FaceCatalog([unrankedTieA, unrankedTieB, unrankedHigh, customFirst, customSecond])
+        let expected = [customSecond, customFirst, unrankedHigh, unrankedTieA, unrankedTieB]
+        for limit in [1, 2, 3, 5, 10] {
+            let got = Suggestions.shapingAlternatives(
+                for: .arabic, near: nil, in: catalog, limit: limit, preferences: preferences)
+            #expect(got == Array(expected.prefix(limit)))
+        }
+    }
 }
