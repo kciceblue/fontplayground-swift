@@ -367,4 +367,65 @@ struct ProcessTests {
         #expect(!area.recorded().contains("argv:scan"))
         #expect(area.recorded().components(separatedBy: "argv:hello").count == 2)
     }
+
+    @Test("NATIVE-7: cancel returns immediately while awaiting SIGKILL and leftover removal")
+    func native7CancelIsNonBlockingWhileWaitingForSigkillAndLeftovers() async throws {
+        let area = try TestArea()
+        defer { area.remove() }
+        let progress = Locked(false)
+        let client = EngineClient(configuration: area.configuration("ignore_term"))
+        let task = Task {
+            for try await event in client.forge(area.request()) {
+                if case .progress = event { progress.update { $0 = true } }
+            }
+        }
+        try await eventually { progress.read() }
+        let cancelStart = ContinuousClock.now
+        task.cancel()
+        let cancelElapsed = cancelStart.duration(to: .now)
+        #expect(cancelElapsed < .milliseconds(50))
+        try await task.value
+        let totalElapsed = cancelStart.duration(to: .now)
+        #expect(totalElapsed >= .milliseconds(1800) && totalElapsed < .milliseconds(3500))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: area.temporary.path).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: area.output.path).isEmpty)
+    }
+
+    @Test func scanIdleUsesSingleDeadlineTimerAcrossHundredsOfLines() async throws {
+        let area = try TestArea()
+        defer { area.remove() }
+        var configuration = area.configuration("idle_many_lines")
+        configuration.timeouts.scanIdle = .milliseconds(400)
+        let start = ContinuousClock.now
+        let client = EngineClient(configuration: configuration)
+        let values = try await collect(client.scan(files: []))
+        #expect(start.duration(to: .now) > .milliseconds(500))
+        #expect(values.count == 8)
+        #expect(client.skippedUnknownEventCount == 400)
+        #expect(client.lastDeadlineTimerCount == 1)
+    }
+
+    @Test func helperRunWaitUntilFinishedWaitsForCleanupAndResumesLateWaiters() async throws {
+        let area = try TestArea()
+        defer { area.remove() }
+        let progress = Locked(false)
+        let run = HelperRun(
+            configuration: area.configuration("ignore_term"), command: "forge",
+            request: try area.request().encodedJSON(), outputDirectory: area.output,
+            onEvent: { event in if case .progress = event { progress.update { $0 = true } } }
+        ) { _, _, _ in }
+        run.start()
+        try await eventually { progress.read() }
+        let cancelStart = ContinuousClock.now
+        run.cancel()
+        #expect(cancelStart.duration(to: .now) < .milliseconds(50))
+        await run.waitUntilFinished()
+        let totalElapsed = cancelStart.duration(to: .now)
+        #expect(totalElapsed >= .milliseconds(1800) && totalElapsed < .milliseconds(3500))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: area.temporary.path).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: area.output.path).isEmpty)
+        let lateStart = ContinuousClock.now
+        await run.waitUntilFinished()
+        #expect(lateStart.duration(to: .now) < .milliseconds(50))
+    }
 }
