@@ -261,6 +261,7 @@ import Testing
             "TextField(title, text: $draft).frame(minWidth: fieldMinWidth, idealWidth: fieldMinWidth, maxWidth: 80)",
             "Text(title).frame(maxWidth: .infinity, alignment: .leading)",
             "Text(value).frame(minWidth: 22, minHeight: 22)",
+            "Text(value).frame(minWidth: CGSize(width: 42, height: 22).width)",
             "Canvas { _, _ in }.frame(width: 18, height: 8)",
             "Slider(value: $v, in: 10...96).frame(width: 140)",
             "Color.clear.frame(width: 0, height: 0)",
@@ -336,11 +337,25 @@ import Testing
     /// Non-text geometry frames (`Canvas`, `Slider`, `Form`, `Color`, `Circle`) sit outside these chains.
     static func fixedWidthTextControl(in text: String) -> Bool {
         let chars = Array(text)
-        let fixedWidth = try! Regex(#"^\.\s*frame\s*\((?:[\s\S]*?[(,\s])?width\s*:"#)
+        let frame = try! Regex(#"^\.\s*frame\s*\("#)
+        let width = try! Regex(#"(?:^|,)\s*width\s*:"#)
         return text.matches(of: try! Regex(#"\bText(?:Field)?\s*\("#)).contains { match in
             let chain = modifierChain(
                 in: chars, after: text.distance(from: text.startIndex, to: match.range.upperBound) - 1)
-            return chain.contains { $0.firstMatch(of: fixedWidth) != nil }
+            return chain.contains { modifier in
+                guard let match = modifier.firstMatch(of: frame) else { return false }
+                let arguments = Array(modifier[match.range.upperBound...])
+                var i = 0, outer = ""
+                while i < arguments.count && arguments[i] != ")" {
+                    if "({[".contains(arguments[i]) {
+                        i = balancedEnd(arguments, from: i)
+                    } else {
+                        outer.append(arguments[i])
+                        i += 1
+                    }
+                }
+                return outer.firstMatch(of: width) != nil
+            }
         }
     }
     /// Reads the modifier chain following a call whose opening `(` sits at `callOpen`.
@@ -391,6 +406,8 @@ import Testing
                 stack.append(")")
             } else if ch == "{" {
                 stack.append("}")
+            } else if ch == "[" {
+                stack.append("]")
             } else if ch == stack.last {
                 stack.removeLast()
             }

@@ -13,6 +13,7 @@ import SwiftUI
     let onAction: (RecipeAction) -> Void
     @State private var fontFailures = RecipeLabelFontFailures()
     @ScaledMetric(relativeTo: .title3) private var familyNameSize: CGFloat = 17
+    @Environment(\.editingTextScale) private var textScale
     @ScaledMetric(relativeTo: .caption) private var nativeNameSize: CGFloat = 12
 
     init(
@@ -40,9 +41,10 @@ import SwiftUI
                     }
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    faceName(state.face.family, size: familyNameSize, own: state.nameInOwnFace)
+                    faceName(state.face.family, size: familyNameSize * textScale, own: state.nameInOwnFace)
                     if let native = state.nativeName {
-                        faceName(native, size: nativeNameSize, own: state.nativeInOwnFace).foregroundStyle(.secondary)
+                        faceName(native, size: nativeNameSize * textScale, own: state.nativeInOwnFace).foregroundStyle(
+                            .secondary)
                     }
                 }
                 if let message = state.unavailableLine {

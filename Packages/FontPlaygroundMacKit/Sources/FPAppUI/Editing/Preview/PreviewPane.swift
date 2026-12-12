@@ -1,13 +1,23 @@
 import FPCore
 import SwiftUI
 
+struct PreviewSizeReadout: View {
+    let pointSize: Int
+    @ScaledMetric(relativeTo: .body) private var minWidth: CGFloat = 42
+    @Environment(\.editingTextScale) private var scale
+    var body: some View {
+        Text(PreviewText.sizeText(pointSize)).font(.scaledSystem(size: NSFont.systemFontSize * scale))
+            .monospacedDigit().fixedSize().frame(minWidth: minWidth * scale, alignment: .trailing)
+    }
+}
+
 public struct PreviewPane: View {
     @Bindable var model: AppModel
-    @ScaledMetric(relativeTo: .body) private var sizeReadoutMinWidth: CGFloat = 42
+    @Environment(\.editingTextScale) private var textScale
     public init(model: AppModel) { self.model = model }
     public var body: some View {
         let configuration = model.previewConfiguration
-        VStack(spacing: 10) {
+        VStack(spacing: textScale > 1 ? 6 : 10) {
             ViewThatFits(in: .horizontal) {
                 HStack {
                     heading; controls
@@ -56,7 +66,7 @@ public struct PreviewPane: View {
             if let note = model.missingNote(for: configuration) {
                 MissingNoteStrip(note: note, disabled: model.isBuilding) { model.openPicker(note.request) }
             }
-        }.padding(12)
+        }.padding(.horizontal, 12).padding(.vertical, textScale > 1 ? 8 : 12)
     }
     private var heading: some View {
         HStack {
@@ -83,8 +93,7 @@ public struct PreviewPane: View {
             )
             .frame(width: 140).accessibilityLabel(Text(PreviewText.sizeAccessibilityLabel)).accessibilityValue(
                 Text(PreviewText.sizeAccessibilityValue(model.previewPointSize)))
-            Text(PreviewText.sizeText(model.previewPointSize)).monospacedDigit().frame(
-                minWidth: sizeReadoutMinWidth, alignment: .trailing)
+            PreviewSizeReadout(pointSize: model.previewPointSize)
         }.fixedSize(horizontal: true, vertical: false)
     }
     private var samples: some View {

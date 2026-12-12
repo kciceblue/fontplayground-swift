@@ -3,7 +3,15 @@ import FPCore
 import Foundation
 import Observation
 
+enum EditingTextSize: Int, CaseIterable {
+    case standard = 100, larger = 125, large = 150, largest = 200
+    var scale: CGFloat { CGFloat(rawValue) / 100 }
+}
+
 @MainActor @Observable public final class SettingsStore {
+    var editingTextSize: EditingTextSize {
+        didSet { defaults.set(editingTextSize.rawValue, forKey: "editingTextSize") }
+    }
     public private(set) var value: AppSettings
     public private(set) var loadIssues: [SettingsIssue]
     public var inspectorPresented: Bool {
@@ -21,6 +29,7 @@ import Observation
     private let defaults: UserDefaults
     public init(defaults: UserDefaults, probe: any FileSystemProbe) {
         self.defaults = defaults
+        editingTextSize = EditingTextSize(rawValue: defaults.integer(forKey: "editingTextSize")) ?? .standard
         func bool(_ key: String) -> Bool {
             guard let n = defaults.object(forKey: key) as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else {
                 return false

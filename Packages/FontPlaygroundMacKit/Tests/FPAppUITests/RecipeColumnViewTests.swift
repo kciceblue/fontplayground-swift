@@ -75,30 +75,32 @@ import Testing
             return (bitmap, window.isVisible)
         }
 
-        _ = try render(RecipeColumn(model: defaultRig.model).environment(\.dynamicTypeSize, .large))
+        largeRig.model.settings.editingTextSize = .largest
+        _ = try render(RecipeColumn(model: defaultRig.model))
         let (largeBitmap, largeVisible) = try render(
-            RecipeColumn(model: largeRig.model).environment(\.dynamicTypeSize, .accessibility3))
+            RecipeColumn(model: largeRig.model).environment(
+                \.editingTextScale, largeRig.model.settings.editingTextSize.scale))
         #expect(!largeVisible && largeBitmap.pixelsWide > 0)
         #expect(Set(largeRig.renderer.calls).isSuperset(of: faces.map(\.key)))
         let defaultMax = try #require(defaultRig.renderer.requestedSizes.max())
         let largeMax = try #require(largeRig.renderer.requestedSizes.max())
         let defaultMin = try #require(defaultRig.renderer.requestedSizes.min())
         let largeMin = try #require(largeRig.renderer.requestedSizes.min())
-        #expect(largeMax > defaultMax, "Family name point size should scale at .accessibility3")
-        #expect(largeMin > defaultMin, "Native name point size should scale at .accessibility3")
+        #expect(largeMax == 2 * defaultMax)
+        #expect(largeMin == 2 * defaultMin)
 
         // Empty-state onboarding badges scale cleanly at .accessibility3 without clipping in a fixed circle.
         let emptyRig = try RecipeTestRig(); defer { emptyRig.cleanup() }
         let (emptyBitmap, emptyVisible) = try render(
-            RecipeColumn(model: emptyRig.model).environment(\.dynamicTypeSize, .accessibility3))
+            RecipeColumn(model: emptyRig.model).environment(\.editingTextScale, 2))
         #expect(!emptyVisible && emptyBitmap.pixelsWide > 0)
 
         let unconstrained = CGSize(width: CGFloat.infinity, height: .infinity)
         let defaultBadge = NSHostingController(
-            rootView: ScalableStepBadge(1, filled: true).environment(\.dynamicTypeSize, .large)
+            rootView: ScalableStepBadge(1, filled: true)
         ).sizeThatFits(in: unconstrained)
         let largeBadge = NSHostingController(
-            rootView: ScalableStepBadge(1, filled: true).environment(\.dynamicTypeSize, .accessibility3)
+            rootView: ScalableStepBadge(1, filled: true).environment(\.editingTextScale, 2)
         ).sizeThatFits(in: unconstrained)
         #expect(largeBadge.width > defaultBadge.width)
         #expect(largeBadge.height > defaultBadge.height)

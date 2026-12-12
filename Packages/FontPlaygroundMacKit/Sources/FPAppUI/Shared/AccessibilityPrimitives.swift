@@ -1,6 +1,18 @@
 import AppKit
 import SwiftUI
 
+// Native macOS may leave ScaledMetric unchanged. Keep the editing controls independently adjustable.
+private struct EditingTextScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 1
+}
+
+extension EnvironmentValues {
+    var editingTextScale: CGFloat {
+        get { self[EditingTextScaleKey.self] }
+        set { self[EditingTextScaleKey.self] = newValue }
+    }
+}
+
 public extension Font {
     /// Creates a system font from a point size that has already been scaled with `@ScaledMetric`.
     /// Prefer semantic text styles (`.body`, `.headline`, `.caption`) whenever a numeric point size is unnecessary.
@@ -13,6 +25,7 @@ public extension Font {
 @MainActor public struct ScalableStepBadge: View {
     let step: Int
     let filled: Bool
+    @Environment(\.editingTextScale) private var scale
     @ScaledMetric(relativeTo: .caption) private var minSize: CGFloat = 22
     @ScaledMetric(relativeTo: .caption) private var horizontalPadding: CGFloat = 6
 
@@ -23,11 +36,11 @@ public extension Font {
 
     public var body: some View {
         Text(verbatim: step.formatted(.number))
-            .font(.caption.weight(.semibold))
+            .font(.scaledSystem(size: NSFont.smallSystemFontSize * scale, weight: .semibold))
             .monospacedDigit()
             .foregroundStyle(filled ? Color.white : Color.secondary)
-            .padding(.horizontal, horizontalPadding)
-            .frame(minWidth: minSize, minHeight: minSize)
+            .padding(.horizontal, horizontalPadding * scale)
+            .frame(minWidth: minSize * scale, minHeight: minSize * scale)
             .background(Capsule().fill(filled ? Color.accentColor : .clear))
             .overlay(
                 Capsule().stroke(
@@ -94,6 +107,7 @@ public extension Font {
     @State private var fieldIdentity = 0
     @FocusState private var isFocused: Bool
     @ScaledMetric(relativeTo: .body) private var fieldMinWidth: CGFloat = 52
+    @Environment(\.editingTextScale) private var scale
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.locale) private var locale
 
@@ -123,7 +137,11 @@ public extension Font {
             HStack(spacing: 4) {
                 TextField(title, text: $fieldState.draft)
                     .labelsHidden()
-                    .frame(minWidth: fieldMinWidth, idealWidth: fieldMinWidth, maxWidth: fieldMinWidth * 1.5)
+                    .font(.scaledSystem(size: NSFont.systemFontSize * scale))
+                    .frame(
+                        minWidth: fieldMinWidth * scale, idealWidth: fieldMinWidth * scale,
+                        maxWidth: fieldMinWidth * scale * 1.5
+                    )
                     .id(fieldIdentity)
                     .focused($isFocused)
                     .onSubmit { commit() }
@@ -131,7 +149,8 @@ public extension Font {
                     .onChange(of: isFocused) { _, focused in if !focused { commit() } }
                     .accessibilityLabel(accessibilityLabel)
                     .accessibilityHint(SizePercentText.rangeAccessibilityHint)
-                Text(SizePercentText.percentSuffix).accessibilityHidden(true)
+                Text(SizePercentText.percentSuffix).font(.scaledSystem(size: NSFont.systemFontSize * scale))
+                    .accessibilityHidden(true)
                 Stepper(
                     title,
                     value: Binding(
