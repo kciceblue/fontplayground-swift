@@ -641,6 +641,8 @@ def repair_bounds_and_maxp(font: TTFont) -> None:
                 return info
             n_contours, hdr_x_min, hdr_y_min, hdr_x_max, hdr_y_max = unpack_header(data)
             if n_contours == 0:
+                # A recalculating save discards empty records, including any stale header bounds.
+                g.data = b""
                 info = (0, None, 0, 0, 0, 0)
                 resolved[name] = info
                 return info

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import statistics
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -631,6 +632,21 @@ def test_repair_bounds_and_maxp_transformed_point_matched_nested_and_empty_compo
     assert _maxp_snapshot(out)["maxComponentDepth"] == 2
 
 
+def test_repair_normalizes_nonempty_zero_contour_record(tmp_path: Path) -> None:
+    import struct
+
+    src = build_font(tmp_path / "empty-record.ttf", "Empty", "Regular", cps("ab"))
+    name = glyph_name(ord("b"))
+    with TTFont(src, recalcBBoxes=False) as font:
+        glyph = font["glyf"].glyphs[name]
+        glyph.data = struct.pack(">hhhhhH", 0, 400, 500, -100, -200, 0)
+        repair_bounds_and_maxp(font)
+        assert glyph.data == b""
+        font.save(tmp_path / "empty-normalized.ttf")
+    with TTFont(tmp_path / "empty-normalized.ttf") as saved:
+        assert saved["glyf"][name].numberOfContours == 0
+
+
 def test_repair_rejects_truncated_repeated_deltas(tmp_path: Path) -> None:
     import struct
 
@@ -702,33 +718,28 @@ def test_repair_bounds_and_maxp_5699_glyph_fixture_final_save_speedup_and_parity
     codepoints = set(p.source)
 
     fast_out = tmp_path / "merged_fast.ttf"
-    merged_fast = M.merge_fonts(paths)
-    try:
-        assert merged_fast.recalcBBoxes is False
-        M.final_subset(merged_fast, codepoints)
-        raw_before = sum(1 for g in merged_fast["glyf"].glyphs.values() if hasattr(g, "data"))
-        assert raw_before > 5000
-
-        t0 = time.perf_counter()
-        repair_bounds_and_maxp(merged_fast)
-        merged_fast.save(str(fast_out))
-        fast_elapsed = time.perf_counter() - t0
-
-        raw_after = sum(1 for g in merged_fast["glyf"].glyphs.values() if hasattr(g, "data"))
-        assert raw_after == raw_before
-    finally:
-        merged_fast.close()
-
     slow_out = tmp_path / "merged_slow.ttf"
-    merged_slow = M.merge_fonts(paths)
-    try:
-        merged_slow.recalcBBoxes = True
-        M.final_subset(merged_slow, codepoints)
-        t0 = time.perf_counter()
-        merged_slow.save(str(slow_out))
-        slow_elapsed = time.perf_counter() - t0
-    finally:
-        merged_slow.close()
+
+    def measure(recalc: bool, output: Path) -> float:
+        with M.merge_fonts(paths) as merged:
+            assert merged.recalcBBoxes is False
+            merged.recalcBBoxes = recalc
+            M.final_subset(merged, codepoints)
+            glyphs = merged["glyf"].glyphs
+            raw_before = sum(hasattr(g, "data") for g in glyphs.values())
+            assert raw_before > 5000
+            # Process CPU time excludes scheduling delays while CI also compiles Swift.
+            start = time.process_time()
+            if not recalc:
+                repair_bounds_and_maxp(merged)
+            merged.save(output)
+            elapsed = time.process_time() - start
+            if not recalc:
+                assert sum(hasattr(g, "data") for g in glyphs.values()) == raw_before
+            return elapsed
+
+    pairs = [(measure(False, fast_out), measure(True, slow_out)) for _ in range(3)]
+    fast_elapsed, slow_elapsed = (statistics.median(samples) for samples in zip(*pairs, strict=True))
 
     assert fast_elapsed < slow_elapsed, (
         f"expected repair+save ({fast_elapsed:.3f}s) < recalc save ({slow_elapsed:.3f}s)"
