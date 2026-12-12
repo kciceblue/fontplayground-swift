@@ -31,7 +31,6 @@ public actor CatalogStore: FontCataloging {
                 let outcome = statPath(path)
                 if case .regular(let stamp) = outcome {
                     registryIdentities[path] = .found(stamp.identity)
-                    registryIssues.removeValue(forKey: key)
                 } else {
                     if path == removing {
                         registryIssues.removeValue(forKey: key)
@@ -47,6 +46,16 @@ public actor CatalogStore: FontCataloging {
             }
         }
         mutating func reconcileRegistrations() {
+            // A recovered path is still missing from this snapshot until we have its
+            // record. A new stat alone cannot supply the helper's result.
+            if !registryIssues.isEmpty {
+                let represented = Set(files.map(\.stamp.identity))
+                registryIssues = registryIssues.filter { key, _ in
+                    let path = String(decoding: key, as: UTF8.self)
+                    guard let identity = registryIdentities[path]?.identity else { return true }
+                    return !represented.contains(identity)
+                }
+            }
             // PostScript names belong to the current identity at each registry path, even
             // when the installed file or a surviving hard link has another spelling.
             var names: [DiscoveredFileStamp.Identity: Set<String>] = [:]
@@ -106,6 +115,7 @@ public actor CatalogStore: FontCataloging {
     }
     private var subscribers: [UUID: AsyncStream<CatalogSnapshot>.Continuation] = [:]
     private var active: Task<Void, Never>?
+    private var applyingNote = false
     private var activeWaiters: [UUID: CheckedContinuation<CatalogSnapshot, any Error>] = [:]
     private var queuedWaiters: [UUID: CheckedContinuation<CatalogSnapshot, any Error>] = [:]
     private var queuedMode: RefreshMode?
@@ -206,11 +216,12 @@ public actor CatalogStore: FontCataloging {
     /// Cancels the running refresh and returns once it has wound down, so its helper process has stopped (NATIVE-7).
     public func cancelRefresh() async {
         guard let running = active else { return }
-        running.cancel()
+        // A note owns the same serialization slot, but is an independent installation.
+        if !applyingNote { running.cancel() }
         for waiter in activeWaiters.values { waiter.resume(throwing: CancellationError()) }
         for waiter in queuedWaiters.values { waiter.resume(throwing: CancellationError()) }
         activeWaiters = [:]; queuedWaiters = [:]; queuedMode = nil
-        await running.value
+        if !applyingNote { await running.value }
     }
     func setBeforeCacheRename(_ hook: (@Sendable (URL) throws -> Void)?) {
         beforeCacheRename = hook
@@ -430,21 +441,33 @@ public actor CatalogStore: FontCataloging {
         let paths = Set(removed.map(\.path))
         var aliases: [String] = []
         var survivors: [DiscoveredFile] = []
+        var reserved = Set(working.files.map(\.path)).subtracting(paths)
+        if identity != nil { reserved.insert(path) }
         for old in removed {
             var surviving: [(String, DiscoveredFileStamp)] = []
-            for candidate in [old.path] + old.alternatePaths where !candidate.utf8.elementsEqual(path.utf8) {
+            for candidate in old.orderedPaths {
+                if candidate.utf8.elementsEqual(path.utf8) {
+                    if identity != nil { aliases.append(candidate) }
+                    continue
+                }
                 guard case .regular(let stamp) = statPath(candidate) else { continue }
                 if stamp.identity == identity {
                     aliases.append(candidate)
                 } else if stamp.identity == old.stamp.identity {
+                    guard !reserved.contains(candidate) else {
+                        let issue = FontDiscovery.discoveryFailure(candidate, status: -1, errno: EEXIST)
+                        if !working.folderIssues.contains(issue) { working.folderIssues.append(issue) }
+                        continue
+                    }
                     surviving.append((candidate, stamp))
                 }
             }
             guard let (spelling, stamp) = surviving.first, old.stamp.identity != identity else { continue }
+            reserved.insert(spelling)
             var survivor = old
             survivor.path = spelling
             survivor.stamp = stamp
-            survivor.alternatePaths = surviving.dropFirst().map(\.0)
+            survivor.spellings = surviving.map(\.0)
             survivor.origin = .classify(
                 path: spelling,
                 isInsideUserFolder: DiscoveredFileStamp.inside(
@@ -478,8 +501,10 @@ public actor CatalogStore: FontCataloging {
     ) async -> Value {
         while let active { await active.value }
         return await withCheckedContinuation { continuation in
+            applyingNote = true
             active = Task {
                 let result = await update(self)
+                applyingNote = false
                 finish(.success(snapshot))
                 continuation.resume(returning: result)
             }
@@ -494,10 +519,10 @@ public actor CatalogStore: FontCataloging {
     private func applyInstall(_ fileURL: URL) async throws -> CatalogSnapshot {
         let path = fileURL.standardizedFileURL.path
         guard let stamp = DiscoveredFileStamp(path) else { throw CocoaError(.fileNoSuchFile) }
-        if working.files.contains(where: {
-            $0.path == path && !$0.path.utf8.elementsEqual(path.utf8) && $0.stamp.identity != stamp.identity
-        }) {
-            throw CocoaError(.fileWriteFileExists)
+        for old in working.files where old.path == path && !old.path.utf8.elementsEqual(path.utf8) {
+            if let live = statPath(old.path).stamp, live.identity != stamp.identity {
+                throw CocoaError(.fileWriteFileExists)
+            }
         }
         try await loadCache()
         var file = DiscoveredFile(
@@ -519,14 +544,14 @@ public actor CatalogStore: FontCataloging {
         }
         // Discovery may retain a registry symlink instead of this path. Follow it again: a
         // symlink follows a replacement, whereas a hard link can still name the old file.
-        working.refreshIdentities(using: statPath)
         let replaced = working.files.filter { old in
             old.stamp.identity == stamp.identity || old.path == path
-                || working.registryIdentities[old.path]?.identity == stamp.identity
-                || (!old.alternatePaths.isEmpty && statPath(old.path).stamp?.identity == stamp.identity)
+                || statPath(old.path).stamp?.identity == stamp.identity
         }
-        file.alternatePaths = await removeRecords(replaced, replacing: path, identity: stamp.identity)
+        file.spellings = await removeRecords(replaced, replacing: path, identity: stamp.identity)
+        if !file.spellings.contains(where: { $0.utf8.elementsEqual(path.utf8) }) { file.spellings.append(path) }
         working.files.append(file); merge(result)
+        working.refreshIdentities(using: statPath)
         working.reconcileRegistrations()
         working.menuVisible.formUnion((result.faces[path] ?? []).compactMap(\.postscriptName))
         publish(buildSnapshot(complete: true, activity: .idle))
@@ -540,11 +565,11 @@ public actor CatalogStore: FontCataloging {
         let path = fileURL.standardizedFileURL.path, identity = DiscoveredFileStamp(fileURL.path)?.identity
         let removed = working.files.filter { old in
             old.path.utf8.elementsEqual(path.utf8) || old.stamp.identity == identity
-                || (old.alternatePaths.contains(path) && statPath(old.path).stamp == nil)
+                || (old.orderedPaths.contains(path) && statPath(old.path).stamp == nil)
         }
-        working.refreshIdentities(using: statPath, removing: path)
         _ = await removeRecords(removed, replacing: path, identity: identity)
-        cache?.removeValues(forKeys: [path])
+        if !working.files.contains(where: { $0.path == path }) { cache?.removeValues(forKeys: [path]) }
+        working.refreshIdentities(using: statPath, removing: path)
         working.reconcileRegistrations()
         publish(buildSnapshot(complete: snapshot.isComplete, activity: .idle))
         if cache?.isDirty == true { saveCache() }

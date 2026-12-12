@@ -39,7 +39,9 @@ struct DiscoveredFile: Hashable, Sendable {
     var origin: FaceOrigin
     var stamp: DiscoveredFileStamp
     var registeredPostscriptNames: [String]
-    var alternatePaths: [String] = []
+    // Independent of the current winner, which noteInstalled can change repeatedly.
+    var spellings: [String] = []
+    var orderedPaths: [String] { spellings.isEmpty ? [path] : spellings }
 }
 struct DiscoveryResult: Sendable {
     var files: [DiscoveredFile] = []
@@ -107,10 +109,8 @@ struct FontDiscovery: Sendable {
             }
             if candidate.registered { registeredIDs.insert(stamp.identity) }
             if let index = positions[stamp.identity] {
-                if !result.files[index].path.utf8.elementsEqual(path.utf8),
-                    !result.files[index].alternatePaths.contains(where: { $0.utf8.elementsEqual(path.utf8) })
-                {
-                    result.files[index].alternatePaths.append(path)
+                if !result.files[index].spellings.contains(where: { $0.utf8.elementsEqual(path.utf8) }) {
+                    result.files[index].spellings.append(path)
                 }
                 var seen = Set(result.files[index].registeredPostscriptNames)
                 result.files[index].registeredPostscriptNames += candidate.names.filter { seen.insert($0).inserted }
@@ -138,7 +138,7 @@ struct FontDiscovery: Sendable {
                     path: path,
                     origin: .classify(
                         path: path, isInsideUserFolder: user, isRegistered: registeredIDs.contains(stamp.identity)),
-                    stamp: stamp, registeredPostscriptNames: candidate.names))
+                    stamp: stamp, registeredPostscriptNames: candidate.names, spellings: [path]))
         }
         var registryIdentities = RegistryIdentities()
         let registryPaths = snapshot.registeredFontFiles.map(\.path) + snapshot.registeredFaces.compactMap(\.path)

@@ -665,6 +665,86 @@ struct CatalogStoreTests {
         #expect(await store.refreshCount == 2)
     }
 
+    @Test func cancellingRefreshDoesNotCancelAnInstallationScan() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf")
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let install = Task { try await store.noteInstalled(file) }
+        try await eventually { await f.engine.calls.count == 1 }
+        let queued = Task { try await store.refresh(.incremental) }
+        try await eventually { await store.queuedRefreshCount == 1 }
+        await store.cancelRefresh()
+        await f.engine.release()
+        await #expect(throws: CancellationError.self) { try await queued.value }
+        let result = try await install.value
+        #expect(result.faces.map(\.path) == [file.path])
+        #expect(result.counts.unreadableFiles == 0)
+    }
+
+    @Test func recoveredRegistryFileIsReportedUntilScanned() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        _ = try f.stub("A.ttf")
+        let later = f.fonts.appendingPathComponent("B.ttf")
+        f.registry.files = [.init(path: later.path, postscriptNames: ["Stub-B"])]
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let refresh = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        _ = try f.stub("B.ttf")
+        await f.engine.release()
+        let first = try await refresh.value
+        #expect(first.counts.unreadableFiles == 1 && first.face(postscriptName: "Stub-B") == nil)
+        let installed = try await store.noteInstalled(later)
+        #expect(installed.counts.unreadableFiles == 0 && installed.face(postscriptName: "Stub-B") != nil)
+    }
+
+    @Test func normalizationEquivalentInstallAndRemovalConsultTheLiveFile() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("Café.ttf")
+        let other =
+            file.path.utf8.elementsEqual(file.path.precomposedStringWithCanonicalMapping.utf8)
+            ? file.path.decomposedStringWithCanonicalMapping : file.path.precomposedStringWithCanonicalMapping
+        f.registry.files = [.init(path: other, postscriptNames: [])]
+        let store = await f.store()
+        let first = try await store.refresh(.full)
+        #expect(first.counts.files == 1)
+        try Data([0, 1, 0, 0, 3]).write(to: file, options: .atomic)
+        let installed = try await store.noteInstalled(file)
+        #expect(installed.faces.count == 1 && installed.faces.first?.size == 5)
+        _ = try await store.refresh(.full)
+        try FileManager.default.removeItem(at: file)
+        let removed = await store.noteRemoved(file)
+        #expect(removed.faces.isEmpty && removed.counts.files == 0)
+    }
+
+    @Test func successiveInstallationsKeepOriginalAliasOrderAndRevalidateAfterScan() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = f.fonts.appendingPathComponent("B.ttf"),
+            c = f.fonts.appendingPathComponent("C.ttf")
+        try FileManager.default.linkItem(at: a, to: b)
+        try FileManager.default.linkItem(at: a, to: c)
+        let registryAlias = f.root.appendingPathComponent("Registered.ttf")
+        try FileManager.default.createSymbolicLink(at: registryAlias, withDestinationURL: a)
+        f.registry.files = [.init(path: a.path, postscriptNames: ["Stub-A"])]
+        f.registry.faces = [.init(postscriptName: "Stub-A", path: registryAlias.path, priority: 1, enabled: false)]
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        _ = try await store.noteInstalled(b)
+        _ = try await store.noteInstalled(c)
+        try FileManager.default.removeItem(at: c)
+        await f.engine.resetCalls()
+        await f.engine.blockNextScan()
+        let note = Task { await store.noteRemoved(c) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try FileManager.default.removeItem(at: registryAlias)
+        await f.engine.release()
+        let removed = await note.value
+        #expect(removed.faces.map(\.path) == [a.path])
+        #expect(removed.counts.disabledFaces == 0 && removed.counts.disabledUnlocated == 1)
+        #expect(removed.counts.unreadableFiles == 1)
+    }
+
     @Test func registeredSurvivorsPrecedeLexicographicallyEarlierWalkedFiles() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let file = try f.stub("A.ttf")
