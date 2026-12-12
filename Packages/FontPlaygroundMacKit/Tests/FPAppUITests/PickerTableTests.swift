@@ -95,6 +95,23 @@ import Testing
         rig.coordinator.update(textScale: 2)
         #expect(rig.table.visibleRect.intersects(rig.table.rect(ofRow: 50)))
     }
+    @Test func enlargingTextKeepsTheVisibleReturnTargetOnScreen() {
+        let rig = PickerTableRig(model: F.model(catalog: (0..<40).map { F.make("Family \($0)") }))
+        defer { rig.cache.removeAll(); rig.window.close() }
+        rig.model.move(by: 8)
+        rig.coordinator.update()
+        let selected = rig.table.selectedRow
+        #expect(selected == 9)
+        #expect(rig.table.visibleRect.contains(rig.table.rect(ofRow: selected)))
+        for scale: CGFloat in [2, 1.25, 1] {
+            rig.coordinator.update(textScale: scale)
+            rig.draw()
+            #expect(rig.table.selectedRow == selected)
+            let row = rig.table.rect(ofRow: selected)
+            #expect(rig.table.visibleRect.minY <= row.minY && rig.table.visibleRect.maxY >= row.maxY)
+        }
+    }
+
     @Test func editingTextSizeScalesPickerRowsFontsAndPageNavigation() async throws {
         let faces = (0..<20).map { F.make("Family \($0)", names: ["测试黑体"]) }
         let renderer = RecipeTestRenderer()

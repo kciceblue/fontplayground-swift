@@ -77,8 +77,10 @@ struct FontListView: NSViewRepresentable {
             // The user may be inspecting a different part of the list from the selection.
             // Preserve the top row and the fraction already scrolled through it.
             var anchor: (row: Int, fraction: CGFloat)?
+            var selectionWasVisible = false
             if resizing && !changed && !selectionChanged {
                 let visible = table.visibleRect
+                if let current { selectionWasVisible = visible.intersects(table.rect(ofRow: current)) }
                 let first = table.rows(in: visible).location
                 if previousRows.indices.contains(first) {
                     let bounds = table.rect(ofRow: first)
@@ -98,13 +100,17 @@ struct FontListView: NSViewRepresentable {
             }
             if let current {
                 table.selectRowIndexes(IndexSet(integer: current), byExtendingSelection: false)
-                if changed || selectionChanged { table.scrollRowToVisible(current) }
             } else {
                 table.deselectAll(nil)
             }
             if let anchor {
                 let bounds = table.rect(ofRow: anchor.row)
                 table.scroll(NSPoint(x: table.visibleRect.minX, y: bounds.minY + anchor.fraction * bounds.height))
+            }
+            // Keep a previously visible Return target on screen, but don't jump to an
+            // offscreen selection when the user is reading another part of the list.
+            if let current, changed || selectionChanged || selectionWasVisible {
+                table.scrollRowToVisible(current)
             }
             synchronizing = false
             prefetch()
