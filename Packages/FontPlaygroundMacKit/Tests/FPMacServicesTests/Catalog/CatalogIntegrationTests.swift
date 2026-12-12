@@ -1,3 +1,4 @@
+import CoreText
 import Darwin
 import FPCore
 import FPEngineClient
@@ -143,5 +144,86 @@ extension InstallationIntegration {
                 #expect(snapshot.annotations[times.key]?.hiddenFromMenus == true)
             }
         }
+        @Test(.enabled(if: TestEnv.appleFonts)) func coreTextRefreshRunsSingleEnumerationAndStatPass() async throws {
+            let f = try CatalogFixture(); defer { f.cleanup() }
+            var configuration = CatalogConfiguration.standard()
+            configuration.cacheDirectory = f.cache
+            configuration.changeDebounce = .milliseconds(50)
+            let registryCounter = CoreTextBenchmarkCounter()
+            let registry = CoreTextFontRegistry(hooks: registryCounter.hooks)
+            let center = NotificationCenter()
+            let name = Notification.Name(kCTFontManagerRegisteredFontsChangedNotification as String)
+            let store = CatalogStore(
+                engine: f.engine, registry: registry, configuration: configuration, notificationCenters: [center])
+            _ = try await store.refresh(.incremental)
+
+            registryCounter.reset()
+            let fallbackCounter = CoreTextFallbackCounter()
+            await store.setFallbackResolveIdentity { fallbackCounter.resolve($0) }
+            let warmStart = ContinuousClock.now
+            let warmSnapshot = try await store.refresh(.incremental)
+            let warmElapsed = warmStart.duration(to: .now)
+            #expect(!warmSnapshot.faces.isEmpty)
+            #expect(registryCounter.availableFontURLs == 1)
+            #expect(registryCounter.availableCollections == [true])
+            #expect(registryCounter.availablePostScriptNames == 1)
+            #expect(fallbackCounter.total == 0)
+
+            let family = "FPBench" + TestEnv.tag()
+            let extraURL = try FixtureFonts.build([.init(file: "Bench.ttf", family: family)], in: f.fonts)[0]
+            try ProcessScopeFonts.register(extraURL)
+            defer { ProcessScopeFonts.unregister(extraURL) }
+            registryCounter.reset()
+            await store.startObservingSystemChanges()
+            let changeStart = ContinuousClock.now
+            center.post(name: name, object: nil)
+            try await eventually(timeout: .seconds(5)) { await store.refreshCount == 3 }
+            let changeElapsed = changeStart.duration(to: .now)
+            await store.stopObservingSystemChanges()
+
+            print(
+                "CoreText catalog benchmark (files=\(warmSnapshot.counts.files)): "
+                    + "warm=\(warmElapsed), systemChange=\(changeElapsed)"
+            )
+            #expect(registryCounter.availableFontURLs == 1)
+            #expect(registryCounter.availableCollections == [true])
+            #expect(registryCounter.availablePostScriptNames == 1)
+            #expect(fallbackCounter.total == 0)
+        }
+    }
+}
+
+private final class CoreTextBenchmarkCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _availableFontURLs = 0
+    private var _availableCollections: [Bool] = []
+    private var _availablePostScriptNames = 0
+    var availableFontURLs: Int { lock.withLock { _availableFontURLs } }
+    var availableCollections: [Bool] { lock.withLock { _availableCollections } }
+    var availablePostScriptNames: Int { lock.withLock { _availablePostScriptNames } }
+    func reset() {
+        lock.withLock {
+            _availableFontURLs = 0
+            _availableCollections = []
+            _availablePostScriptNames = 0
+        }
+    }
+    var hooks: CoreTextFontRegistry.Hooks {
+        CoreTextFontRegistry.Hooks(
+            onCopyAvailableFontURLs: { [self] in lock.withLock { _availableFontURLs += 1 } },
+            onCreateAvailableCollection: { [self] includeDisabled in
+                lock.withLock { _availableCollections.append(includeDisabled) }
+            },
+            onCopyAvailablePostScriptNames: { [self] in lock.withLock { _availablePostScriptNames += 1 } })
+    }
+}
+
+private final class CoreTextFallbackCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    var total: Int { lock.withLock { calls } }
+    func resolve(_ path: String) -> DiscoveredFileStamp.Identity? {
+        lock.withLock { calls += 1 }
+        return DiscoveredFileStamp(path)?.identity
     }
 }

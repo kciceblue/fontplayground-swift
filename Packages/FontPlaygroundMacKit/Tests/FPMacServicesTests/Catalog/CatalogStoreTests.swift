@@ -1,3 +1,4 @@
+import CoreText
 import Darwin
 import FPCore
 import FPEngineClient
@@ -27,7 +28,8 @@ struct CatalogStoreTests {
         let fractions = intermediate.compactMap {
             if case .refreshing(let p) = $0.1.activity { return p.fraction }; return nil
         }
-        #expect(fractions == fractions.sorted()); #expect(fractions.last == 1)
+        #expect(fractions == fractions.sorted()); #expect(fractions.allSatisfy { $0 < 1 })
+        #expect((fractions.last ?? 0) > 0)
         #expect(intermediate.allSatisfy { !$0.1.isComplete })
         for (a, b) in zip(intermediate, intermediate.dropFirst()) {
             #expect(a.0.duration(to: b.0) >= .milliseconds(18))
@@ -47,7 +49,8 @@ struct CatalogStoreTests {
         try await eventually { await log.values.last?.1.isComplete == true }
         #expect(snapshot.faces.count == 7);
         #expect(snapshot.issues == [.unreadable(path: broken, code: "io_error", message: "broken")])
-        #expect(await log.values.contains { $0.1.activity == .refreshing(.init(filesDone: 7, filesTotal: 7)) })
+        #expect(await log.values.contains { $0.1.activity == .refreshing(.init(filesDone: 0, filesTotal: 7)) })
+        #expect(await !log.values.contains { $0.1.activity == .refreshing(.init(filesDone: 7, filesTotal: 7)) })
     }
     @Test func helperFailuresAreIsolated() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
@@ -487,6 +490,121 @@ struct CatalogStoreTests {
         let snapshot = await store.currentSnapshot()
         #expect(!snapshot.isComplete && snapshot.activity == .idle)
         #expect(snapshot.faces.count == 2 && snapshot.facesRevision == 1)
+    }
+    @Test func finalBatchCompletesWithoutSleepAndBuildsSnapshotOnce() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        for i in 0..<5 { _ = try f.stub("F\(i).ttf") }
+        var config = f.configuration
+        config.publishInterval = .seconds(5)
+        let store = await f.store(config: config)
+        let start = ContinuousClock.now
+        let snapshot = try await store.refresh(.incremental)
+        let elapsed = start.duration(to: .now)
+        #expect(snapshot.faces.count == 5 && snapshot.isComplete)
+        #expect(elapsed < .seconds(1))
+        #expect(await store.snapshotBuildCount == 1)
+    }
+    @Test func cachedRegistryIdentitiesAvoidFallbackStatsAcrossOperations() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let missingPath = f.root.appendingPathComponent("missing.ttf").path
+        f.registry.files = [
+            .init(path: a.path, postscriptNames: ["Stub-A"]),
+            .init(path: b.path, postscriptNames: ["Stub-B"]),
+        ]
+        f.registry.faces = [
+            .init(postscriptName: "Stub-A", path: a.path, priority: 100, enabled: true),
+            .init(postscriptName: "Stub-B", path: b.path, priority: 100, enabled: false),
+            .init(postscriptName: "Missing", path: missingPath, priority: 100, enabled: false),
+        ]
+        let fallbackCounter = StoreFallbackCounter()
+        let store = await f.store()
+        await store.setFallbackResolveIdentity { path in fallbackCounter.resolve(path) }
+        let snapshot = try await store.refresh(.incremental)
+        #expect(snapshot.faces.count == 2)
+        #expect(snapshot.counts.disabledFaces == 1)
+        #expect(fallbackCounter.total == 0)
+
+        let c = try f.stub("C.ttf")
+        _ = try await store.noteInstalled(c)
+        _ = await store.noteRemoved(c)
+        #expect(fallbackCounter.total == 0)
+    }
+    @Test func benchmarkWarmIncrementalAndSystemChangeRefreshes() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        var files: [URL] = []
+        for i in 0..<120 { files.append(try f.stub(String(format: "%03d.ttf", i))) }
+        f.registry.files = files.map {
+            .init(path: $0.path, postscriptNames: ["Stub-\($0.deletingPathExtension().lastPathComponent)"])
+        }
+        f.registry.faces = files.map {
+            .init(
+                postscriptName: "Stub-\($0.deletingPathExtension().lastPathComponent)", path: $0.path, priority: 100,
+                enabled: true)
+        }
+        var config = f.configuration
+        config.changeDebounce = .milliseconds(40)
+        let center = NotificationCenter()
+        let name = Notification.Name(kCTFontManagerRegisteredFontsChangedNotification as String)
+        let store = CatalogStore(
+            engine: f.engine, registry: f.registry, configuration: config, notificationCenters: [center])
+        await store.setExtraFolders([f.fonts])
+        _ = try await store.refresh(.incremental)
+
+        let statCounter = StoreStatCounter()
+        let fallbackCounter = StoreFallbackCounter()
+        await store.setStatPath { statCounter.stat($0) }
+        await store.setFallbackResolveIdentity { fallbackCounter.resolve($0) }
+        f.registry.resetCalls()
+
+        let warmStart = ContinuousClock.now
+        let warm = try await store.refresh(.incremental)
+        let warmElapsed = warmStart.duration(to: .now)
+        #expect(warm.faces.count == 120)
+        #expect(f.registry.calls == ["files", "faces", "menu"])
+        #expect(fallbackCounter.total == 0)
+        for file in files { #expect(statCounter.count(for: file.path) == 1) }
+
+        statCounter.reset()
+        f.registry.resetCalls()
+        let added = try f.stub("added.ttf")
+        f.registry.files.append(.init(path: added.path, postscriptNames: ["Stub-added"]))
+        f.registry.faces.append(.init(postscriptName: "Stub-added", path: added.path, priority: 100, enabled: true))
+        await store.startObservingSystemChanges()
+        let changeStart = ContinuousClock.now
+        center.post(name: name, object: nil)
+        try await eventually(timeout: .seconds(2)) { await store.currentSnapshot().faces.count == 121 }
+        let changeElapsed = changeStart.duration(to: .now)
+        await store.stopObservingSystemChanges()
+
+        print(
+            "Catalog benchmark (120 faces): warm=\(warmElapsed), systemChange=\(changeElapsed), "
+                + "registryCalls=\(f.registry.calls.count), builderFallbackStats=\(fallbackCounter.total)"
+        )
+        #expect(f.registry.calls == ["files", "faces", "menu"])
+        #expect(fallbackCounter.total == 0)
+        for file in files + [added] { #expect(statCounter.count(for: file.path) == 1) }
+    }
+}
+
+private final class StoreStatCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    func stat(_ path: String) -> PathStatResult {
+        lock.withLock { counts[path, default: 0] += 1 }
+        return FolderWalker.defaultStat(path)
+    }
+    func count(for path: String) -> Int { lock.withLock { counts[path] ?? 0 } }
+    func reset() { lock.withLock { counts = [:] } }
+}
+
+private final class StoreFallbackCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    var total: Int { lock.withLock { calls } }
+    func resolve(_ path: String) -> DiscoveredFileStamp.Identity? {
+        lock.withLock { calls += 1 }
+        return DiscoveredFileStamp(path)?.identity
     }
 }
 

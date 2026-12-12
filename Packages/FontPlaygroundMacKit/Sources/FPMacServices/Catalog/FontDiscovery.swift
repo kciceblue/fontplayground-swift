@@ -1,6 +1,31 @@
+import CryptoKit
 import Darwin
 import Foundation
 
+enum CachedFileIdentity: Hashable, Sendable {
+    case found(DiscoveredFileStamp.Identity)
+    case missing
+    var identity: DiscoveredFileStamp.Identity? {
+        switch self {
+        case .found(let value): value
+        case .missing: nil
+        }
+    }
+}
+final class PathStatCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private let statPath: FolderWalker.StatFunction
+    private var entries: [String: PathStatResult] = [:]
+    init(statPath: @escaping FolderWalker.StatFunction = FolderWalker.defaultStat) {
+        self.statPath = statPath
+    }
+    func stat(_ path: String) -> PathStatResult {
+        if let cached = lock.withLock({ entries[path] }) { return cached }
+        let value = statPath(path)
+        lock.withLock { entries[path] = value }
+        return value
+    }
+}
 struct DiscoveredFile: Hashable, Sendable {
     var path: String
     var origin: FaceOrigin
@@ -13,59 +38,104 @@ struct DiscoveryResult: Sendable {
     var issues: [CatalogIssue] = []
     var registeredFaces: [RegisteredFaceInfo] = []
     var menuVisible: Set<String> = []
+    var registryIdentities: [String: CachedFileIdentity] = [:]
+    var changeFingerprint: String = ""
 }
 struct FontDiscovery: Sendable {
     let registry: any SystemFontRegistry
     let configuration: CatalogConfiguration
-    func discover(extraFolders: [URL]) -> DiscoveryResult {
-        let registered = registry.registeredFontFiles()
-        let faces = registry.registeredFaces(includeDisabled: true)
-        var result = DiscoveryResult(registeredFaces: faces, menuVisible: registry.menuVisiblePostScriptNames())
-        var candidates: [(URL, [String])] = registered.map { (URL(fileURLWithPath: $0.path), $0.postscriptNames) }
-        candidates += faces.filter { !$0.enabled }.compactMap { face in face.path.map { (URL(fileURLWithPath: $0), []) }
+    var statPath: FolderWalker.StatFunction = FolderWalker.defaultStat
+    func discover(
+        extraFolders: [URL], registrySnapshot: RegistrySnapshot? = nil, statCache: PathStatCache? = nil
+    ) -> DiscoveryResult {
+        let snapshot = registrySnapshot ?? registry.registrySnapshot()
+        let cache = statCache ?? PathStatCache(statPath: statPath)
+        var result = DiscoveryResult(registeredFaces: snapshot.registeredFaces, menuVisible: snapshot.menuVisible)
+        var candidates: [(url: URL, names: [String], fromRegistry: Bool)] = snapshot.registeredFontFiles.map {
+            (URL(fileURLWithPath: $0.path), $0.postscriptNames, true)
         }
-        let registeredIDs = Set(candidates.compactMap { DiscoveredFileStamp($0.0.path)?.identity })
-        let walker = FolderWalker(homeDirectory: configuration.homeDirectory)
+        candidates += snapshot.registeredFaces.filter { !$0.enabled }.compactMap { face in
+            face.path.map { (URL(fileURLWithPath: $0), [], true) }
+        }
+        let walker = FolderWalker(homeDirectory: configuration.homeDirectory, statPath: { cache.stat($0) })
+        let allFolders = configuration.standardFolders + extraFolders
         for (folder, report) in configuration.standardFolders.map({ ($0, false) }) + extraFolders.map({ ($0, true) }) {
             let walked = walker.walk(folder, reportMissingRoot: report)
-            candidates += walked.files.map { ($0, []) }
+            candidates += walked.stampedFiles.map { ($0.url, [], false) }
             result.skipped += walked.skipped.map { ($0.url.path, $0.reason) }
             result.issues += walked.issues
         }
+        var registeredIDs: Set<DiscoveredFileStamp.Identity> = []
         var positions: [DiscoveredFileStamp.Identity: Int] = [:]
         var locations: [String: Bool] = [:]
         var failed: Set<String> = []
-        for (url, names) in candidates {
-            var statValue = stat()
-            let status = stat(url.path, &statValue), error = errno
-            guard status == 0, statValue.st_mode & S_IFMT == S_IFREG, let stamp = DiscoveredFileStamp(url.path) else {
+        for candidate in candidates {
+            let path = candidate.url.path
+            let outcome = cache.stat(path)
+            guard case .regular(let stamp) = outcome else {
                 // A listed path can vanish, lose access or stop being a file before this stat; a refresh must say
                 // so rather than prune its faces silently.
-                if failed.insert(url.path).inserted {
-                    result.issues.append(Self.discoveryFailure(url.path, status: status, errno: error))
+                if failed.insert(path).inserted {
+                    switch outcome {
+                    case .failed(let status, let error):
+                        result.issues.append(Self.discoveryFailure(path, status: status, errno: error))
+                    case .directory, .other:
+                        result.issues.append(Self.discoveryFailure(path, status: 0, errno: 0))
+                    case .regular:
+                        break
+                    }
                 }
                 continue
             }
+            if candidate.fromRegistry { registeredIDs.insert(stamp.identity) }
             if let index = positions[stamp.identity] {
                 var seen = Set(result.files[index].registeredPostscriptNames)
-                result.files[index].registeredPostscriptNames += names.filter { seen.insert($0).inserted }
+                result.files[index].registeredPostscriptNames += candidate.names.filter { seen.insert($0).inserted }
                 continue
             }
-            let parent = url.deletingLastPathComponent().path
-            let user = locations[parent] ?? DiscoveredFileStamp.inside(url, folder: configuration.userFontsFolder)
+            let parent = candidate.url.deletingLastPathComponent().path
+            let user =
+                locations[parent]
+                ?? DiscoveredFileStamp.inside(
+                    candidate.url, folder: configuration.userFontsFolder,
+                    resolveIdentity: { cache.stat($0).stamp?.identity })
             locations[parent] = user
             positions[stamp.identity] = result.files.count
             result.files.append(
                 .init(
-                    path: url.path,
+                    path: path,
                     origin: .classify(
-                        path: url.path, isInsideUserFolder: user, isRegistered: registeredIDs.contains(stamp.identity)),
-                    stamp: stamp, registeredPostscriptNames: names))
+                        path: path, isInsideUserFolder: user, isRegistered: registeredIDs.contains(stamp.identity)),
+                    stamp: stamp, registeredPostscriptNames: candidate.names))
         }
+        var registryIdentities: [String: CachedFileIdentity] = [:]
+        for face in snapshot.registeredFaces {
+            guard let path = face.path, registryIdentities[path] == nil else { continue }
+            if let identity = cache.stat(path).stamp?.identity {
+                registryIdentities[path] = .found(identity)
+            } else {
+                registryIdentities[path] = .missing
+            }
+        }
+        result.registryIdentities = registryIdentities
+        result.changeFingerprint = Self.computeFingerprint(
+            paths: snapshot.fingerprintPaths, disabledNames: snapshot.disabledNames, folders: allFolders,
+            stampForPath: { cache.stat($0).stamp })
         // Aliased roots may report the same skipped entry more than once.
         var skipped: Set<String> = []
         result.skipped = result.skipped.filter { skipped.insert($0.path + "|" + $0.reason.rawValue).inserted }
         return result
+    }
+    static func computeFingerprint(
+        paths: [String], disabledNames: [String], folders: [URL], stampForPath: (String) -> DiscoveredFileStamp?
+    ) -> String {
+        var lines = paths.sorted().map { path in
+            guard let stamp = stampForPath(path) else { return "\(path)|-1|-1" }
+            return "\(path)|\(stamp.size)|\(stamp.mtime)"
+        }
+        lines += folders.map { "\($0.path)|\(stampForPath($0.path)?.mtime ?? -1)" }
+        lines += disabledNames.sorted()
+        return SHA256.hash(data: Data(lines.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
     }
     static func discoveryFailure(_ path: String, status: Int32, errno error: Int32) -> CatalogIssue {
         if status != 0 && error == ENOENT {

@@ -1,4 +1,3 @@
-import CryptoKit
 import FPCore
 import FPEngineClient
 import Foundation
@@ -12,13 +11,25 @@ public actor CatalogStore: FontCataloging {
         var folderIssues: [CatalogIssue] = []
         var menuVisible: Set<String> = []
         var registeredFaces: [RegisteredFaceInfo] = []
-        func snapshot(complete: Bool, activity: CatalogActivity) -> CatalogSnapshot {
+        var registryIdentities: [String: CachedFileIdentity] = [:]
+        func snapshot(
+            complete: Bool, activity: CatalogActivity,
+            fallbackResolveIdentity: (String) -> DiscoveredFileStamp.Identity? = { DiscoveredFileStamp($0)?.identity }
+        ) -> CatalogSnapshot {
             CatalogBuilder.build(
                 files: files, faces: faces, errors: errors.mapValues { ($0.code, $0.message) },
                 skipped: skipped, folderIssues: folderIssues, menuVisible: menuVisible,
                 registeredFaces: registeredFaces,
-                generation: 0, isComplete: complete, activity: activity)
+                generation: 0, isComplete: complete, activity: activity,
+                resolveIdentity: { path in
+                    if let cached = registryIdentities[path] { return cached.identity }
+                    return fallbackResolveIdentity(path)
+                })
         }
+    }
+    private struct PrefetchedDiscovery: Sendable {
+        var snapshot: RegistrySnapshot
+        var statCache: PathStatCache
     }
     private struct BatchResult: Sendable {
         var files: [DiscoveredFile]
@@ -34,6 +45,10 @@ public actor CatalogStore: FontCataloging {
     private var working = Working()
     private var cache: CatalogCache?
     private var beforeCacheRename: (@Sendable (URL) throws -> Void)?
+    private var statPath: FolderWalker.StatFunction = FolderWalker.defaultStat
+    private var fallbackResolveIdentity: @Sendable (String) -> DiscoveredFileStamp.Identity? = {
+        DiscoveredFileStamp($0)?.identity
+    }
     private var subscribers: [UUID: AsyncStream<CatalogSnapshot>.Continuation] = [:]
     private var active: Task<Void, Never>?
     private var activeWaiters: [UUID: CheckedContinuation<CatalogSnapshot, any Error>] = [:]
@@ -67,7 +82,8 @@ public actor CatalogStore: FontCataloging {
     private func removeSubscriber(_ id: UUID) { subscribers.removeValue(forKey: id) }
     private func buildSnapshot(complete: Bool, activity: CatalogActivity) -> CatalogSnapshot {
         snapshotBuildCount += 1
-        return working.snapshot(complete: complete, activity: activity)
+        return working.snapshot(
+            complete: complete, activity: activity, fallbackResolveIdentity: fallbackResolveIdentity)
     }
     private func publish(_ value: CatalogSnapshot) {
         var value = value
@@ -89,13 +105,16 @@ public actor CatalogStore: FontCataloging {
         }
     }
     public func refresh(_ mode: RefreshMode) async throws -> CatalogSnapshot {
+        try await refresh(mode, prefetched: nil)
+    }
+    private func refresh(_ mode: RefreshMode, prefetched: PrefetchedDiscovery?) async throws -> CatalogSnapshot {
         let id = UUID()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
                 if active == nil {
                     activeWaiters[id] = continuation
-                    start(mode)
+                    start(mode, prefetched: prefetched)
                 } else {
                     queuedWaiters[id] = continuation
                     if queuedMode != .full { queuedMode = mode }
@@ -111,10 +130,12 @@ public actor CatalogStore: FontCataloging {
         // Review L2: a queued refresh nobody waits for any more must not start.
         if queuedWaiters.isEmpty { queuedMode = nil }
     }
-    private func start(_ mode: RefreshMode) {
+    private func start(_ mode: RefreshMode, prefetched: PrefetchedDiscovery? = nil) {
         active = Task {
             let result: Result<CatalogSnapshot, any Error>
-            do { result = .success(try await runRefresh(mode)) } catch { result = .failure(error) }
+            do { result = .success(try await runRefresh(mode, prefetched: prefetched)) } catch {
+                result = .failure(error)
+            }
             finish(result)
         }
     }
@@ -139,6 +160,10 @@ public actor CatalogStore: FontCataloging {
         beforeCacheRename = hook
         cache?.beforeRename = hook
     }
+    func setStatPath(_ hook: @escaping FolderWalker.StatFunction) { statPath = hook }
+    func setFallbackResolveIdentity(_ hook: @escaping @Sendable (String) -> DiscoveredFileStamp.Identity?) {
+        fallbackResolveIdentity = hook
+    }
     private func loadCache() async throws {
         if cache != nil { return }
         do {
@@ -161,19 +186,22 @@ public actor CatalogStore: FontCataloging {
             cache?.put(file, faces: batch.faces[file.path] ?? [], error: batch.errors[file.path])
         }
     }
-    private func runRefresh(_ mode: RefreshMode) async throws -> CatalogSnapshot {
+    private func runRefresh(
+        _ mode: RefreshMode, prefetched: PrefetchedDiscovery? = nil
+    ) async throws -> CatalogSnapshot {
         refreshCount += 1
         let previous = snapshot, oldWorking = working
         var oldCache = cache
         var completed: [DiscoveredFile] = []
         do {
             try await loadCache(); oldCache = cache; try Task.checkCancellation()
-            let fingerprint = changeFingerprint()
-            let discovery = FontDiscovery(registry: registry, configuration: configuration).discover(
-                extraFolders: folders)
+            let discovery = FontDiscovery(registry: registry, configuration: configuration, statPath: statPath)
+                .discover(
+                    extraFolders: folders, registrySnapshot: prefetched?.snapshot, statCache: prefetched?.statCache)
             working = Working(
                 files: [], skipped: discovery.skipped, folderIssues: discovery.issues,
-                menuVisible: discovery.menuVisible, registeredFaces: discovery.registeredFaces)
+                menuVisible: discovery.menuVisible, registeredFaces: discovery.registeredFaces,
+                registryIdentities: discovery.registryIdentities)
             var misses: [DiscoveredFile] = []
             for file in discovery.files {
                 if mode == .incremental, let hit = cache?.hit(file) {
@@ -222,11 +250,7 @@ public actor CatalogStore: FontCataloging {
                 while let result = try await group.next() {
                     try Task.checkCancellation()
                     merge(result); completed += result.files; done += result.files.count
-                    if done == misses.count || lastPublish.duration(to: .now) >= configuration.publishInterval {
-                        let elapsed = lastPublish.duration(to: .now)
-                        if elapsed < configuration.publishInterval {
-                            try await Task.sleep(for: configuration.publishInterval - elapsed)
-                        }
+                    if done < misses.count && lastPublish.duration(to: .now) >= configuration.publishInterval {
                         // Rows follow a running scan (ui/picker.py:33), so a tick carries the batches done so far.
                         publish(
                             buildSnapshot(
@@ -242,7 +266,7 @@ public actor CatalogStore: FontCataloging {
             cache?.prune(keeping: paths)
             publish(buildSnapshot(complete: true, activity: .idle))
             if cache?.isDirty == true { saveCache() }
-            lastFingerprint = fingerprint
+            lastFingerprint = discovery.changeFingerprint
             return snapshot
         } catch is CancellationError {
             // Keep the previous catalog visible and add only fully completed batches, but describe the system as this
@@ -251,6 +275,7 @@ public actor CatalogStore: FontCataloging {
             working = oldWorking
             working.skipped = partial.skipped; working.folderIssues = partial.folderIssues
             working.menuVisible = partial.menuVisible; working.registeredFaces = partial.registeredFaces
+            working.registryIdentities = partial.registryIdentities
             for file in completed {
                 working.files.removeAll { $0.path == file.path || $0.stamp.identity == file.stamp.identity }
                 working.files.append(file)
@@ -388,27 +413,16 @@ public actor CatalogStore: FontCataloging {
         }
     }
     private func refreshForChange(_ generation: Int) async {
-        guard generation == changeGeneration, changeFingerprint() != lastFingerprint else { return }
-        do { _ = try await refresh(.incremental) } catch {
+        guard generation == changeGeneration else { return }
+        let snapshot = registry.registrySnapshot()
+        let statCache = PathStatCache(statPath: statPath)
+        let fingerprint = FontDiscovery.computeFingerprint(
+            paths: snapshot.fingerprintPaths, disabledNames: snapshot.disabledNames,
+            folders: configuration.standardFolders + folders,
+            stampForPath: { statCache.stat($0).stamp })
+        guard fingerprint != lastFingerprint else { return }
+        do { _ = try await refresh(.incremental, prefetched: .init(snapshot: snapshot, statCache: statCache)) } catch {
             NSLog("Catalog refresh failed: %@", String(describing: error))
         }
-    }
-    private func changeFingerprint() -> String {
-        let paths: [String], disabled: [String]
-        if let coreText = registry as? CoreTextFontRegistry {
-            let value = coreText.fingerprintSnapshot(); paths = value.paths; disabled = value.disabledNames
-        } else {
-            paths = registry.registeredFontFiles().map(\.path)
-            disabled = registry.registeredFaces(includeDisabled: true).filter { !$0.enabled }.map(\.postscriptName)
-        }
-        var lines = paths.sorted().map { path in
-            guard let stamp = DiscoveredFileStamp(path) else { return "\(path)|-1|-1" }
-            return "\(path)|\(stamp.size)|\(stamp.mtime)"
-        }
-        lines += (configuration.standardFolders + folders).map {
-            "\($0.path)|\(DiscoveredFileStamp($0.path)?.mtime ?? -1)"
-        }
-        lines += disabled.sorted()
-        return SHA256.hash(data: Data(lines.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }

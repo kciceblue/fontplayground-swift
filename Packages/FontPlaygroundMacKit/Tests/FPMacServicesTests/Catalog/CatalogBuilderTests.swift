@@ -199,4 +199,45 @@ struct CatalogBuilderTests {
         #expect(snapshot.annotations[face.key]?.disabledInFontBook == false)
         #expect(snapshot.counts.disabledUnlocated == 1)
     }
+    @Test func buildUsesCachedRegistryIdentitiesWithoutFallbackStat() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let knownURL = try f.stub("Known.ttf")
+        let unknownURL = try f.stub("Unknown.ttf")
+        let missingPath = f.root.appendingPathComponent("Missing.ttf").path
+        let knownStamp = try #require(DiscoveredFileStamp(knownURL.path))
+        let unknownStamp = try #require(DiscoveredFileStamp(unknownURL.path))
+        let files = [
+            DiscoveredFile(
+                path: knownURL.path, origin: .user, stamp: knownStamp, registeredPostscriptNames: ["Known-Regular"]),
+            DiscoveredFile(
+                path: unknownURL.path, origin: .user, stamp: unknownStamp,
+                registeredPostscriptNames: ["Unknown-Regular"]),
+        ]
+        let knownFace = FakeEngine.face(knownURL.path, name: "Known-Regular")
+        let unknownFace = FakeEngine.face(unknownURL.path, name: "Unknown-Regular")
+        let cachedIdentities: [String: CachedFileIdentity] = [
+            knownURL.path: .found(knownStamp.identity),
+            missingPath: .missing,
+        ]
+        var fallbackCalls: [String: Int] = [:]
+        let snapshot = CatalogBuilder.build(
+            files: files, faces: [knownURL.path: [knownFace], unknownURL.path: [unknownFace]], errors: [:],
+            skipped: [], folderIssues: [], menuVisible: ["Known-Regular", "Unknown-Regular"],
+            registeredFaces: [
+                .init(postscriptName: "Known-Regular", path: knownURL.path, priority: 100, enabled: false),
+                .init(postscriptName: "Missing-Regular", path: missingPath, priority: 100, enabled: false),
+                .init(postscriptName: "Unknown-Regular", path: unknownURL.path, priority: 100, enabled: false),
+            ], generation: 1, isComplete: true, activity: .idle,
+            resolveIdentity: { path in
+                if let cached = cachedIdentities[path] { return cached.identity }
+                fallbackCalls[path, default: 0] += 1
+                return DiscoveredFileStamp(path)?.identity
+            })
+        #expect(fallbackCalls[knownURL.path] == nil)
+        #expect(fallbackCalls[missingPath] == nil)
+        #expect(fallbackCalls[unknownURL.path] == 1)
+        #expect(snapshot.annotations[knownFace.key]?.disabledInFontBook == true)
+        #expect(snapshot.annotations[unknownFace.key]?.disabledInFontBook == true)
+        #expect(snapshot.counts.disabledUnlocated == 1)
+    }
 }

@@ -47,5 +47,42 @@ extension InstallationIntegration {
                 #expect(!registry.registeredFontFiles().contains { InstallerFileStat($0.path)?.identity == identity })
             }
         }
+
+        @Test(.enabled(if: TestEnv.appleFonts)) func singlePassSnapshotMatchesIndividualQueries() {
+            let counts = RegistryHookCounter()
+            let registry = CoreTextFontRegistry(hooks: counts.hooks)
+            let snapshot = registry.snapshot()
+            #expect(counts.availableFontURLs == 1)
+            #expect(counts.availableCollections == [true])
+            #expect(counts.availablePostScriptNames == 1)
+
+            let expectedFiles = registry.registeredFontFiles()
+            let expectedFaces = registry.registeredFaces(includeDisabled: true)
+            let expectedMenu = registry.menuVisiblePostScriptNames()
+            let expectedFingerprint = registry.fingerprintSnapshot()
+            #expect(Set(snapshot.registeredFontFiles.map(\.path)) == Set(expectedFiles.map(\.path)))
+            #expect(Set(snapshot.registeredFaces) == Set(expectedFaces))
+            #expect(snapshot.menuVisible == expectedMenu)
+            #expect(Set(snapshot.fingerprintPaths) == Set(expectedFingerprint.paths))
+            #expect(snapshot.disabledNames.sorted() == expectedFingerprint.disabledNames.sorted())
+        }
+    }
+}
+
+private final class RegistryHookCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _availableFontURLs = 0
+    private var _availableCollections: [Bool] = []
+    private var _availablePostScriptNames = 0
+    var availableFontURLs: Int { lock.withLock { _availableFontURLs } }
+    var availableCollections: [Bool] { lock.withLock { _availableCollections } }
+    var availablePostScriptNames: Int { lock.withLock { _availablePostScriptNames } }
+    var hooks: CoreTextFontRegistry.Hooks {
+        CoreTextFontRegistry.Hooks(
+            onCopyAvailableFontURLs: { [self] in lock.withLock { _availableFontURLs += 1 } },
+            onCreateAvailableCollection: { [self] includeDisabled in
+                lock.withLock { _availableCollections.append(includeDisabled) }
+            },
+            onCopyAvailablePostScriptNames: { [self] in lock.withLock { _availablePostScriptNames += 1 } })
     }
 }

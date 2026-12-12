@@ -86,4 +86,46 @@ struct FontDiscoveryTests {
         #expect(snapshot.counts.skippedFiles == 5); #expect(snapshot.counts.unreadableFiles == 0)
         #expect(snapshot.counts.files == 0); #expect(await f.engine.calls.isEmpty)
     }
+    @Test func discoverStatsEachUniqueFontFileAtMostOnceAndPopulatesRegistryIdentities() throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let walkedAndRegistered = try f.stub("Shared.ttf")
+        let outside = try f.stub("outside/Activated.ttf", in: f.root)
+        let disabled = try f.stub("outside/Disabled.ttf", in: f.root)
+        let missingPath = f.root.appendingPathComponent("outside/Missing.ttf").path
+        f.registry.files = [
+            .init(path: walkedAndRegistered.path, postscriptNames: ["Shared-Regular"]),
+            .init(path: outside.path, postscriptNames: ["Activated-Regular"]),
+        ]
+        f.registry.faces = [
+            .init(postscriptName: "Shared-Regular", path: walkedAndRegistered.path, priority: 100, enabled: true),
+            .init(postscriptName: "Activated-Regular", path: outside.path, priority: 100, enabled: true),
+            .init(postscriptName: "Disabled-Regular", path: disabled.path, priority: 100, enabled: false),
+            .init(postscriptName: "Missing-Regular", path: missingPath, priority: 100, enabled: false),
+        ]
+        let counter = DiscoveryStatCounter()
+        let discovery = FontDiscovery(
+            registry: f.registry, configuration: f.configuration, statPath: { counter.stat($0) })
+        let result = discovery.discover(extraFolders: [f.fonts])
+        for path in [walkedAndRegistered.path, outside.path, disabled.path, missingPath] {
+            #expect(counter.count(for: path) == 1)
+        }
+        #expect(result.files.count == 3)
+        #expect(
+            result.registryIdentities[walkedAndRegistered.path]?.identity
+                == DiscoveredFileStamp(walkedAndRegistered.path)?.identity)
+        #expect(result.registryIdentities[outside.path]?.identity == DiscoveredFileStamp(outside.path)?.identity)
+        #expect(result.registryIdentities[disabled.path]?.identity == DiscoveredFileStamp(disabled.path)?.identity)
+        #expect(result.registryIdentities[missingPath] == .missing)
+        #expect(!result.changeFingerprint.isEmpty)
+    }
+}
+
+private final class DiscoveryStatCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    func stat(_ path: String) -> PathStatResult {
+        lock.withLock { counts[path, default: 0] += 1 }
+        return FolderWalker.defaultStat(path)
+    }
+    func count(for path: String) -> Int { lock.withLock { counts[path] ?? 0 } }
 }
