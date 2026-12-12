@@ -114,11 +114,8 @@ public struct SystemFontNameSource: FontNameSource {
         }
         guard captured == .present(InstallerFileStat(root)) else { throw failure(EAGAIN) }
         guard root.st_mode & S_IFMT == S_IFDIR else { throw failure(ENOTDIR) }
-        // FileManager cannot traverse a symlink root directly. Check the resolved
-        // destination against the captured identity before handing it to the enumerator.
-        var link = stat()
-        guard lstat(folder.path, &link) == 0 else { throw failure(errno) }
-        guard link.st_mode & S_IFMT == S_IFLNK else { return folder }
+        // A parent can be a link even when the final component is a directory.
+        // Always enumerate the verified physical destination.
         let resolved = folder.resolvingSymlinksInPath()
         guard InstallerPathState(resolved.path) == captured else { throw failure(EAGAIN) }
         return resolved

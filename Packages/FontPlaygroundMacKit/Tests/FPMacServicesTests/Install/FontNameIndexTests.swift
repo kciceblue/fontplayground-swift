@@ -615,6 +615,28 @@ extension InstallationIntegration {
             }
         }
 
+        @Test func folderBelowLinkedAncestorWalksTheCapturedDestination() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let current = f.root.appendingPathComponent("Current")
+            let first = f.root.appendingPathComponent("First")
+            let second = f.root.appendingPathComponent("Second")
+            for tree in [first, second] {
+                try FileManager.default.createDirectory(
+                    at: tree.appendingPathComponent("Fonts"), withIntermediateDirectories: true)
+            }
+            let file = first.appendingPathComponent("Fonts/A.ttf")
+            try FileManager.default.copyItem(at: f.source(), to: file)
+            try FileManager.default.createSymbolicLink(at: current, withDestinationURL: first)
+            let folder = current.appendingPathComponent("Fonts")
+            let original = InstallerPathState(folder.path)
+            let walk = try #require(try SystemFontNameSource.walkRoot(folder, captured: original))
+            try FileManager.default.removeItem(at: current)
+            try FileManager.default.createSymbolicLink(at: current, withDestinationURL: second)
+            #expect(InstallerPathState(walk.path) == original)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: walk.path) == ["A.ttf"])
+            #expect(throws: InstallError.self) { try SystemFontNameSource.walkRoot(folder, captured: original) }
+        }
+
         @Test func linkedRootMustStillNameTheCapturedFolderWhenTraversalBegins() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let alias = f.root.appendingPathComponent("linked-fonts")
