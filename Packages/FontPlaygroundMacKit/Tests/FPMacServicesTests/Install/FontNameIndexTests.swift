@@ -256,6 +256,55 @@ extension InstallationIntegration {
             #expect(reads.withLock { $0 } == 2)
         }
 
+        @Test(arguments: [false, true])
+        func enabledRegistrationChangeForUnmodifiedFileCannotUsePartialIndex(duringBuild: Bool) throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = try f.source()
+            let registry = FakeRegistry()
+            let expanded = RegisteredFontFile(path: file.path, postscriptNames: [f.query.postscriptName, "Another"])
+            registry.files = [.init(path: file.path, postscriptNames: [f.query.postscriptName])]
+            let source = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                if duringBuild { registry.files = [expanded] }
+                return SystemFontNameSource.extractEntries(at: url, domain: domain)
+            }
+            let index = FontNameIndex(source: source)
+            if !duringBuild {
+                #expect(try index.entries().count == 1)
+                registry.files = [expanded]
+            }
+            #expect(throws: InstallError.self) { try index.entries() }
+        }
+
+        @Test func supplementalReadFailureIncludesPathAndSystemError() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let file = f.fonts.appendingPathComponent("locked.ttf")
+            try FileManager.default.copyItem(at: f.source(), to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                _, _ in ([], false)
+            }
+            do {
+                _ = try source.nameEntries()
+                Issue.record("Unreadable font did not fail")
+            } catch InstallError.fileSystem(let operation, let message) {
+                #expect(operation == "read")
+                #expect(message.contains(file.lastPathComponent))
+                #expect(message.contains(String(cString: strerror(EACCES))))
+            }
+        }
+
+        @Test func fileAddedToExistingSubfolderInvalidatesWarmIndex() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let folder = f.fonts.appendingPathComponent("Subfolder")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let index = FontNameIndex(source: .init(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts))
+            #expect(try index.entries().isEmpty)
+            try FileManager.default.copyItem(at: f.source(), to: folder.appendingPathComponent("new.ttf"))
+            #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
+        }
+
         @Test func failedRetryCannotResurrectThePreviousWarmIndex() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let file = f.fonts.appendingPathComponent("folder-only.ttf")
@@ -394,18 +443,39 @@ extension InstallationIntegration {
         }
 
         @Test(.enabled(if: TestEnv.appleFonts)) func completeSystemNameSnapshotExcludesRealUserFolders() throws {
-            let f = try InstallFixture(); defer { f.cleanup() }
-            let registry = FakeRegistry()
-            let system = CoreTextFontRegistry()
-            registry.files = system.registeredFontFiles().filter { $0.path.hasPrefix("/System/") }
-            registry.faces = system.registeredFaces(includeDisabled: true).filter {
-                $0.path?.hasPrefix("/System/") == true
+            struct SystemOnly: NameRegistrationSource {
+                let system = CoreTextFontRegistry()
+                func nameRegistrations() -> (files: [RegisteredFontFile], faces: [RegisteredFaceInfo]) {
+                    let snapshot = system.nameRegistrations()
+                    return (
+                        snapshot.files.filter { $0.path.hasPrefix("/System/") },
+                        snapshot.faces.filter { $0.path?.hasPrefix("/System/") == true }
+                    )
+                }
+                func registeredFontFiles() -> [RegisteredFontFile] {
+                    system.registeredFontFiles().filter { $0.path.hasPrefix("/System/") }
+                }
+                func registeredFaces(includeDisabled: Bool) -> [RegisteredFaceInfo] {
+                    system.registeredFaces(includeDisabled: includeDisabled).filter {
+                        $0.path?.hasPrefix("/System/") == true
+                    }
+                }
+                func menuVisiblePostScriptNames() -> Set<String> { [] }
             }
+            let f = try InstallFixture(); defer { f.cleanup() }
             let source = SystemFontNameSource(
-                registry: registry, folders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)],
+                registry: SystemOnly(), folders: [(URL(fileURLWithPath: "/System/Library/Fonts"), .system)],
                 userFontsFolder: f.fonts)
-            let entries = try source.nameEntries()
+            let index = FontNameIndex(source: source)
+            let entries = try index.entries()
             #expect(entries.contains { $0.postscriptName == "Helvetica-Bold" })
+            var warm: [Duration] = []
+            for _ in 0..<10 {
+                let start = ContinuousClock.now
+                _ = try index.entries()
+                warm.append(start.duration(to: .now))
+            }
+            print("WP-403 system-only warm index median: \(warm.sorted()[5])")
         }
 
         @Test func transientRegistryOmissionDoesNotValidateAnIncompleteRebuild() throws {

@@ -5,17 +5,18 @@ final class FontNameIndex: Sendable {
     private struct State: Sendable {
         var generation: UInt64 = 0
         var fingerprint: SystemFontNameSource.Fingerprint?
-        var extraStamps: [String: InstallerFileStat?] = [:]
+        var extraStamps: [Data: InstallerFileStat?] = [:]
         var entries: [FontNameEntry] = []
         var fileCache: [InstallerFileStat.Identity: SystemFontNameSource.CachedFontFile] = [:]
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let source: SystemFontNameSource
     init(source: SystemFontNameSource) { self.source = source }
-    private func matches(_ fingerprint: SystemFontNameSource.Fingerprint, extraStamps: [String: InstallerFileStat?])
+    private func matches(_ fingerprint: SystemFontNameSource.Fingerprint, extraStamps: [Data: InstallerFileStat?])
         -> Bool
     {
-        source.fingerprint() == fingerprint && extraStamps.allSatisfy { InstallerFileStat($0.key) == $0.value }
+        source.fingerprint() == fingerprint
+            && extraStamps.allSatisfy { InstallerFileStat(String(decoding: $0.key, as: UTF8.self)) == $0.value }
     }
     func entries() throws -> [FontNameEntry] {
         var retried = false

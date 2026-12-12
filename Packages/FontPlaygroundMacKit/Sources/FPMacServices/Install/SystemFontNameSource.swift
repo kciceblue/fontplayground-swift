@@ -41,7 +41,9 @@ struct InstallerFileStat: Hashable, Sendable {
 
 public struct SystemFontNameSource: FontNameSource {
     struct Fingerprint: Equatable, Sendable {
-        var files: [String]
+        var stamps: [Data: InstallerFileStat?]
+        var names: [Data: Set<String>]
+        var roots: [InstallerFileStat?]
         var disabledFaces: Set<RegisteredFaceInfo>
     }
     struct CachedFontFile: Sendable {
@@ -86,51 +88,53 @@ public struct SystemFontNameSource: FontNameSource {
         reusing previousCache: [InstallerFileStat.Identity: CachedFontFile]
     ) -> (
         entries: [FontNameEntry], fileCache: [InstallerFileStat.Identity: CachedFontFile], stable: Bool,
-        fingerprint: Fingerprint, extraStamps: [String: InstallerFileStat?], readFailure: InstallError?
+        fingerprint: Fingerprint, extraStamps: [Data: InstallerFileStat?], readFailure: InstallError?
     ) {
-        let registered = registry.registeredFontFiles()
-        let faces = registry.registeredFaces(includeDisabled: true)
-        let observed = fingerprint(
-            paths: registered.map(\.path), disabledFaces: faces.filter { !$0.enabled })
-        let registeredPaths = Set(registered.map(\.path))
-        let facePaths = Set(faces.compactMap(\.path))
-        var namesByPath: [String: Set<String>] = [:]
-        for file in registered {
-            namesByPath[file.path, default: []].formUnion(file.postscriptNames.filter { !$0.isEmpty })
-        }
-        for face in faces {
-            if let path = face.path, !face.postscriptName.isEmpty {
-                namesByPath[path, default: []].insert(face.postscriptName)
-            }
-        }
-        var urls = registered.map { URL(fileURLWithPath: $0.path) }
-        urls += faces.compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
+        let (registered, faces) = registrations()
+        let observed = fingerprint(registered: registered, faces: faces)
+        var paths = registered.map(\.path) + faces.compactMap(\.path)
+        var extraStamps: [Data: InstallerFileStat?] = [:]
         for folder in folders.map(\.0) + [userFontsFolder] {
             guard
                 let walk = FileManager.default.enumerator(
                     at: folder, includingPropertiesForKeys: nil,
                     options: [.skipsHiddenFiles, .skipsPackageDescendants])
             else { continue }
-            for case let url as URL in walk
-            where MacServicesConstants.fontExtensions.contains(url.pathExtension.lowercased()) { urls.append(url) }
+            for case let url as URL in walk {
+                if url.hasDirectoryPath {
+                    extraStamps.updateValue(InstallerFileStat(url.path), forKey: Data(url.path.utf8))
+                } else if MacServicesConstants.fontExtensions.contains(url.pathExtension.lowercased()) {
+                    paths.append(url.path)
+                }
+            }
         }
         var seen: Set<InstallerFileStat.Identity> = []
         var expectedNames: [InstallerFileStat.Identity: Set<String>] = [:]
-        var extraStamps: [String: InstallerFileStat?] = [:]
         var nonFonts = 0, unavailable = 0
         // All faces in one directory share identity-based containment; cache only for this snapshot.
         var containment: [String: (user: Bool, injected: FontDomain?)] = [:]
         var candidates: [FontFileCandidate] = []
-        candidates.reserveCapacity(urls.count)
-        for url in urls {
-            let registered = registeredPaths.contains(url.path)
-            // updateValue retains a nil stamp so a missing disabled font returning outside
-            // the watched folders also invalidates the index.
-            let stamp = InstallerFileStat(url.path)
-            if !registered { extraStamps.updateValue(stamp, forKey: url.path) }
+        candidates.reserveCapacity(paths.count)
+        var visited: Set<Data> = []
+        for path in paths {
+            let key = Data(path.utf8)
+            guard visited.insert(key).inserted else { continue }
+            let url = URL(fileURLWithPath: path)
+            // Candidate selection and the fingerprint must use the very same stat,
+            // including an observed absence. Supplemental paths get a missing sentinel.
+            let stamp: InstallerFileStat?
+            let registered: Bool
+            if let observedStamp = observed.stamps[key] {
+                registered = true
+                stamp = observedStamp
+            } else {
+                registered = false
+                stamp = InstallerFileStat(path)
+                extraStamps.updateValue(stamp, forKey: key)
+            }
             guard let stat = stamp else { unavailable += 1; continue }
-            if registered || facePaths.contains(url.path) {
-                expectedNames[stat.identity, default: []].formUnion(namesByPath[url.path] ?? [])
+            if let expected = observed.names[key] {
+                expectedNames[stat.identity, default: []].formUnion(expected)
             }
             guard seen.insert(stat.identity).inserted else { continue }
             guard stat.isRegular else { nonFonts += 1; continue }
@@ -226,17 +230,23 @@ public struct SystemFontNameSource: FontNameSource {
             guard complete, completeNames else {
                 // Non-font files with a font suffix can occupy an install destination. They have
                 // no names to index. A real font with a failed descriptor/table read needs a retry.
-                if !entries.isEmpty || expected != nil
-                    || FontDiscovery.probeFormat(candidate.url.path) != .other
-                {
+                let probe = FontDiscovery.probeFormat(candidate.url.path)
+                if entries.isEmpty && expected == nil && probe == .other {
+                    nonFonts += 1
+                } else {
                     incomplete += 1
                     stable = false
                     if readFailure == nil {
-                        let issue = CocoaError(.fileReadCorruptFile, userInfo: [NSFilePathErrorKey: candidate.url.path])
-                        readFailure = .fileSystem(operation: "read", message: issue.localizedDescription)
+                        let message: String
+                        if case .unreadable(let code) = probe {
+                            message = "\(candidate.url.lastPathComponent) — \(String(cString: strerror(code)))"
+                        } else {
+                            let issue = CocoaError(
+                                .fileReadCorruptFile, userInfo: [NSFilePathErrorKey: candidate.url.path])
+                            message = issue.localizedDescription
+                        }
+                        readFailure = .fileSystem(operation: "read", message: message)
                     }
-                } else {
-                    nonFonts += 1
                 }
                 continue
             }
@@ -295,28 +305,28 @@ public struct SystemFontNameSource: FontNameSource {
         }
         return (result, complete && !result.isEmpty)
     }
-    func fingerprint() -> Fingerprint {
-        let snapshot: (paths: [String], disabledFaces: [RegisteredFaceInfo])
-        if let coreText = registry as? CoreTextFontRegistry {
-            snapshot = coreText.conflictSnapshot()
-        } else {
-            snapshot = (
-                registry.registeredFontFiles().map(\.path),
-                registry.registeredFaces(includeDisabled: true).filter { !$0.enabled }
-            )
-        }
-        return fingerprint(paths: snapshot.paths, disabledFaces: snapshot.disabledFaces)
+    private func registrations() -> (files: [RegisteredFontFile], faces: [RegisteredFaceInfo]) {
+        if let combined = registry as? any NameRegistrationSource { return combined.nameRegistrations() }
+        return (registry.registeredFontFiles(), registry.registeredFaces(includeDisabled: true))
     }
-    private func fingerprint(paths: [String], disabledFaces: [RegisteredFaceInfo]) -> Fingerprint {
-        let files = paths.map { path in
-            let stat = InstallerFileStat(path)
-            return "\(path)|\(stat?.size ?? -1)|\(stat?.modifiedSeconds ?? -1)|\(stat?.modifiedNanos ?? -1)"
-                + "|\(stat?.changedSeconds ?? -1)|\(stat?.changedNanos ?? -1)"
-        }.sorted()
-        let roots = (folders.map(\.0) + [userFontsFolder]).map { url in
-            let stat = InstallerFileStat(url.path)
-            return "\(url.path)|\(stat?.modifiedSeconds ?? -1)|\(stat?.modifiedNanos ?? -1)"
+    func fingerprint() -> Fingerprint {
+        let (files, faces) = registrations()
+        return fingerprint(registered: files, faces: faces)
+    }
+    private func fingerprint(registered: [RegisteredFontFile], faces: [RegisteredFaceInfo]) -> Fingerprint {
+        var stamps: [Data: InstallerFileStat?] = [:]
+        var names: [Data: Set<String>] = [:]
+        for file in registered {
+            let key = Data(file.path.utf8)
+            if stamps[key] == nil { stamps.updateValue(InstallerFileStat(file.path), forKey: key) }
+            names[key, default: []].formUnion(file.postscriptNames.filter { !$0.isEmpty })
         }
-        return .init(files: files + roots, disabledFaces: Set(disabledFaces))
+        for face in faces {
+            if let path = face.path, !face.postscriptName.isEmpty {
+                names[Data(path.utf8), default: []].insert(face.postscriptName)
+            }
+        }
+        let roots = (folders.map(\.0) + [userFontsFolder]).map { InstallerFileStat($0.path) }
+        return .init(stamps: stamps, names: names, roots: roots, disabledFaces: Set(faces.filter { !$0.enabled }))
     }
 }
