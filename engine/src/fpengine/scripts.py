@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import cache
 
-from fontTools.unicodedata import script
+from fontTools.unicodedata import Scripts
 
 
 @dataclass(frozen=True)
@@ -66,23 +67,82 @@ _SCRIPT_TO_GROUP = {
 }
 
 
-@cache
-def group_of(cp: int) -> str:
-    """Return the group id for a code point. Rules are ordered; first match wins."""
+_UNICODE_LIMIT = 0x110000
+_EMOJI_START = 0x1F000
+_EMOJI_END = 0x1FAFF
+_COMMON_LATIN_END = 0x024F
+
+
+def _group_for_script(cp: int, sc: str) -> str:
+    """Apply the ordered group_of rules to a code point with known Unicode script."""
     for lo, hi in _CJK_SYMBOL_RANGES:
         if lo <= cp <= hi:
             return "cjk_symbols"
-    if 0x1F000 <= cp <= 0x1FAFF:
+    if _EMOJI_START <= cp <= _EMOJI_END:
         return "emoji"
-    sc = script(chr(cp))
     if sc in _COMMON:
-        if cp <= 0x024F:
+        if cp <= _COMMON_LATIN_END:
             return "latin"
-        return "symbols" if cp < 0x1F000 else "other"
+        return "symbols" if cp < _EMOJI_START else "other"
     return _SCRIPT_TO_GROUP.get(sc, "other")
 
 
-def groups_covered(codepoints) -> list[str]:
+def _build_group_ranges() -> tuple[tuple[int, int, str], ...]:
+    """Precompute merged half-open (start, end, group_id) ranges covering [0, 0x110000)."""
+    cuts = sorted(
+        {
+            _COMMON_LATIN_END + 1,
+            _EMOJI_START,
+            _EMOJI_END + 1,
+            *(lo for lo, _ in _CJK_SYMBOL_RANGES),
+            *(hi + 1 for _, hi in _CJK_SYMBOL_RANGES),
+        }
+    )
+    merged: list[tuple[int, int, str]] = []
+    for start, end, sc in zip(Scripts.RANGES, (*Scripts.RANGES[1:], _UNICODE_LIMIT), Scripts.VALUES):
+        pts = [start, *(c for c in cuts if start < c < end), end]
+        for a, b in zip(pts, pts[1:]):
+            group = _group_for_script(a, sc)
+            if merged and merged[-1][2] == group:
+                merged[-1] = (merged[-1][0], b, group)
+            else:
+                merged.append((a, b, group))
+    return tuple(merged)
+
+
+_GROUP_RANGES: tuple[tuple[int, int, str], ...] = _build_group_ranges()
+_GROUP_RANGE_STARTS: tuple[int, ...] = tuple(start for start, _, _ in _GROUP_RANGES)
+
+
+def group_of(cp: int) -> str:
+    """Return the group id for a code point. Rules are ordered; first match wins."""
+    if not 0 <= cp < _UNICODE_LIMIT:
+        raise ValueError(f"code point out of range: {cp}")
+    return _GROUP_RANGES[bisect_right(_GROUP_RANGE_STARTS, cp) - 1][2]
+
+
+def group_counts(codepoints: Iterable[int]) -> tuple[tuple[str, int], ...]:
+    """Count unique code points per script group via bisect, returning non-empty (group, count) in GROUPS order."""
+    unique = codepoints if isinstance(codepoints, (set, frozenset)) else set(codepoints)
+    if not unique:
+        return ()
+    ordered = sorted(unique)
+    if ordered[0] < 0 or ordered[-1] >= _UNICODE_LIMIT:
+        bad = ordered[0] if ordered[0] < 0 else ordered[-1]
+        raise ValueError(f"code point out of range: {bad}")
+    counts = dict.fromkeys(GROUP_IDS, 0)
+    lo = 0
+    n = len(ordered)
+    for _start, end, group in _GROUP_RANGES:
+        if ordered[lo] < end:
+            hi = bisect_left(ordered, end, lo)
+            counts[group] += hi - lo
+            lo = hi
+            if lo == n:
+                break
+    return tuple((g, c) for g, c in counts.items() if c)
+
+
+def groups_covered(codepoints: Iterable[int]) -> list[str]:
     """Group ids (in GROUPS order) that have at least one code point in the set."""
-    found = {group_of(cp) for cp in codepoints}
-    return [g for g in GROUP_IDS if g in found]
+    return [g for g, _ in group_counts(codepoints)]

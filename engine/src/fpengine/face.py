@@ -21,8 +21,8 @@ from fpengine.licence import (
     vendor_id_of,
 )
 from fpengine.naming import FORGED_NOTICE
-from fpengine.scripts import GROUP_IDS, group_of
-from fpengine.shaping import shapes_groups, unshaped_codepoints
+from fpengine.scripts import GROUP_IDS, group_counts
+from fpengine.shaping import COMPLEX_GROUPS, unshaped_codepoints
 
 READER_VERSION = 8
 SUSPICIOUS_MIN_CODEPOINTS = 256
@@ -132,8 +132,8 @@ class FontFace:
         if self.group_counts:
             counts.update(self.group_counts)
         else:  # a face built by hand (tests) or read by an older reader
-            for cp in self.codepoints - self.unshaped:
-                counts[group_of(cp)] += 1
+            shaped = self.codepoints - self.unshaped if self.unshaped else self.codepoints
+            counts.update(group_counts(shaped))
         return counts
 
     @cached_property
@@ -231,10 +231,7 @@ def _local_names(name, family: str) -> tuple[str, ...]:
 
 
 def _group_counts(codepoints) -> tuple[tuple[str, int], ...]:
-    counts = dict.fromkeys(GROUP_IDS, 0)
-    for cp in codepoints:
-        counts[group_of(cp)] += 1
-    return tuple((g, n) for g, n in counts.items() if n)
+    return group_counts(codepoints)
 
 
 def _head(font: TTFont):
@@ -468,6 +465,9 @@ def _face(
     codepoints = unicode_codepoints(font)
     ot_gsub, ot_gpos = script_tags(font, "GSUB"), script_tags(font, "GPOS")
     unshaped = unshaped_codepoints(codepoints, ot_gsub, ot_gpos)
+    shaped = codepoints - unshaped if unshaped else codepoints
+    counts = _group_counts(shaped)
+    present_groups = {group for group, _ in counts}
     glyph_count = int(font["maxp"].numGlyphs)
     forged = _is_forged(name)
     vendor = vendor_id_of(os2)
@@ -494,9 +494,9 @@ def _face(
         size=size,
         mtime=mtime,
         local_names=_local_names(name, family),
-        group_counts=_group_counts(codepoints - unshaped),
+        group_counts=counts,
         unshaped=unshaped,
-        shapes_groups=shapes_groups(codepoints, unshaped),
+        shapes_groups=tuple(group for group in COMPLEX_GROUPS if group in present_groups),
         full_name=_best_name(name, (4,)) or f"{family} {style}",
         postscript_name=postscript_name,
         fs_type=int(os2.fsType) if os2 else None,

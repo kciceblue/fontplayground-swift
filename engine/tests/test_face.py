@@ -2,7 +2,7 @@ import pytest
 
 from fpengine.face import read_faces
 from fpengine.scripts import GROUP_IDS
-from tests.fixtures import build_font, cps, fake_face
+from tests.fixtures import build_font, cps, fake_face, run_without_script_lookup
 
 JA = "テスト明朝"
 SJIS_AS_MAC_ROMAN = (1, 0, 0, JA.encode("shift_jis"))  # how EPSON's Japanese fonts store it; decodes as mojibake
@@ -137,3 +137,32 @@ def test_read_faces_reuses_stat_result_and_calls_realpath_once_per_ttc(font_dir,
     assert len(faces) == 2
     assert all(f.size == st.st_size and f.mtime == st.st_mtime for f in faces)
     assert len(realpath_calls) <= 1
+
+
+def test_read_faces_and_group_counts_avoid_per_codepoint_script_lookup(font_dir):
+    run_without_script_lookup(
+        """
+        import sys
+        from dataclasses import replace
+
+        from fpengine.face import _group_counts, read_faces
+
+        (b,) = read_faces(sys.argv[1])
+        assert b.group_counts == (("latin", 2), ("han", 1), ("cjk_symbols", 1))
+        assert b.shapes_groups == ()
+        assert _group_counts(b.codepoints) == b.group_counts
+        manual = replace(b, group_counts=())  # FontFace.counts falls back to grouping the code points itself
+        assert manual.counts["latin"] == 2 and manual.counts["han"] == 1 and manual.counts["cjk_symbols"] == 1
+        """,
+        str(font_dir / "B.otf"),
+    )
+
+
+def test_empty_or_all_unshaped_face_has_empty_group_counts_and_shapes_groups(tmp_path):
+    arabic_only = set(range(0x0627, 0x0630))
+    path = build_font(tmp_path / "ArabicUnshaped.ttf", "Arabic Unshaped", "Regular", arabic_only)
+    (face,) = read_faces(path)
+    assert face.codepoints <= face.unshaped
+    assert face.group_counts == ()
+    assert face.shapes_groups == ()
+    assert face.counts["arabic"] == 0

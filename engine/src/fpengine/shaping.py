@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from fontTools.unicodedata import Scripts, category, ot_tags_from_script, script_extension
 
-from fpengine.scripts import LABELS, group_of
+from fpengine.scripts import LABELS, group_of, groups_covered
 
 if TYPE_CHECKING:
     from fpengine.face import FontFace
@@ -128,7 +128,13 @@ def unshaped_codepoints(codepoints: Iterable[int], gsub: Iterable[str], gpos: It
 
 
 def shapes_groups(codepoints: Iterable[int], unshaped: Iterable[int]) -> tuple[str, ...]:
-    present = {group_of(cp) for cp in set(codepoints).difference(unshaped)}
+    if not unshaped:
+        shaped = codepoints
+    elif isinstance(codepoints, (set, frozenset)):
+        shaped = codepoints.difference(unshaped)
+    else:
+        shaped = set(codepoints).difference(unshaped)
+    present = set(groups_covered(shaped))
     return tuple(group for group in COMPLEX_GROUPS if group in present)
 
 
