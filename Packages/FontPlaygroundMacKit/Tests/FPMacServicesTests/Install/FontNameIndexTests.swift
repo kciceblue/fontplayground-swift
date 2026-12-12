@@ -295,6 +295,29 @@ extension InstallationIntegration {
             }
         }
 
+        @Test func inaccessibleSubfolderCannotPublishAnEmptyIndexAndRecovers() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let folder = f.fonts.appendingPathComponent("Nested")
+            let optionalRoot = f.root.appendingPathComponent("Absent")
+            let manager = FileManager.default
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            try manager.copyItem(at: f.source(), to: folder.appendingPathComponent("A.ttf"))
+            let index = FontNameIndex(
+                source: .init(registry: EmptyRegistry(), folders: [(optionalRoot, .local)], userFontsFolder: f.fonts))
+            #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
+            try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
+            defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+            do {
+                _ = try index.entries()
+                Issue.record("An unreadable folder was treated as empty")
+            } catch InstallError.fileSystem(let operation, let message) {
+                #expect(operation == "read")
+                #expect(message.contains(folder.lastPathComponent))
+            }
+            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
+        }
+
         @Test func fileAddedToExistingSubfolderInvalidatesWarmIndex() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let folder = f.fonts.appendingPathComponent("Subfolder")
@@ -691,7 +714,8 @@ extension InstallationIntegration {
             print("WP-403 name index cold=\(cold), warm median=\(median), post-install=\(postInstall)")
             #expect(cold <= .seconds(1.5))
             #expect(median <= .milliseconds(50))
-            #expect(postInstall <= .milliseconds(250))
+            let factor = max(0.1, Double(ProcessInfo.processInfo.environment["FP_PERF_FACTOR"] ?? "1") ?? 1)
+            #expect(postInstall <= .seconds(0.25 * factor))
         }
     }
 }

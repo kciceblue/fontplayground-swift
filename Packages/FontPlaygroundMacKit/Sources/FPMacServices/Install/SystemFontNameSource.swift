@@ -94,18 +94,51 @@ public struct SystemFontNameSource: FontNameSource {
         let observed = fingerprint(registered: registered, faces: faces)
         var paths = registered.map(\.path) + faces.compactMap(\.path)
         var extraStamps: [Data: InstallerFileStat?] = [:]
+        // The platform may have no user or local fonts folder. Once a root exists,
+        // an interrupted traversal cannot serve as evidence that a name is free.
+        let walkFailure = OSAllocatedUnfairLock<InstallError?>(initialState: nil)
         for folder in folders.map(\.0) + [userFontsFolder] {
+            var root = stat()
+            if stat(folder.path, &root) != 0 {
+                let code = errno
+                if code == ENOENT { continue }
+                let message = "\(folder.path) — \(String(cString: strerror(code)))"
+                return ([], [:], false, observed, extraStamps, .fileSystem(operation: "read", message: message))
+            }
+            if root.st_mode & S_IFMT != S_IFDIR {
+                let message = "\(folder.path) — \(String(cString: strerror(ENOTDIR)))"
+                return ([], [:], false, observed, extraStamps, .fileSystem(operation: "read", message: message))
+            }
+            // FileManager refuses to enumerate a symlink as its root. Follow just a
+            // supplied root link. Domain checks below still compare directory identities.
+            var link = stat()
+            let rootIsLink = lstat(folder.path, &link) == 0 && link.st_mode & S_IFMT == S_IFLNK
+            let walkRoot = rootIsLink ? folder.resolvingSymlinksInPath() : folder
             guard
                 let walk = FileManager.default.enumerator(
-                    at: folder, includingPropertiesForKeys: nil,
-                    options: [.skipsHiddenFiles, .skipsPackageDescendants])
-            else { continue }
+                    at: walkRoot, includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                    errorHandler: { url, error in
+                        walkFailure.withLock {
+                            $0 = .fileSystem(operation: "read", message: "\(url.path) — \(error.localizedDescription)")
+                        }
+                        return false
+                    })
+            else {
+                let issue = CocoaError(.fileReadUnknown, userInfo: [NSFilePathErrorKey: folder.path])
+                let failure =
+                    walkFailure.withLock { $0 } ?? .fileSystem(operation: "read", message: issue.localizedDescription)
+                return ([], [:], false, observed, extraStamps, failure)
+            }
             for case let url as URL in walk {
                 if url.hasDirectoryPath {
                     extraStamps.updateValue(InstallerFileStat(url.path), forKey: Data(url.path.utf8))
                 } else if MacServicesConstants.fontExtensions.contains(url.pathExtension.lowercased()) {
                     paths.append(url.path)
                 }
+            }
+            if let failure = walkFailure.withLock({ $0 }) {
+                return ([], [:], false, observed, extraStamps, failure)
             }
         }
         var seen: Set<InstallerFileStat.Identity> = []
@@ -132,7 +165,16 @@ public struct SystemFontNameSource: FontNameSource {
                 stamp = InstallerFileStat(path)
                 extraStamps.updateValue(stamp, forKey: key)
             }
-            guard let stat = stamp else { unavailable += 1; continue }
+            guard let stat = stamp else {
+                var info = Darwin.stat()
+                if stat(path, &info) != 0 && errno != ENOENT {
+                    let code = errno
+                    let message = "\(path) — \(String(cString: strerror(code)))"
+                    return ([], [:], false, observed, extraStamps, .fileSystem(operation: "read", message: message))
+                }
+                unavailable += 1
+                continue
+            }
             if let expected = observed.names[key] {
                 expectedNames[stat.identity, default: []].formUnion(expected)
             }
