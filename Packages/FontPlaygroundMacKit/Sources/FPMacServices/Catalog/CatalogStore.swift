@@ -602,15 +602,20 @@ public actor CatalogStore: FontCataloging {
             // batches a later size/mtime hit must not restore a rejected font.
             let unreadablePaths = working.failedReads.map { String(decoding: $0, as: UTF8.self) }
             var rejectedPaths = unreadablePaths
-            for file in working.unsupported.values {
-                for path in file.orderedPaths where probes.stat(path).stamp == file.stamp {
+            var rejectedSpellings = Set<Data>()
+            // The live snapshot drops a vanished skip, but its earlier
+            // format verdict still invalidates the cache if the path returns.
+            for file in partial.unsupported.values {
+                for path in file.orderedPaths {
+                    if let live = probes.stat(path).stamp, live != file.stamp { continue }
+                    rejectedSpellings.insert(Data(path.utf8))
                     rejectedPaths.append(path)
                 }
             }
             let invalidated = cache?.removeValues(forKeys: rejectedPaths) ?? 0
             let resolved = finished + working.unsupported.values
             let finishedPaths = Set(resolved.map(\.path))
-            var confirmedAliases: Set<Data> = []
+            var confirmedAliases = rejectedSpellings
             for file in resolved {
                 for path in file.orderedPaths where !path.utf8.elementsEqual(file.path.utf8) {
                     if case .regular(let current) = probes.stat(path), current == file.stamp {
@@ -788,13 +793,18 @@ public actor CatalogStore: FontCataloging {
         var groupsMayHaveChanged = false
         var reserved = Set(working.files.map(\.path)).subtracting(paths)
         if identity != nil, let path { reserved.insert(path) }
+        // Unrelated winners are checked together at the validation boundary.
+        // Other spellings, including missing registrations, can return ahead
+        // of a lower-ranked survivor while an earlier file is being read.
+        let occupied = Set(reserved.map { Data($0.utf8) })
+        let alternates = ranked.filter { !occupied.contains($0.key) && path?.utf8.elementsEqual($0.key) != true }
         var result = BatchResult(files: [])
         var unsupported: [DiscoveredFile] = []
         recovery: for old in removed where old.stamp.identity != identity {
             var tried = Set<Data>()
             while true {
-                guard let choices = groups[old.stamp.identity],
-                    let spelling = choices.first(where: { !tried.contains(Data($0.utf8)) })
+                guard var choices = groups[old.stamp.identity],
+                    var spelling = choices.first(where: { !tried.contains(Data($0.utf8)) })
                 else {
                     // A later survivor can move during a helper call. Look
                     // for a new spelling only if its known paths ran out.
@@ -802,6 +812,19 @@ public actor CatalogStore: FontCataloging {
                     groups = currentGroups()
                     groupsMayHaveChanged = false
                     continue
+                }
+                if groupsMayHaveChanged, let rank = working.pathRanks[Data(spelling.utf8)] {
+                    for (key, order) in alternates {
+                        if order >= rank { break }
+                        guard !tried.contains(key) else { continue }
+                        let candidate = String(decoding: key, as: UTF8.self)
+                        guard case .regular(let stamp) = probes.stat(candidate),
+                            stamp.identity == old.stamp.identity
+                        else { continue }
+                        spelling = candidate
+                        choices.insert(candidate, at: 0)
+                        break
+                    }
                 }
                 tried.insert(Data(spelling.utf8))
                 let outcome = probes.stat(spelling)

@@ -951,6 +951,31 @@ struct CatalogStoreTests {
         #expect(result.issues == [FontDiscovery.discoveryFailure(bad.path, status: -1, errno: EACCES)])
     }
 
+    @Test func vanishedFormatSkipCannotReviveOldFacesWhenTheFileReturns() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let old = try f.stub("A.ttf")
+        let date = Date(timeIntervalSince1970: 12345)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: old.path)
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        let size = try Data(contentsOf: old).count
+        try Data(repeating: 1, count: size).write(to: old, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: old.path)
+        let other = try f.stub("Other.ttf"), away = f.root.appendingPathComponent("Away.ttf")
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.last == [other.path] }
+        try FileManager.default.moveItem(at: old, to: away)
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        #expect(try f.entries()[old.path] == nil)
+        #expect(await store.currentSnapshot().faces.isEmpty)
+        try FileManager.default.moveItem(at: away, to: old)
+        let result = try await store.refresh(.incremental)
+        #expect(result.faces.map(\.path) == [other.path])
+        #expect(result.issues == [.skipped(path: old.path, reason: .unsupportedFormat)])
+    }
+
     enum FormatWinner: CaseIterable, Sendable { case walked, registered, removedDuringScan }
     @Test(arguments: FormatWinner.allCases)
     func cancelledFormatSkipSupersedesOldFaceAndSurvivesAnUnrelatedInstall(_ source: FormatWinner) async throws {
@@ -1407,6 +1432,30 @@ struct CatalogStoreTests {
         #expect(try await store.noteInstalled(other).issues.isEmpty)
         try FileManager.default.removeItem(at: b)
         #expect(try await store.noteInstalled(other).issues == [missing])
+    }
+
+    @Test func returnedRegistrationPrecedesALiveWalkedLinkDuringRecovery() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let first = f.root.appendingPathComponent("First.ttf")
+        let second = f.root.appendingPathComponent("Second.ttf")
+        let preferred = f.root.appendingPathComponent("Collection.ttc")
+        try FileManager.default.createSymbolicLink(at: first, withDestinationURL: a)
+        try FileManager.default.createSymbolicLink(at: second, withDestinationURL: b)
+        f.registry.files = [first, second, preferred].map { .init(path: $0.path, postscriptNames: []) }
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        for link in [first, second] { try FileManager.default.removeItem(at: link) }
+        await f.engine.blockScan(1)
+        try await eventually { await f.engine.calls.last == [a.path] }
+        try FileManager.default.linkItem(at: b, to: preferred)
+        await f.engine.release()
+        let final = try await pending.value
+        #expect(Set(final.faces.map(\.path)) == [a.path, preferred.path])
+        #expect(await f.engine.calls.dropFirst() == [[a.path], [preferred.path]])
+        #expect(try Set(f.entries().keys) == [a.path, preferred.path])
     }
 
     @Test func winnerDisplacedDuringAnotherRecoveryGetsItsOwnAttempt() async throws {
