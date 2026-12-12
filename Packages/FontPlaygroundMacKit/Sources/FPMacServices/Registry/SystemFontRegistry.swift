@@ -56,31 +56,37 @@ public struct CoreTextFontRegistry: SystemFontRegistry {
         files(from: descriptors(includeDisabled: false))
     }
     func snapshot() -> RegistrySnapshot {
+        snapshot(
+            urls: availableFontURLs(), descriptors: descriptors(includeDisabled: true),
+            menuVisible: menuVisiblePostScriptNames())
+    }
+    func snapshot(urls: [URL], descriptors: [CTFontDescriptor], menuVisible: Set<String>) -> RegistrySnapshot {
         var files: [RegisteredFontFile] = []
-        var indexes: [String: Int] = [:]
+        var indexes: [Data: Int] = [:]
         var standardized: [String: String] = [:]
         var faces: [RegisteredFaceInfo] = []
         var disabledNames: [String] = []
         func addFile(path: String, name: String?) {
             guard hooks.includePath?(path) != false else { return }
+            let key = Data(path.utf8)
             let index: Int
-            if let existing = indexes[path] {
+            if let existing = indexes[key] {
                 index = existing
             } else {
-                index = files.count; indexes[path] = index; files.append(.init(path: path, postscriptNames: []))
+                index = files.count; indexes[key] = index; files.append(.init(path: path, postscriptNames: []))
             }
             if let name, !name.isEmpty, !files[index].postscriptNames.contains(name) {
                 files[index].postscriptNames.append(name)
             }
         }
-        for url in availableFontURLs() where url.isFileURL {
+        for url in urls where url.isFileURL {
             let fragment = url.fragment(percentEncoded: false) ?? ""
             let name =
                 fragment.hasPrefix("postscript-name=")
                 ? String(fragment.dropFirst("postscript-name=".count)) : nil
             addFile(path: standardPath(url, cache: &standardized), name: name)
         }
-        for descriptor in descriptors(includeDisabled: true) {
+        for descriptor in descriptors {
             let enabled =
                 (CTFontDescriptorCopyAttribute(descriptor, kCTFontEnabledAttribute) as? NSNumber)?.boolValue ?? true
             let name = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String
@@ -103,7 +109,6 @@ public struct CoreTextFontRegistry: SystemFontRegistry {
                             ?? ""))
             }
         }
-        let menuVisible = menuVisiblePostScriptNames()
         return RegistrySnapshot(
             registeredFontFiles: files, registeredFaces: faces, menuVisible: menuVisible,
             fingerprintPaths: files.map(\.path), disabledNames: disabledNames)
@@ -133,14 +138,15 @@ public struct CoreTextFontRegistry: SystemFontRegistry {
     }
     private func files(from descriptors: [CTFontDescriptor]) -> [RegisteredFontFile] {
         var result: [RegisteredFontFile] = []
-        var indexes: [String: Int] = [:]
+        var indexes: [Data: Int] = [:]
         var paths: [String: String] = [:]
         func add(path: String, name: String?) {
+            let key = Data(path.utf8)
             let index: Int
-            if let existing = indexes[path] {
+            if let existing = indexes[key] {
                 index = existing
             } else {
-                index = result.count; indexes[path] = index; result.append(.init(path: path, postscriptNames: []))
+                index = result.count; indexes[key] = index; result.append(.init(path: path, postscriptNames: []))
             }
             if let name, !name.isEmpty, !result[index].postscriptNames.contains(name) {
                 result[index].postscriptNames.append(name)
@@ -186,10 +192,12 @@ public struct CoreTextFontRegistry: SystemFontRegistry {
         return CTFontManagerCopyAvailableFontURLs() as? [URL] ?? []
     }
     private func standardPath(_ url: URL, cache: inout [String: String]) -> String {
-        let path = url.path(percentEncoded: false)
-        if let cached = cache[path] { return cached }
-        let standard = url.standardizedFileURL.path(percentEncoded: false)
-        cache[path] = standard
+        // The percent-encoded key keeps NFC and NFD apart. URL standardization removes
+        // dot segments without asking the file system to normalize the path spelling.
+        let key = url.path(percentEncoded: true)
+        if let cached = cache[key] { return cached }
+        let standard = url.standardized.path(percentEncoded: false)
+        cache[key] = standard
         return standard
     }
     private func descriptors(includeDisabled: Bool) -> [CTFontDescriptor] {

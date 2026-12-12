@@ -733,7 +733,9 @@ No scan process is started when there are no misses (the warm path); the only he
 #### 8. Incremental updates (`INSTALL-6` verifier)
 
 - `noteInstalled(url)`: standardize the path; `stat` it (a failure throws `CocoaError(.fileNoSuchFile)`); set the origin with S3 (the user folder check by identity; `isRegistered` from the registered identities kept from the last refresh); on a cache miss, `engine.scan(files: [path])` (a thrown error or `file_error` becomes an `.unreadable` issue, as in §7). Add the file to the working set (replacing any entry with the same identity), add its faces' PostScript names to the stored `menuVisible` set (fontd will activate a file in the user folder, so it must not be marked hidden-from-menus), rebuild, publish, save without pruning. **No discovery or registry call.** If a refresh is running, wait for it to finish first (the note is applied to its result).
-- `noteRemoved(url)`: remove the file (matched by path string, else by the identity recorded in its stamp) from the working set and the cache, rebuild, publish, save. No scan call.
+- `noteRemoved(url)`: remove the file (matched by path string, else by the identity recorded in its stamp) from the working set and the cache, rebuild, publish, save. Removing a file requires no scan.
+
+For either note, if a removed or retargeted alias was the winning spelling of a **surviving** file, scan that survivor once under its own path. The reader chooses a collection format by extension and classifies licences by path. Reusing the alias's faces or error would give the survivor incorrect metadata. Revalidation failures for previously resolved registry paths are reported once and cleared on recovery.
 
 #### 9. Change observation (`CATALOG-6`; do not port Qt's app-font signal, INSTALL-6 verifier)
 

@@ -623,11 +623,13 @@ struct CatalogStoreTests {
         let store = await f.store()
         let first = try await store.refresh(.incremental)
         #expect(first.face(postscriptName: "Stub-A")?.path == alias.path)
+        await f.engine.resetCalls()
         try FileManager.default.removeItem(at: alias)
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: b)
         let result = try await store.noteInstalled(b)
         #expect(result.face(postscriptName: "Stub-A")?.path == a.path)
         #expect(result.face(postscriptName: "Stub-B")?.path == b.path)
+        #expect(await f.engine.calls == [[a.path]])
         #expect(await store.retainedPaths == [a.path, b.path])
         let cachedPaths = try Set(f.entries().keys)
         #expect(cachedPaths == [a.path, b.path])
@@ -663,6 +665,28 @@ struct CatalogStoreTests {
         #expect(installed.counts.disabledFaces == 1 && installed.counts.files == 2)
         let face = try #require(installed.face(postscriptName: "Stub-B"))
         #expect(installed.annotations[face.key]?.disabledInFontBook == true)
+    }
+
+    @Test func registryPathLostDuringScanIsReportedOnceAndClearedOnReturn() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("A.ttf")
+        let alias = f.root.appendingPathComponent("Alias.ttf")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file)
+        f.registry.files = [.init(path: file.path, postscriptNames: ["Stub-A"])]
+        f.registry.faces = Array(
+            repeating: .init(postscriptName: "Stub-A", path: alias.path, priority: 100, enabled: false), count: 2)
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let rescan = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try FileManager.default.removeItem(at: alias)
+        await f.engine.release()
+        let refreshed = try await rescan.value
+        #expect(refreshed.counts.unreadableFiles == 1)
+        #expect(refreshed.issues.contains(.unreadable(path: alias.path, code: "not_found", message: "File not found.")))
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file)
+        let restored = try await store.noteInstalled(file)
+        #expect(restored.counts.unreadableFiles == 0 && restored.counts.disabledFaces == 1)
     }
 
     @Test func successfulRescanRevalidatesRetargetedRegistryAlias() async throws {

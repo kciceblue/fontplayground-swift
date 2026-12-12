@@ -6,6 +6,17 @@ import Testing
 extension InstallationIntegration {
     @Suite(.serialized)
     struct SystemFontRegistryTests {
+        @Test func snapshotKeepsByteDistinctSpellingsUntilStat() throws {
+            let first = try #require(URL(string: "file:///tmp/Caf%C3%A9.ttf#postscript-name=First"))
+            let second = try #require(URL(string: "file:///tmp/Cafe%CC%81.ttf#postscript-name=Second"))
+            let snapshot = CoreTextFontRegistry().snapshot(
+                urls: [first, second, first], descriptors: [], menuVisible: [])
+            #expect(snapshot.registeredFontFiles.map(\.postscriptNames) == [["First"], ["Second"]])
+            #expect(
+                snapshot.fingerprintPaths.map { Data($0.utf8) } == [
+                    Data("/tmp/Caf\u{e9}.ttf".utf8), Data("/tmp/Cafe\u{301}.ttf".utf8),
+                ])
+        }
         @Test(.enabled(if: TestEnv.appleFonts)) func enumeratesWithoutNameLookups() {
             let registry = CoreTextFontRegistry()
             let start = ContinuousClock.now
