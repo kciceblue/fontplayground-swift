@@ -159,6 +159,14 @@ struct ProcessTests {
         #expect(terminated)
     }
 
+    @Test func continuousDeadlineAccountsForSleepAndEarlyWakeups() {
+        let start = ContinuousClock.now
+        let timeout = Duration.seconds(20)
+        #expect(HelperRun.remaining(until: timeout, since: start, now: start + .seconds(4)) == .seconds(16))
+        #expect(HelperRun.remaining(until: timeout, since: start, now: start + timeout) == nil)
+        #expect(HelperRun.remaining(until: timeout, since: start, now: start + .seconds(3600)) == nil)
+    }
+
     @Test func timeoutsTerminateTheHelper() async throws {
         let area = try TestArea()
         defer { area.remove() }

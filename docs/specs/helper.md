@@ -1280,6 +1280,7 @@ The embedded runtime wins over `FP_ENGINE_PYTHON` (architecture §3: "debug buil
    - Stream-only engines use the default forwarding task. Wrappers of a process-backed engine forward its operation and cleanup handle.
 10. **Timeouts.**
     - Each helper owns a serial Dispatch queue for its deadline, termination and EOF grace timers. A blocked observer on one run cannot delay other runs' deadlines.
+    - The deadline timer wakes on a wall deadline so system sleep counts. Compare continuous elapsed time to the configured limit on every wake. Re-arm an early wake for the remaining duration.
     - `hello` and `forge` use a whole-run deadline. Each scan line updates the last activity instant under the run lock. The watchdog reschedules itself for the remaining idle interval when it fires early.
     - On expiry the client marks the run timed out and starts the termination sequence.
 

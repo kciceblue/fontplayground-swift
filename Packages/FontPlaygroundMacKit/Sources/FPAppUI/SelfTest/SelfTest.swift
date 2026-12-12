@@ -122,6 +122,19 @@ final class SelfTestRoots: Sendable {
         try manager.removeItem(at: root)
     }
 
+    private func owned(_ path: String, type: mode_t) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0 else {
+            let code = errno
+            if code != ENOENT {
+                let reason = String(cString: strerror(code))
+                AppLog.selfTest.error("Couldn't inspect a self-test cleanup path: \(reason, privacy: .public)")
+            }
+            return false
+        }
+        return info.st_mode & S_IFMT == type && info.st_uid == geteuid()
+    }
+
     private func sweep(in parent: URL) {
         do {
             let names = try FileManager.default.contentsOfDirectory(atPath: parent.path)
@@ -129,14 +142,9 @@ final class SelfTestRoots: Sendable {
             where name.hasPrefix(prefix) && UUID(uuidString: String(name.dropFirst(prefix.count))) != nil {
                 if Task.isCancelled { return }
                 let root = parent.appendingPathComponent(name, isDirectory: true)
-                var info = stat()
-                guard lstat(root.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid() else {
-                    continue
-                }
+                guard owned(root.path, type: S_IFDIR) else { continue }
                 let path = root.appendingPathComponent(marker).path
-                guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == geteuid() else {
-                    continue
-                }
+                guard owned(path, type: S_IFREG) else { continue }
                 let descriptor = open(path, O_RDWR | O_EXLOCK | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
                 guard descriptor >= 0 else {
                     let code = errno

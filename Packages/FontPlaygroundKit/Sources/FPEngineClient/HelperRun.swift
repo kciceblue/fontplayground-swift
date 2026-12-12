@@ -125,7 +125,9 @@ final class HelperRun: @unchecked Sendable {
             terminateLocked()
         }
         lock.unlock()
-        finishIfReady()
+        // An observer can acquire the lock as soon as we release it. Never reacquire
+        // it on the synchronous cancellation path, even when the first try succeeded.
+        Self.cleanupQueue.async { [self] in finishIfReady() }
     }
 
     func waitUntilFinished() async {
@@ -269,7 +271,9 @@ final class HelperRun: @unchecked Sendable {
         timer.setEventHandler { [weak self] in
             self?.handleDeadlineFired(duration: duration)
         }
-        timer.schedule(deadline: .now() + Self.dispatchInterval(duration), leeway: .milliseconds(5))
+        // DispatchTime pauses in system sleep. Wake on wall time, but use ContinuousClock
+        // for the actual expiry decision (including a wake after the deadline).
+        timer.schedule(wallDeadline: .now() + Self.dispatchInterval(duration), leeway: .milliseconds(5))
         timer.resume()
         deadlineTimer = timer
     }
@@ -277,22 +281,25 @@ final class HelperRun: @unchecked Sendable {
     private func handleDeadlineFired(duration: Duration) {
         lock.withLock {
             guard !completed, !terminal, !cancelled, deadlineTimer != nil else { return }
-            if command == "scan" {
-                let elapsed = lastActivity.duration(to: .now)
-                if elapsed < duration {
-                    let remaining = duration - elapsed
-                    deadlineTimer?.schedule(
-                        deadline: .now() + Self.dispatchInterval(remaining),
-                        leeway: .milliseconds(5)
-                    )
-                    return
-                }
+            if let remaining = Self.remaining(until: duration, since: lastActivity, now: .now) {
+                deadlineTimer?.schedule(
+                    wallDeadline: .now() + Self.dispatchInterval(remaining),
+                    leeway: .milliseconds(5)
+                )
+                return
             }
             timedOut = duration
             deadlineTimer?.cancel()
             deadlineTimer = nil
             terminateLocked()
         }
+    }
+
+    static func remaining(
+        until duration: Duration, since activity: ContinuousClock.Instant, now: ContinuousClock.Instant
+    ) -> Duration? {
+        let remaining = duration - activity.duration(to: now)
+        return remaining > .zero ? remaining : nil
     }
 
     private func terminateLocked() {
