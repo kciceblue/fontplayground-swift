@@ -28,7 +28,8 @@ public struct Recipe: Sendable, Equatable, Codable {
         recipe.materials = materials; recipe.baseKey = baseKey; recipe.pins = pins
         recipe.defaultWeight = defaultWeight; recipe.defaultScale = defaultScale; recipe.names = names
         recipe.sampleText =
-            sampleText.isEmpty || sampleText == Samples.oldDefaultSample ? Samples.defaultSample : sampleText
+            sampleText.isEmpty || sampleText.utf8.elementsEqual(Samples.oldDefaultSample.utf8)
+            ? Samples.defaultSample : sampleText
         recipe.refreshNames()
         return recipe
     }

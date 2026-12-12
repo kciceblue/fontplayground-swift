@@ -9,7 +9,7 @@ import FPMacServices
     private var failedURLs = Set<URL>()
     func replaceAllUndoably(with text: String) -> Bool {
         guard let view = textView else { return false }
-        guard view.string != text else { return true }
+        guard !view.string.utf8.elementsEqual(text.utf8) else { return true }
         let range = NSRange(location: 0, length: (view.string as NSString).length)
         view.breakUndoCoalescing()
         if view.shouldChangeText(in: range, replacementString: text) {

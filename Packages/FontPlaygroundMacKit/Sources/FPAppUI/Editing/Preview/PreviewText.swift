@@ -23,7 +23,7 @@ public enum PreviewText {
     }
     public static func sampleSelectionLabel(_ text: String) -> String {
         // Derive the selection from the recipe so typing, undo and document loads stay in sync.
-        guard let preset = Samples.presets.first(where: { $0.text == text }) else {
+        guard let preset = Samples.presets.first(where: { $0.text.utf8.elementsEqual(text.utf8) }) else {
             return String(localized: "Custom Text", bundle: .module, comment: "preview.customText")
         }
         return ModelText.samplePresetLabel(preset.id)

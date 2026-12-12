@@ -128,6 +128,26 @@ import Testing
         model.setSampleText("ae\u{301}", fromEditor: true)
         #expect(unchanged.count == 0)
     }
+    @Test func applyingKoreanPresetReplacesDecomposedTextAndUndoRestoresExactScalars() throws {
+        let sample = try #require(Samples.presets.first { $0.id == "korean" })
+        let decomposed = sample.text.decomposedStringWithCanonicalMapping
+        let fixtures = try PreviewFixtureFonts()
+        let model = fixtures.model([fixtures.a], text: decomposed)
+        let editor = PreviewTextEditor.makeEditor(model: model)
+        defer { withExtendedLifetime(editor.scrollView) {} }
+        let undo = try #require(editor.textView.undoManager)
+        #expect(PreviewText.sampleSelectionLabel(model.previewSampleText) == "Custom Text")
+        undo.beginUndoGrouping()
+        model.applySample(id: sample.id)
+        undo.endUndoGrouping()
+        #expect(editor.textView.string.utf8.elementsEqual(sample.text.utf8))
+        #expect(model.recipe.sampleText.utf8.elementsEqual(sample.text.utf8))
+        #expect(PreviewText.sampleSelectionLabel(model.previewSampleText) == "Korean")
+        undo.undo()
+        #expect(editor.textView.string.utf8.elementsEqual(decomposed.utf8))
+        #expect(model.recipe.sampleText.utf8.elementsEqual(decomposed.utf8))
+        #expect(PreviewText.sampleSelectionLabel(model.previewSampleText) == "Custom Text")
+    }
     @Test func weightUndoPreservesDecomposedSampleScalars() throws {
         let rig = try RecipeTestRig()
         defer { rig.cleanup() }
