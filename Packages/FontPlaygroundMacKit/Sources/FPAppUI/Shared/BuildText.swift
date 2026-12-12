@@ -50,6 +50,11 @@ public enum BuildText {
         localized: "Open in Font Book", bundle: .module, comment: "build.openInFontBook")
     public static let uninstall = String(localized: "Uninstall", bundle: .module, comment: "build.uninstall")
     public static let details = String(localized: "Details", bundle: .module, comment: "build.details")
+    public static let fullPath = String(localized: "Full Path", bundle: .module, comment: "build.fullPath")
+    public static let savedPathTitle = String(
+        localized: "Saved Path", bundle: .module, comment: "build.savedPath.title")
+    public static let fullPathAccessibilityHint = String(
+        localized: "Show full saved path", bundle: .module, comment: "build.fullPath.accessibility")
     public static let name = String(localized: "Name", bundle: .module, comment: "build.name")
     public static let style = String(localized: "Style", bundle: .module, comment: "build.style")
     public static let namePlaceholder = String(

@@ -124,7 +124,7 @@ import os
         attributes = fonts.enumerated().map { index, font in
             let colour: NSColor
             if configuration.mode == .empty {
-                colour = .tertiaryLabelColor
+                colour = MixPalette.placeholderText
             } else if configuration.mix != nil && configuration.colourByFont {
                 colour = MixPalette.colour(forMaterialAt: index)
             } else {

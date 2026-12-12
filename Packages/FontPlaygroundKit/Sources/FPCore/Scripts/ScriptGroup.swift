@@ -31,18 +31,61 @@ public enum ScriptGroup: String, CaseIterable, Codable, CodingKeyRepresentable, 
     public static func of(_ scalar: Unicode.Scalar) -> ScriptGroup { of(scalar.value) }
 
     public static func groupsCovered(_ set: CodepointSet) -> [ScriptGroup] {
-        allCases.filter { set.intersectionCount(codepoints(of: $0)) > 0 }
+        guard !set.isEmpty else { return [] }
+        let counts = rawCounts(in: set)
+        var result: [ScriptGroup] = []
+        for (index, group) in allCases.enumerated() where counts[index] > 0 {
+            result.append(group)
+        }
+        return result
     }
 
     public static func codepoints(of group: ScriptGroup) -> CodepointSet { coverage[group] ?? .empty }
 
     public static func counts(in set: CodepointSet) -> [ScriptGroup: Int] {
+        guard !set.isEmpty else { return [:] }
+        let counts = rawCounts(in: set)
         var result: [ScriptGroup: Int] = [:]
-        for group in allCases {
-            let count = set.intersectionCount(codepoints(of: group))
-            if count > 0 { result[group] = count }
+        for (index, group) in allCases.enumerated() where counts[index] > 0 {
+            result[group] = counts[index]
         }
         return result
+    }
+
+    private static func rawCounts(in set: CodepointSet) -> [Int] {
+        var counts = Array(repeating: 0, count: allCases.count)
+        guard !set.isEmpty else { return counts }
+        let starts = ScriptGroupTable.starts
+        let groups = ScriptGroupTable.groups
+        let tableCount = starts.count
+        var tableIndex = 0
+
+        for range in set.ranges {
+            let start = range.lowerBound
+            let end = range.upperBound
+
+            let currentRunEnd = tableIndex + 1 < tableCount ? starts[tableIndex + 1] - 1 : 0x10FFFF
+            if currentRunEnd < start {
+                var low = tableIndex + 1
+                var high = tableCount
+                while low < high {
+                    let middle = low + (high - low) / 2
+                    if starts[middle] <= start { low = middle + 1 } else { high = middle }
+                }
+                tableIndex = low - 1
+            }
+
+            var cursor = start
+            while true {
+                let runEnd = tableIndex + 1 < tableCount ? starts[tableIndex + 1] - 1 : 0x10FFFF
+                let overlapEnd = min(end, runEnd)
+                counts[Int(groups[tableIndex])] += Int(overlapEnd - cursor) + 1
+                if overlapEnd == end { break }
+                cursor = overlapEnd + 1
+                tableIndex += 1
+            }
+        }
+        return counts
     }
 
     // ENGINE-2: the engine determines per-face support within these complex groups.

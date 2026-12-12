@@ -22,13 +22,23 @@ import Testing
                 == "PingFang SC, 苹方, in your font")
         #expect(PickerText.sampleHelp("abc") == "Sample: abc")
         #expect(PickerText.headerAccessibilityLabel("All Chinese fonts · 37") == "All Chinese fonts, 37")
+        #expect(
+            PickerText.diagnosticsTitle == "Font Diagnostics"
+                && PickerText.diagnosticsAccessibilityHint == "Show font diagnostics")
         #expect(PreviewText.editorAccessibilityLabel == "Preview text")
         #expect(
             PreviewText.sizeAccessibilityLabel == "Preview size"
                 && PreviewText.sizeAccessibilityValue(30) == "30 points")
         #expect(PreviewText.colourByFont == "Colour by Font" && PreviewText.sampleText == "Sample Text")
+        #expect(
+            PreviewText.sampleInputLabels("Mixed (English, Chinese, Japanese)")
+                == ["Mixed (English, Chinese, Japanese)", "Sample Text"])
+        #expect(PreviewText.sampleInputLabels("Custom Text") == ["Custom Text", "Sample Text"])
         #expect(PreviewText.builtBadgeAccessibilityLabel == "Showing the built font")
         #expect(BuildText.nameAccessibilityLabel == "Font name" && BuildText.styleAccessibilityLabel == "Style name")
+        #expect(
+            BuildText.fullPath == "Full Path" && BuildText.savedPathTitle == "Saved Path"
+                && BuildText.fullPathAccessibilityHint == "Show full saved path")
         #expect(
             BuildText.progressAccessibilityLabel == "Building your font"
                 && BuildText.progressAccessibilityValue(0.45) == "45 percent")

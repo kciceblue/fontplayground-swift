@@ -44,7 +44,8 @@ public struct PreviewPane: View {
             PreviewTextEditor(model: model)
                 .overlay(alignment: .topLeading) {
                     if model.recipe.sampleText.isEmpty {
-                        Text(PreviewText.placeholder).foregroundStyle(.tertiary).padding(14).allowsHitTesting(false)
+                        Text(PreviewText.placeholder).foregroundStyle(Color(nsColor: MixPalette.placeholderText))
+                            .padding(14).allowsHitTesting(false)
                     }
                 }
             if let note = model.missingNote(for: configuration) {
@@ -88,6 +89,7 @@ public struct PreviewPane: View {
             }
         }.fixedSize(horizontal: true, vertical: false).help(Text(PreviewText.sampleHelp))
             .accessibilityLabel(Text(PreviewText.sampleText)).accessibilityValue(Text(label))
+            .accessibilityInputLabels(PreviewText.sampleInputLabels(label).map { Text($0) })
     }
 }
 

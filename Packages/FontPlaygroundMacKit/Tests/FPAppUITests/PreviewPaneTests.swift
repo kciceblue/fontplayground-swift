@@ -9,17 +9,25 @@ import Testing
 @MainActor struct PreviewPaneTests {
     @Test func sampleSelectionFollowsPresetAndModelText() throws {
         let rig = try ShellRig(), model = AppModel(services: rig.services)
-        #expect(PreviewText.sampleSelectionLabel(model.recipe.sampleText) == "Mixed (English, Chinese, Japanese)")
+        let initial = PreviewText.sampleSelectionLabel(model.recipe.sampleText)
+        #expect(initial == "Mixed (English, Chinese, Japanese)")
+        #expect(PreviewText.sampleInputLabels(initial) == [initial, PreviewText.sampleText])
         for preset in Samples.presets {
             model.applySample(id: preset.id)
-            #expect(PreviewText.sampleSelectionLabel(model.recipe.sampleText) == ModelText.samplePresetLabel(preset.id))
+            let presetLabel = PreviewText.sampleSelectionLabel(model.recipe.sampleText)
+            #expect(presetLabel == ModelText.samplePresetLabel(preset.id))
+            #expect(PreviewText.sampleInputLabels(presetLabel) == [presetLabel, PreviewText.sampleText])
             model.recipe.setSampleText(preset.text + " edited")
-            #expect(PreviewText.sampleSelectionLabel(model.recipe.sampleText) == "Custom Text")
+            let customLabel = PreviewText.sampleSelectionLabel(model.recipe.sampleText)
+            #expect(customLabel == "Custom Text")
+            #expect(PreviewText.sampleInputLabels(customLabel) == [customLabel, PreviewText.sampleText])
             model.recipe.setSampleText(preset.text)
             #expect(PreviewText.sampleSelectionLabel(model.recipe.sampleText) == ModelText.samplePresetLabel(preset.id))
         }
         model.recipe.setSampleText("")
-        #expect(PreviewText.sampleSelectionLabel(model.recipe.sampleText) == "Custom Text")
+        let emptyLabel = PreviewText.sampleSelectionLabel(model.recipe.sampleText)
+        #expect(emptyLabel == "Custom Text")
+        #expect(PreviewText.sampleInputLabels(emptyLabel) == ["Custom Text", "Sample Text"])
     }
     func configuration(empty: Bool = false) -> PreviewConfiguration {
         .init(
@@ -70,6 +78,9 @@ import Testing
             PreviewText.sizeAccessibilityLabel == "Preview size"
                 && PreviewText.sizeAccessibilityValue(30) == "30 points")
         #expect(PreviewText.builtBadgeAccessibilityLabel == "Showing the built font")
+        let sampleTitle = PreviewText.sampleSelectionLabel(m.recipe.sampleText)
+        #expect(PreviewText.sampleText == "Sample Text" && sampleTitle == "Mixed (English, Chinese, Japanese)")
+        #expect(PreviewText.sampleInputLabels(sampleTitle) == [sampleTitle, "Sample Text"])
     }
     @Test func missingNoteMemoizesAcrossDisplayUpdatesAndInvalidatesOnContentOrLanguageChanges() throws {
         let rig = try ShellRig()

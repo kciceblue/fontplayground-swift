@@ -588,6 +588,8 @@ def embolden(font: TTFont, delta_weight: int) -> BoldResult: ...
 3. As in the reference: `convertConicsToQuads()`, translate by `w / 2`, draw into `TTGlyphPen(None)`, `recalcBounds`, store the glyph, and set `hmtx[name] = (advance + round(w), glyph.xMin)`. **Skipped glyphs get the same shift and advance**, so spacing and CJK full-width grids stay uniform.
 4. `added_bytes += len(glyph.compile(glyf, recalcBBoxes=False)) - before`, and `emboldened += 1` unless the glyph was skipped.
 
+Steps 1–4 define the result, not the code path. For speed the implementation draws simple glyphs straight from their `glyf` points, converts conics only when one is present, and rounds, bounds and counts compiled bytes in one pen pass without calling `compile`. Composite, cubic and malformed glyphs go through fontTools' own `draw`, which raises on the malformed ones as before. The glyphs, `hmtx`, `hhea.advanceWidthMax` and `BoldResult` must stay identical to these steps. That includes Skia's float32 translate before rounding.
+
 `hhea.advanceWidthMax` is recomputed as before. The byte accounting costs about 1.4 s per pass over 38,000 glyphs on the reference machine, against 25–32 s of union work.
 
 **Call site** (`prepare.py:165-171`), when `delta >= 50`:

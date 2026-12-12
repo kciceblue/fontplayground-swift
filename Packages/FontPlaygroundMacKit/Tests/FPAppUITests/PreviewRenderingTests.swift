@@ -181,12 +181,21 @@ import Testing
         for index in 0..<v.textStorage!.length {
             #expect(
                 v.textStorage!.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor
-                    == .tertiaryLabelColor)
+                    == MixPalette.placeholderText)
             #expect(v.textStorage!.attribute(.backgroundColor, at: index, effectiveRange: nil) == nil)
             #expect(CTFontGetSize(previewFont(v, at: index)) == 30)
         }
         m.previewPointSize = 12; e.coordinator.refresh();
         #expect(CTFontGetSize(previewFont(v, at: 0)) == 12 && v.textLayoutManager != nil)
+        // The size-only path reapplies the .empty attributes over the cached runs, and a colour-only change returns
+        // early, so both keep the placeholder colour.
+        m.colourByFont = true; e.coordinator.refresh()
+        for index in 0..<v.textStorage!.length {
+            #expect(
+                v.textStorage!.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor
+                    == MixPalette.placeholderText)
+            #expect(CTFontGetSize(previewFont(v, at: index)) == 12)
+        }
     }
     @Test func colourTogglePreservesSourcesAndRuns() throws {
         let f = try PreviewFixtureFonts()
