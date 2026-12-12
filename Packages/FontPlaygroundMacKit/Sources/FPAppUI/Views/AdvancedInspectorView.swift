@@ -70,6 +70,7 @@ public struct AdvancedInspectorView: View {
                         step: 1,
                         accessibilityLabel: AdvancedText.defaultSizeAccessibilityLabel,
                         alignment: .trailing,
+                        announce: { model.announceSizeFieldError($0) },
                         onCommit: { applyDefaults(weightIndex: nil, sizePercent: $0) }
                     )
                     .id(defaultSizeFieldIdentity)

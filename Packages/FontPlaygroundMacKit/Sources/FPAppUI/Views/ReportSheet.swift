@@ -15,7 +15,7 @@ import SwiftUI
                     maxWidth: .infinity, alignment: .leading)
             }
             HStack {
-                Button(ShellText.copy) { system.copyToPasteboard(text) }
+                Button(ShellText.copy) { copyReport() }
                 Spacer()
                 Button(ShellText.done) { dismiss() }.keyboardShortcut(Self.defaultShortcut)
             }
@@ -32,5 +32,10 @@ import SwiftUI
                 .focusable(false)
                 .accessibilityHidden(true)
         }
+    }
+    func copyReport() {
+        // Confirm only what happened: a refused pasteboard write must not be announced as copied.
+        guard system.copyToPasteboard(text) else { return }
+        system.announce(ShellText.reportCopied, priority: .medium)
     }
 }

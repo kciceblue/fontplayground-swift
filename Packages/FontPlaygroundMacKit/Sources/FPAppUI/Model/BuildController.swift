@@ -149,6 +149,8 @@ import Observation
                 pendingRemoval = previous.font; _ = await removePrevious(id: id)
             } else {
                 state = .installed; attention()
+                app.announcements.announce(
+                    BuildText.installedStatus(font.fullName), priority: .medium, channel: .buildStatus)
             }
         } catch InstallError.conflict(let conflict) {
             present(conflict, prior: prior, spec: result.spec, id: id)
@@ -179,7 +181,13 @@ import Observation
             guard current(id) else { return false }
             _ = await app.services.catalog.noteRemoved(old.fileURL)
             guard current(id) else { return false }
-            pendingRemoval = nil; state = .installed; if notify { attention() }; return true
+            pendingRemoval = nil; state = .installed
+            if notify {
+                attention()
+                app.announcements.announce(
+                    BuildText.installedStatus(installed.font.fullName), priority: .medium, channel: .buildStatus)
+            }
+            return true
         } catch {
             if current(id) {
                 fail(BuildText.replaceError(installed.font.fullName, old.fullName, error.localizedDescription))
@@ -203,28 +211,48 @@ import Observation
             do {
                 try app.services.writeFile(Data(contentsOf: result.url), url)
                 self.savedURL = url; self.state = .saved; self.attention()
+                app.announcements.announce(
+                    BuildText.savedStatus(ShellText.shortPath(url.path, home: NSHomeDirectory())),
+                    priority: .medium, channel: .buildStatus)
             } catch { self.fail(BuildText.saveError(error.localizedDescription)) }
         }
     }
     func build() {
         guard mayStart else { return }
         operation { id in
-            if await self.forge(intent: nil, id: id), self.current(id) { self.state = .built; self.attention() }
+            if await self.forge(intent: nil, id: id), self.current(id) {
+                self.state = .built; self.attention()
+                self.app?.announcements.announce(BuildText.done, priority: .medium, channel: .buildStatus)
+            }
         }
     }
     private func operation(_ body: @escaping @MainActor (UUID) async -> Void) {
         let id = UUID(); runID = id; pendingOperation = true
+        // Each user action gets its own feedback, even when it repeats the last one (a second save to the same
+        // file, a retry failing the same way); deduplication only quiets repeats within one run.
+        app?.announcements.clear(.buildStatus); app?.announcements.clear(.buildProgress)
         task = Task { @MainActor in
             await body(id)
             if self.current(id) { self.pendingOperation = false; self.task = nil }
         }
     }
     private func current(_ id: UUID) -> Bool { id == runID }
-    private func enter(_ state: BuildState) { notice = nil; lastErrorDetail = nil; self.state = state }
+    private func enter(_ state: BuildState) {
+        notice = nil; lastErrorDetail = nil; self.state = state
+        switch state {
+        case .installing:
+            app?.announcements.announce(BuildText.installingStatus, priority: .low, channel: .buildProgress)
+        case .saving:
+            app?.announcements.announce(BuildText.savingStatus, priority: .low, channel: .buildProgress)
+        default: break
+        }
+    }
     private func forge(intent: BuildIntent?, id: UUID) async -> Bool {
         guard let app, current(id) else { return false }
         let recipe = app.recipe, services = app.services
         enter(.building(intent: intent, stage: BuildText.starting, fraction: 0, stopping: false))
+        app.announcements.announce(
+            BuildText.buildingStatus(StageText.lowerFirst(BuildText.starting)), priority: .low, channel: .buildProgress)
         let token = services.system.beginActivity(reason: BuildText.activity); activity = token
         var output: URL?
         var kept = false
@@ -249,12 +277,21 @@ import Observation
                                 for: progress.stage, materialIndex: progress.materialIndex,
                                 materials: recipe.materials) ?? previous
                         state = .building(intent: intent, stage: stage, fraction: progress.fraction, stopping: false)
+                        if stage != previous {
+                            app.announcements.announce(
+                                BuildText.buildingStatus(StageText.lowerFirst(stage)),
+                                priority: .low, channel: .buildProgress)
+                        }
                     }
                 case .finished(let value): report = value
                 }
             }
             guard current(id) else { return false }
-            guard !Task.isCancelled, !stopping else { state = .cancelled; return false }
+            guard !Task.isCancelled, !stopping else {
+                state = .cancelled
+                app.announcements.announce(BuildText.cancelled, priority: .medium, channel: .buildStatus)
+                return false
+            }
             guard let report else {
                 throw EngineError.protocolViolation("helper exited without a result", stderrTail: "")
             }
@@ -268,6 +305,7 @@ import Observation
             guard current(id) else { return false }
             if Task.isCancelled || stopping || error is CancellationError {
                 state = .cancelled
+                app.announcements.announce(BuildText.cancelled, priority: .medium, channel: .buildStatus)
             } else {
                 let failure = EngineErrorText.buildFailure(error, materials: recipe.materials)
                 fail(failure.message, detail: failure.detail)
@@ -279,6 +317,8 @@ import Observation
     public func cancel() {
         guard case .building(let intent, _, let fraction, false) = state else { return }
         state = .building(intent: intent, stage: BuildText.stopping, fraction: fraction, stopping: true)
+        app?.announcements.announce(
+            BuildText.buildingStatus(StageText.lowerFirst(BuildText.stopping)), priority: .low, channel: .buildProgress)
         Self.cancelOffMainThread(task)
     }
     /// Swift runs the engine stream's `onTermination` on the thread that cancels its consumer, and that handler returns
@@ -304,7 +344,10 @@ import Observation
         }
         if current(id) {
             runID = UUID(); self.task = nil; pendingOperation = false
-            if isBusy { state = .cancelled }
+            if isBusy {
+                state = .cancelled
+                app?.announcements.announce(BuildText.cancelled, priority: .medium, channel: .buildStatus)
+            }
             if let output, let app { BuildOutputs.delete(output, builds: app.services.paths.builds) }
             outputURL = nil; endActivity()
         }
@@ -320,14 +363,19 @@ import Observation
                 guard self.current(id) else { return }
                 _ = await app.services.catalog.noteRemoved(installed.font.fileURL)
                 guard self.current(id) else { return }
-                self.notice = outcome == .notInstalled ? BuildText.notInstalled : BuildText.removed
+                let message = outcome == .notInstalled ? BuildText.notInstalled : BuildText.removed
+                self.notice = message
                 self.installed = nil; self.pendingRemoval = nil; self.lastErrorDetail = nil; self.state = .idle
+                app.announcements.announce(message, priority: .medium, channel: .buildStatus)
             } catch { if self.current(id) { self.fail(BuildText.removeError(error.localizedDescription)) } }
         }
     }
     public func showInFinder() {
         guard let file = shownFile, FileManager.default.fileExists(atPath: file.path) else {
-            notice = BuildText.fileGone; return
+            notice = BuildText.fileGone
+            app?.announcements.announce(
+                BuildText.fileGone, priority: .medium, channel: .buildStatus, deduplicate: false)
+            return
         }
         notice = nil; app?.services.system.reveal([file])
     }
@@ -346,6 +394,7 @@ import Observation
         if let outputURL, let app { BuildOutputs.delete(outputURL, builds: app.services.paths.builds) }
         outputURL = nil; discardResultFiles(); installed = nil; pendingRemoval = nil; savedURL = nil
         notice = nil; lastReport = nil; lastErrorDetail = nil; state = .idle
+        app?.announcements.clear(.buildStatus); app?.announcements.clear(.buildProgress)
     }
     public func discardResultFiles() {
         if let result, let app { BuildOutputs.delete(result.url, builds: app.services.paths.builds) }
@@ -357,6 +406,7 @@ import Observation
     private func fail(_ message: String, detail: String? = nil) {
         lastErrorDetail = ReportText.failure(message: message, detail: detail ?? ""); state = .failed(message: message);
         attention()
+        app?.announcements.announce(message, priority: .high, channel: .buildStatus)
     }
     private func attention() {
         guard let system = app?.services.system, !system.isAppActive else { return }

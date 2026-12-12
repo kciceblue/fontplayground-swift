@@ -38,6 +38,7 @@ private struct MissingNoteCacheKey: Equatable {
     public let settings: SettingsStore
     public let build: BuildController
     public let renderer: any FontRendering
+    public let announcements: AccessibilityAnnouncementCoordinator
     @ObservationIgnored let previewController = PreviewController()
     public var recipe: Recipe { didSet { recipeDidChange(from: oldValue) } }
     public private(set) var analysis: RecipeAnalysis
@@ -55,14 +56,43 @@ private struct MissingNoteCacheKey: Equatable {
     public private(set) var faceCatalog = FaceCatalog([])
     public internal(set) var catalogStatus = CatalogStatus()
     public var isBuilding = false {
-        didSet { if isBuilding { pickRequest = nil; trial = nil } else { runDeferredReconcile() } }
+        didSet {
+            if isBuilding {
+                // Every build progress tick sets this again; close the picker and its speech only on entry.
+                if !oldValue {
+                    picker.cancel()
+                    announcements.clear(.pickerFilter); announcements.clear(.trialBanner)
+                    announcements.clear(.pickerScan)
+                }
+                pickRequest = nil; trial = nil
+            } else {
+                runDeferredReconcile()
+            }
+        }
     }
     public var pickRequest: PickRequest?
-    let picker = PickerModel()
+    let picker: PickerModel
     var platformPreferredNames: [String: String] = [:]
     @ObservationIgnored var platformFontLookup: (@Sendable ([String: String]) async -> [String: String])? = nil
-    public var trial: PreviewTrial?
-    public var builtFont: BuiltFontPreview?
+    public var trial: PreviewTrial? {
+        didSet {
+            guard trial != oldValue else { return }
+            if let banner = trial?.banner {
+                announcements.announce(banner, priority: .low, channel: .trialBanner)
+            } else {
+                announcements.clear(.trialBanner)
+            }
+            updateBuiltPreviewAnnouncement()
+            scheduleMissingGlyphAnnouncement()
+        }
+    }
+    public var builtFont: BuiltFontPreview? {
+        didSet {
+            guard builtFont != oldValue else { return }
+            updateBuiltPreviewAnnouncement()
+            scheduleMissingGlyphAnnouncement()
+        }
+    }
     public var previewPointSize: Int { didSet { if oldValue != previewPointSize { schedulePreferenceSave() } } }
     public var colourByFont: Bool { didSet { if oldValue != colourByFont { schedulePreferenceSave() } } }
     public internal(set) var previewCaretAttribution: PreviewCaretAttribution?
@@ -95,6 +125,9 @@ private struct MissingNoteCacheKey: Equatable {
     @ObservationIgnored var autosavePending = false
     @ObservationIgnored var preferencesPending = false
     @ObservationIgnored var autosaveFailureReported = false
+    /// Set once the engine check or the first catalog refresh has reported the engine unavailable at launch
+    /// (`postLaunchEngineUnavailable`).
+    @ObservationIgnored var launchEngineUnavailableReported = false
     @ObservationIgnored var restorationWarnings: [String] = []
     @ObservationIgnored var pendingDocument: RecipeDocument?
     @ObservationIgnored var pendingLegacy: Data?
@@ -138,10 +171,12 @@ private struct MissingNoteCacheKey: Equatable {
         // UI-15: collapse before presentation; native minimum-size propagation otherwise widens the window first.
         sidebarVisibility = .detailOnly
     }
-    public init(services: AppServices) {
+    public init(services: AppServices, clock: any Clock<Duration> = ContinuousClock()) {
         self.services = services
         settings = SettingsStore(defaults: services.defaults, probe: services.fileProbe)
         renderer = services.renderer; build = BuildController()
+        announcements = AccessibilityAnnouncementCoordinator(system: services.system, clock: clock)
+        picker = PickerModel(clock: clock)
         let empty = Recipe(); recipe = empty; analysis = empty.analyze()
         previewPointSize = settings.value.previewPointSize; colourByFont = settings.value.colourByFont
         inspectorPresented = settings.inspectorPresented; increaseContrast = services.system.increaseContrast
@@ -168,7 +203,87 @@ private struct MissingNoteCacheKey: Equatable {
         analysisRunCount += 1
         if stage == .full { fullPlanCount += 1 }
         analysis = recipe.analyze(reusing: analysis, from: old)
+        updateBuiltPreviewAnnouncement()
+        announceRecipeWarnings()
+        scheduleMissingGlyphAnnouncement()
         if launchPhase == .ready { scheduleAutosave() }
+    }
+    /// Speaks the recipe problem the action bar shows. Medium, not high: it runs on every edit of the names and the
+    /// sample, and high-priority speech interrupts whatever VoiceOver is saying, such as its echo of the typing.
+    private func announceRecipeWarnings() {
+        if case .unavailable = engineStatus {
+            // The action bar shows only the engine problem then (ActionBarState.make), and the engine-unavailable
+            // notice has already said so: announce it once, not again on each edit.
+            announcements.clear(.buildWarning)
+        } else if let nameProblem = NameValidation.problem(family: recipe.names.family, style: recipe.names.style) {
+            announcements.announce(nameProblem, priority: .medium, channel: .buildWarning)
+        } else if let validity = analysis.validity, validity != .empty {
+            announcements.announce(ModelText.problem(validity, in: recipe), priority: .medium, channel: .buildWarning)
+        } else if let warning = analysis.glyphWarning {
+            announcements.announce(ModelText.glyphWarning(warning), priority: .medium, channel: .buildWarning)
+        } else {
+            announcements.clear(.buildWarning)
+        }
+    }
+    /// Speaks the built-font badge when the preview enters built mode; leaving it re-arms the announcement.
+    /// Mirrors `PreviewConfiguration.make`, but compares the analysis's cached spec so typing never recomputes it.
+    private func updateBuiltPreviewAnnouncement() {
+        guard let builtFont, trial == nil, builtFont.spec == analysis.forgeSpec,
+            previewController.builtCoverage(for: builtFont.url, renderer: renderer) != nil
+        else {
+            announcements.clear(.previewBuilt)
+            return
+        }
+        announcements.announce(PreviewText.builtBadgeAccessibilityLabel, priority: .medium, channel: .previewBuilt)
+    }
+    /// `delay` overrides the note's usual 400 ms wait (`caretReadoutScheduled(after:)`).
+    func scheduleMissingGlyphAnnouncement(delay: Duration? = nil) {
+        guard !terminated else { return }
+        guard !recipe.materials.isEmpty || trial != nil else {
+            announcements.clear(.missingGlyphs)
+            return
+        }
+        // Medium, like the recipe problems: typing schedules it. `missingNote()` is the memo MissingNoteStrip reads,
+        // so the note is worked out once for the strip and the speech.
+        announcements.announceDebounced(priority: .medium, channel: .missingGlyphs, delay: delay) { [weak self] in
+            self?.missingNote()?.text
+        }
+    }
+    /// How long after a caret readout's delay ends a held-back missing-characters note still waits, so the readout,
+    /// which also waits for the main actor, is spoken first and drops the note.
+    static let caretReadoutMargin: Duration = .milliseconds(200)
+    /// A caret readout is on its way, `delay` from now (PreviewTextView: navigation only, never while typing). It
+    /// answers the user's latest action, so a pending missing-characters note must not speak before it: the note's
+    /// wait starts again, and lasts until `caretReadoutMargin` after the readout's delay if that is longer. The
+    /// readout drops the note when it is spoken (`announceCaretAttribution`); a readout that a newer caret move
+    /// supersedes, or that never speaks, leaves the note to speak when its wait ends.
+    func caretReadoutScheduled(after delay: Duration) {
+        guard announcements.pendingTasks[.missingGlyphs] != nil else { return }
+        scheduleMissingGlyphAnnouncement(delay: max(announcements.debounceDelay, delay + Self.caretReadoutMargin))
+    }
+    /// Speaks a caret readout. A pending missing-characters note, held back while the readout waited
+    /// (`caretReadoutScheduled(after:)`), would only talk over it, so the readout drops that note.
+    func announceCaretAttribution(_ message: String) {
+        dropPendingMissingNote()
+        // PreviewTextView already skips the run it has just announced; moving away and back is new feedback.
+        announcements.announce(message, priority: .medium, channel: .caretAttribution, deduplicate: false)
+    }
+    /// The next edit speaks a dropped note unless it was already heard. The channel's memory of the note it last
+    /// spoke is kept only while that is still the note: one that went away (its pending speech would have said
+    /// nothing and forgotten it) or changed is forgotten here, so it speaks when it comes back.
+    private func dropPendingMissingNote() {
+        guard announcements.pendingTasks[.missingGlyphs] != nil else { return }
+        announcements.cancel(.missingGlyphs, keepingMemoryOf: missingNote()?.text)
+    }
+    /// A size field refused what was typed. PercentStepperField speaks each new error once, on commit.
+    func announceSizeFieldError(_ message: String) {
+        announcements.announce(message, priority: .high, channel: .sizeField, deduplicate: false)
+    }
+    func announceWeightSwaps(_ swaps: [WeightSwap]) {
+        guard !swaps.isEmpty else { return }
+        let notes = swaps.map(ModelText.weightSwap).joined(separator: " ")
+        announcements.announce(
+            ShellText.weightSwapAnnouncement(notes), priority: .medium, channel: .weightSwap, deduplicate: false)
     }
     func advancedModel(locale: Locale = .current) -> AdvancedModel {
         let key = AdvancedModelCacheKey(
@@ -200,7 +315,12 @@ private struct MissingNoteCacheKey: Equatable {
     }
     // State transitions live beside private setters; workflow code stays in focused extensions.
     func setLaunchPhase(_ phase: LaunchPhase) { launchPhase = phase }
-    func setEngineStatus(_ status: EngineStatus) { engineStatus = status }
+    func setEngineStatus(_ status: EngineStatus) {
+        // Going unavailable is spoken by the engine-unavailable notice that follows (Launch); this only quiets or
+        // re-arms the recipe problems.
+        engineStatus = status
+        announceRecipeWarnings()
+    }
     func setFolderIssues(_ issues: [String: String]) { folderIssues = issues }
     public func displayOptionsChanged() { increaseContrast = services.system.increaseContrast }
     public var commandState: CommandState {

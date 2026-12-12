@@ -53,6 +53,24 @@ extension AppModel {
         }
         picker.onUse = { [weak self] in self?.usePickedFace($0) }
         picker.onCancel = { [weak self] in self?.cancelPicker() }
+        picker.onFilterStatusChanged = { [weak self] in
+            // Resolved on delivery: a scan or close in the meantime drops it, and each settled search speaks.
+            self?.announcements.announceDebounced(priority: .low, channel: .pickerFilter, deduplicate: false) {
+                [weak self] in self?.picker.filterAnnouncement
+            }
+        }
+        picker.onScanStatusChanged = { [weak self] status, priority in
+            // A scan replaces the list a pending filter result described.
+            self?.announcements.clear(.pickerFilter)
+            self?.announcements.announce(status, priority: priority, channel: .pickerScan)
+        }
+        picker.onClosed = { [weak self] in
+            // Forget, not only drop: a picker opened again speaks its banner and scan status afresh.
+            guard let self else { return }
+            self.announcements.clear(.pickerFilter)
+            self.announcements.clear(.trialBanner)
+            self.announcements.clear(.pickerScan)
+        }
         picker.open(
             .init(
                 request: request, main: recipe.main, recipeKeys: Set(recipe.keys), suggestions: suggestions,

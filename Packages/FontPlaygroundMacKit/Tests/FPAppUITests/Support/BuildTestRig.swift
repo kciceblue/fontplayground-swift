@@ -14,12 +14,14 @@ import Testing
     let model: AppModel
     var build: BuildController { model.build }
     var bar: ActionBarState { build.actionBarState }
-    init() throws {
+    /// Tests that check announcements pass a `ManualClock`, so the model's debounced speech (missing characters,
+    /// picker search) can't fire in the middle of an exact-list assertion when a loaded runner stretches the test.
+    init(clock: any Clock<Duration> = ContinuousClock()) throws {
         temp = try ShellTempDirectory()
         var services = AppServices.testing(root: temp.url, defaults: temp.defaults, catalog: catalog)
         services.engine = engine; services.installer = installer; services.system = system; services.panels = panels
         services.writeFile = { [writer] in try writer.write($0, to: $1) }; services.fileProbe = probe
-        model = AppModel(services: services)
+        model = AppModel(services: services, clock: clock)
         model.edit { recipe in
             recipe.add(ShellFaces.make(path: temp.url.appendingPathComponent("A.ttf").path, text: "abc1,"))
             recipe.add(

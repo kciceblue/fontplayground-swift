@@ -20,9 +20,9 @@ import os
     private(set) var isOpen = false
     private(set) var context = Context(
         request: .init(languageID: "any"), main: nil, recipeKeys: [], suggestions: [], preferredFamilies: [:])
-    var languageID = "any" { didSet { if languageID != oldValue { rebuild() } } }
-    var query = "" { didSet { if query != oldValue { rebuild() } } }
-    var showsUnshapable = false { didSet { if showsUnshapable != oldValue { rebuild() } } }
+    var languageID = "any" { didSet { if languageID != oldValue { rebuild(); notifyFilterStatus() } } }
+    var query = "" { didSet { if query != oldValue { rebuild(); notifyFilterStatus() } } }
+    var showsUnshapable = false { didSet { if showsUnshapable != oldValue { rebuild(); notifyFilterStatus() } } }
     private(set) var rows: [PickerRow] = []
     private(set) var currentRowID: PickerRow.ID?
     var chosenStyle: FaceRecord? { didSet { if chosenStyle != oldValue { scheduleCandidate() } } }
@@ -46,6 +46,9 @@ import os
     @ObservationIgnored var visibleRowCount: () -> Int = { 10 }
     @ObservationIgnored var insertSearchText: (String) -> Void = { _ in }
     @ObservationIgnored var scanStarted: () -> Void = {}
+    @ObservationIgnored var onFilterStatusChanged: () -> Void = {}
+    @ObservationIgnored var onScanStatusChanged: (String, AnnouncementPriority) -> Void = { _, _ in }
+    @ObservationIgnored var onClosed: () -> Void = {}
 
     init(
         locale: Locale = .current, candidateDelay: Duration = .milliseconds(120),
@@ -69,6 +72,16 @@ import os
             count: catalog.filter { !PickerRows.isHidden($0) && !$0.suspiciousCoverage }.count,
             unreadable: status.unreadable.count, locale: locale)
     }
+    /// What VoiceOver hears once a filter change settles: the no-match wording, or how many families the list
+    /// now shows (not the catalog size that `statusText` reports). Nil while closed or scanning.
+    var filterAnnouncement: String? {
+        guard isOpen, !status.isScanning else { return nil }
+        let listed = rows.filter { $0.familyRow != nil && $0.id.section != .suggested }.count
+        return PickerText.status(
+            scanning: false, done: 0, total: 0, empty: rows.isEmpty,
+            query: query.trimmingCharacters(in: .whitespacesAndNewlines), language: language, count: listed,
+            unreadable: 0, locale: locale)
+    }
     var statusHelp: String {
         PickerText.statusHelp(
             unreadable: status.unreadable, hidden: status.hiddenCount, duplicates: status.duplicateCount, locale: locale
@@ -90,33 +103,53 @@ import os
             .init(section: .all, text: $0.family, faceKey: nil)
         }
         isOpen = true; opening = true; rebuild(); opening = false
+        if status.isScanning { onScanStatusChanged(PickerText.scanStart, .low) }
     }
+    /// A status-only update (FontPickerView's `.onChange(of: catalogStatus)`, or `AppModel.receiveSnapshot` when
+    /// the faces are unchanged): the index is kept. A scan's start and end are announced here as well as in
+    /// `catalogChanged`, so a scan that ends without changing the faces is still heard.
     func statusChanged(_ status: CatalogStatus) {
-        let started = !self.status.isScanning && status.isScanning
-        let finished = self.status.isScanning && !status.isScanning
-        self.status = status
-        if started { scanStarted() }
-        guard isOpen else { return }
-        if finished {
-            refreshTask?.cancel(); refreshTask = nil; rebuild()
-        }
+        guard self.status != status else { return }
+        let finished = applyStatus(status)
+        guard isOpen, finished else { return }
+        refreshTask?.cancel(); refreshTask = nil; rebuild()
+        onScanStatusChanged(statusText, .medium)
     }
     func catalogChanged(_ catalog: [FaceRecord], status: CatalogStatus) {
-        let started = !self.status.isScanning && status.isScanning
         let facesChanged = self.catalog != catalog
+        guard facesChanged || self.status != status else { return }
         if facesChanged {
             self.catalog = catalog; index = .init(catalog); indexBuildCount += 1
         }
-        self.status = status
-        if started { scanStarted() }
+        let finished = applyStatus(status)
         guard isOpen else { return }
-        if !status.isScanning { refreshTask?.cancel(); refreshTask = nil; rebuild(); return }
+        if !status.isScanning {
+            refreshTask?.cancel(); refreshTask = nil; rebuild()
+            if finished { onScanStatusChanged(statusText, .medium) }
+            return
+        }
         guard facesChanged, refreshTask == nil else { return }
         refreshTask = Task { [weak self, refreshInterval, clock] in
             do { try await clock.sleep(for: refreshInterval) } catch { return }
             guard let self, self.isOpen else { return }
             self.refreshTask = nil; self.rebuild()
         }
+    }
+    /// Stores `status`; on a scan start, fires `scanStarted` and, while open, announces it. Returns whether a scan
+    /// just finished, so the caller can announce the result after rebuilding the rows.
+    private func applyStatus(_ status: CatalogStatus) -> Bool {
+        let started = !self.status.isScanning && status.isScanning
+        let finished = self.status.isScanning && !status.isScanning
+        self.status = status
+        if started {
+            scanStarted()
+            if isOpen { onScanStatusChanged(PickerText.scanStart, .low) }
+        }
+        return finished
+    }
+    private func notifyFilterStatus() {
+        guard isOpen, !status.isScanning else { return }
+        onFilterStatusChanged()
     }
     private func rebuild() {
         guard isOpen else { return }
@@ -167,6 +200,7 @@ import os
     func cancel() {
         firstTableDraw()
         isOpen = false; candidateTask?.cancel(); candidateTask = nil; refreshTask?.cancel(); refreshTask = nil
+        onClosed()
     }
     func choose() { if let face = use() { onUse(face) } }
     func requestCancel() { cancel(); onCancel() }

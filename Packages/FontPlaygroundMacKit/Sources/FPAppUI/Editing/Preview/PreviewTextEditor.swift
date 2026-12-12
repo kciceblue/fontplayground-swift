@@ -56,6 +56,11 @@ struct PreviewTextEditor: NSViewRepresentable {
         view.onZoom = { [weak model, weak view] size in
             model?.previewPointSize = size; view?.pointSize = size
         }
+        // Through the model's announcement coordinator, so the readout and the missing-characters note never both
+        // speak for the same moment: a scheduled readout holds a pending note back past its delay
+        // (AppModel.caretReadoutScheduled), and a spoken one drops it (AppModel.announceCaretAttribution).
+        view.announcementScheduled = { [weak model] delay in model?.caretReadoutScheduled(after: delay) }
+        view.announcementHandler = { [weak model] message in model?.announceCaretAttribution(message) }
         model.previewController.textView = view
         coordinator.updateCaretAttribution(announce: false)
         return (scroll, view)

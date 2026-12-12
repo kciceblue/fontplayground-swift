@@ -5,11 +5,19 @@ import Foundation
 
 extension AppModel {
     public func postNotice(_ notice: AppNotice) {
+        // Speak a notice when its banner appears or its text changes, judged against what is on screen now:
+        // a notice removed by `reconcile` or dismissed speaks again when it returns.
+        let shown: Bool
         if let index = notices.firstIndex(where: { $0.kind == notice.kind }) {
+            shown = notices[index].text == notice.text
             notices[index] = notice
         } else {
+            shown = false
             notices.append(notice)
         }
+        guard !shown else { return }
+        announcements.announce(
+            notice.text, priority: notice.kind.announcementPriority, channel: .notice, deduplicate: false)
     }
     public func dismissNotice(_ id: UUID) { notices.removeAll { $0.id == id } }
     public func revealNotice(_ notice: AppNotice) { if let url = notice.revealURL { services.system.reveal([url]) } }

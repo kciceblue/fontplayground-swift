@@ -153,6 +153,7 @@ public struct AdvancedModel {
                 swaps = recipe.applyRealWeights(in: catalog, plan: cachedPlan)
             }
         }
+        if !swaps.isEmpty { model.announceWeightSwaps(swaps) }
         return swaps
     }
 }

@@ -2,6 +2,7 @@ import AppKit
 import FPCore
 
 public enum SystemEvent: Sendable { case didBecomeActive, displayOptionsChanged }
+public enum AnnouncementPriority: Hashable, Sendable { case low, medium, high }
 public struct ActivityToken: Hashable, Sendable { public let id: UUID; public init(id: UUID = UUID()) { self.id = id } }
 @MainActor public protocol SystemActions: AnyObject {
     var isAppActive: Bool { get }
@@ -18,7 +19,9 @@ public struct ActivityToken: Hashable, Sendable { public let id: UUID; public in
     func beginActivity(reason: String) -> ActivityToken
     func endActivity(_ token: ActivityToken)
     func showAboutPanel(credits: String)
-    func copyToPasteboard(_ text: String)
+    /// Returns whether the pasteboard accepted the text.
+    @discardableResult func copyToPasteboard(_ text: String) -> Bool
+    func announce(_ message: String, priority: AnnouncementPriority)
     /// The language FPAppUI's strings use in this process (localisation.md D5).
     var runningLanguage: String { get }
     /// The user's system-wide language list, without the app's own override.
@@ -83,8 +86,20 @@ public struct ActivityToken: Hashable, Sendable { public let id: UUID; public in
                 ])
         ])
     }
-    func copyToPasteboard(_ text: String) {
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
+    func copyToPasteboard(_ text: String) -> Bool {
+        NSPasteboard.general.clearContents(); return NSPasteboard.general.setString(text, forType: .string)
+    }
+    func announce(_ message: String, priority: AnnouncementPriority) {
+        guard !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let app = NSApp else { return }
+        let level: NSAccessibilityPriorityLevel =
+            switch priority {
+            case .low: .low
+            case .medium: .medium
+            case .high: .high
+            }
+        NSAccessibility.post(
+            element: app, notification: .announcementRequested,
+            userInfo: [.announcement: message, .priority: level.rawValue])
     }
     var runningLanguage: String { LocalizationSupport.runningLanguage }
     var systemLanguages: [String] {

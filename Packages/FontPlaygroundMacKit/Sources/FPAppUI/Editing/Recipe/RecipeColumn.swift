@@ -19,7 +19,8 @@ import SwiftUI
                         VStack(alignment: .leading, spacing: 5) {
                             FontCardView(
                                 state: card, renderer: model.renderer, colourByFont: model.colourByFont,
-                                isLocked: state.isLocked, onAction: perform)
+                                isLocked: state.isLocked, announce: { model.announceSizeFieldError($0) },
+                                onAction: perform)
                             ForEach(Array(swaps.filter { $0.to.key == card.id }.enumerated()), id: \.offset) {
                                 _, swap in
                                 HStack(alignment: .firstTextBaseline) {

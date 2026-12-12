@@ -9,15 +9,16 @@ import SwiftUI
     let renderer: any FontRendering
     let colourByFont: Bool
     let isLocked: Bool
+    let announce: @MainActor (String) -> Void
     let onAction: (RecipeAction) -> Void
     @State private var fontFailures = RecipeLabelFontFailures()
 
     init(
         state: FontCardState, renderer: any FontRendering, colourByFont: Bool, isLocked: Bool,
-        onAction: @escaping (RecipeAction) -> Void
+        announce: @escaping @MainActor (String) -> Void, onAction: @escaping (RecipeAction) -> Void
     ) {
         self.state = state; self.renderer = renderer; self.colourByFont = colourByFont; self.isLocked = isLocked
-        self.onAction = onAction
+        self.announce = announce; self.onAction = onAction
     }
     var body: some View {
         GroupBox {
@@ -139,6 +140,7 @@ import SwiftUI
                     value: state.sizePercent,
                     step: 5,
                     accessibilityLabel: RecipeText.sizeAccessibilityLabel(family: state.face.family),
+                    announce: announce,
                     onCommit: { onAction(.setSizePercent(state.id, $0)) }
                 ).help(RecipeText.sizeHelp)
             }

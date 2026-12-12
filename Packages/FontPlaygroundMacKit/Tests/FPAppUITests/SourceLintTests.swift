@@ -84,6 +84,11 @@ import Testing
                     id: "L14", pattern: try Regex(#"\bText\s*\("#), allowedFiles: [],
                     positive: "Text(RecipeText.title).font(.headline)",
                     negative: "Text(RecipeText.title).font(.headline).accessibilityAddTraits(.isHeader)"),
+                LintRule(
+                    id: "L15", pattern: try Regex(#"\bannouncementRequested\b"#),
+                    allowedFiles: ["Model/SystemActions.swift"],
+                    positive: "NSAccessibility.post(element: app, notification: .announcementRequested)",
+                    negative: "model.announcements.announce(message, priority: .medium, channel: .notice)"),
             ]
         }
     }

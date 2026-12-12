@@ -41,6 +41,7 @@ enum PickerText {
         localized: "Font Diagnostics", bundle: .module, comment: "picker.diagnostics.title")
     static let diagnosticsAccessibilityHint = String(
         localized: "Show font diagnostics", bundle: .module, comment: "picker.diagnostics.accessibility")
+    static let scanStart = String(localized: "Looking for fonts…", bundle: .module, comment: "picker.scan.start")
     static func number(_ value: Int, locale: Locale) -> String { value.formatted(.number.locale(locale)) }
     static func title(language: Language, main: FaceRecord?, replaced: String?) -> String {
         if let replaced {
@@ -100,9 +101,7 @@ enum PickerText {
         unreadable: Int, locale: Locale
     ) -> String {
         if scanning {
-            if total == 0 {
-                return String(localized: "Looking for fonts…", bundle: .module, comment: "picker.scan.start")
-            }
+            if total == 0 { return scanStart }
             let done = number(done, locale: locale), total = number(total, locale: locale)
             return String(
                 localized: "Looking for fonts… \(done) / \(total)", bundle: .module, comment: "picker.scan.progress")

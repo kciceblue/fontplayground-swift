@@ -6,7 +6,11 @@ final class PreviewTextView: NSTextView {
     var onZoom: (Int) -> Void = { _ in }
     var attributionConfiguration: PreviewConfiguration?
     var announcementDelay: Duration = .milliseconds(120)
+    /// Speaks a caret readout when its delay ends. PreviewTextEditor routes it to `AppModel.announceCaretAttribution`;
+    /// tests record it.
     var announcementHandler: ((String) -> Void)?
+    /// Called with the delay when a readout is scheduled, so the model can hold back speech that would talk over it.
+    var announcementScheduled: ((Duration) -> Void)?
     private var startSize = PreviewZoom.defaultSize
     private var magnification = 0.0
     private var scrollCarry = 0.0
@@ -99,6 +103,7 @@ final class PreviewTextView: NSTextView {
         }
         guard !attribution.announcesSameRun(as: lastAnnouncedAttribution) else { return }
         let delay = announcementDelay
+        announcementScheduled?(delay)
         let message = PreviewText.runAccessibilityLabel(
             attribution, showsPattern: attributionConfiguration?.colourByFont ?? false)
         announcementTask = Task { @MainActor [weak self] in
@@ -107,20 +112,7 @@ final class PreviewTextView: NSTextView {
             }
             guard !Task.isCancelled, let self else { return }
             self.lastAnnouncedAttribution = attribution
-            self.postAnnouncement(message)
+            self.announcementHandler?(message)
         }
-    }
-    private func postAnnouncement(_ message: String) {
-        if let announcementHandler {
-            announcementHandler(message)
-            return
-        }
-        let target: Any = window ?? NSApplication.shared
-        NSAccessibility.post(
-            element: target, notification: .announcementRequested,
-            userInfo: [
-                .announcement: message,
-                .priority: NSAccessibilityPriorityLevel.medium.rawValue,
-            ])
     }
 }

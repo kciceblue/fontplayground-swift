@@ -51,9 +51,12 @@ import Testing
     {
         ShellFaces.make(family, style: style, path: root.appending(path: file + "." + ext).path, text: text)
     }
-    func model(_ faces: [FaceRecord], text: String = "ab漢c", renderer: (any FontRendering)? = nil) -> AppModel {
+    func model(
+        _ faces: [FaceRecord], text: String = "ab漢c", renderer: (any FontRendering)? = nil,
+        clock: any Clock<Duration> = ContinuousClock()
+    ) -> AppModel {
         let services = AppServices.testing(root: root, defaults: temp.defaults, renderer: renderer ?? self.renderer)
-        let model = AppModel(services: services)
+        let model = AppModel(services: services, clock: clock)
         model.edit { recipe in
             for face in faces { recipe.add(face) }
             recipe.setSampleText(text)

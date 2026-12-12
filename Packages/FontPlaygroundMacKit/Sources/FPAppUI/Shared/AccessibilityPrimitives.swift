@@ -58,14 +58,15 @@ import SwiftUI
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.locale) private var locale
 
-    /// `announce` defaults to a VoiceOver announcement; tests pass their own to observe it.
+    /// `announce` speaks an error: the app passes `AppModel.announceSizeFieldError`, which goes through the
+    /// announcement coordinator and `SystemActions.announce`; tests pass their own to observe it.
     public init(
         title: String,
         value: Int,
         step: Int = 1,
         accessibilityLabel: String,
         alignment: HorizontalAlignment = .leading,
-        announce: (@MainActor (String) -> Void)? = nil,
+        announce: @escaping @MainActor (String) -> Void,
         onCommit: @escaping (Int) -> Void
     ) {
         self.title = title
@@ -73,7 +74,7 @@ import SwiftUI
         self.step = step
         self.accessibilityLabel = accessibilityLabel
         self.alignment = alignment
-        self.announce = announce ?? Self.postAnnouncement
+        self.announce = announce
         self.onCommit = onCommit
         _fieldState = State(initialValue: PercentStepperFieldState(committed: value))
     }
@@ -140,17 +141,6 @@ import SwiftUI
         fieldState.syncFromExternal(value)
         // Recreate only the editor, so a field that still has focus shows the kept value too.
         fieldIdentity += 1
-    }
-
-    static func postAnnouncement(_ message: String) {
-        NSAccessibility.post(
-            element: NSApplication.shared,
-            notification: .announcementRequested,
-            userInfo: [
-                .announcement: message,
-                .priority: NSAccessibilityPriorityLevel.high.rawValue,
-            ]
-        )
     }
 }
 

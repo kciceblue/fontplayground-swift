@@ -34,8 +34,28 @@ final class ShellFakeEngine: EngineRunning, @unchecked Sendable {
     var helloCalls: Int { lock.withLock { calls } }
     var forgeRequests: [ForgeRequest] { lock.withLock { requests } }
     var cancelled: Bool { lock.withLock { didCancel } }
+    private var helloHeld = false
+    private var heldHellos: [CheckedContinuation<Void, Never>] = []
+    /// Holds `hello()` until `releaseHello()`, so a test can let the first catalog refresh report before the
+    /// engine check does.
+    func holdHello() { lock.withLock { helloHeld = true } }
+    func releaseHello() {
+        let held = lock.withLock {
+            helloHeld = false; defer { heldHellos = [] }; return heldHellos
+        }
+        for continuation in held { continuation.resume() }
+    }
     func hello() async throws -> EngineHello {
-        try lock.withLock {
+        if lock.withLock({ helloHeld }) {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let resumeNow = lock.withLock {
+                    if helloHeld { heldHellos.append(continuation) }
+                    return !helloHeld
+                }
+                if resumeNow { continuation.resume() }
+            }
+        }
+        return try lock.withLock {
             calls += 1; return try result.get()
         }
     }
@@ -178,6 +198,10 @@ actor ShellFakeInstaller: FontInstalling {
     }
     func installedFonts() -> [InstalledFont] { [] }
 }
+struct RecordedAnnouncement: Equatable, Sendable {
+    var message: String
+    var priority: AnnouncementPriority
+}
 @MainActor final class ShellFakeSystemActions: SystemActions {
     var isAppActive = true
     var increaseContrast = false
@@ -195,6 +219,7 @@ actor ShellFakeInstaller: FontInstalling {
     var endedActivities: [ActivityToken] = []
     var credits: [String] = []
     var copied: [String] = []
+    var announcements: [RecordedAnnouncement] = []
     init() {
         let stream = AsyncStream<SystemEvent>.makeStream(); events = stream.stream; continuation = stream.continuation
     }
@@ -211,7 +236,13 @@ actor ShellFakeInstaller: FontInstalling {
     }
     func endActivity(_ token: ActivityToken) { endedActivities.append(token) }
     func showAboutPanel(credits: String) { self.credits.append(credits) }
-    func copyToPasteboard(_ text: String) { copied.append(text) }
+    var pasteboardAccepts = true
+    func copyToPasteboard(_ text: String) -> Bool {
+        copied.append(text); return pasteboardAccepts
+    }
+    func announce(_ message: String, priority: AnnouncementPriority) {
+        announcements.append(.init(message: message, priority: priority))
+    }
     var runningLanguage = "en"
     var systemLanguages = ["en-US"]
     var languageOverride: [String]?

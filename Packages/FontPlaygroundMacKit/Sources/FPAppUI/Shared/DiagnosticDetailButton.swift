@@ -44,7 +44,7 @@ import SwiftUI
                     }
                     .frame(maxHeight: 240)
                     HStack {
-                        Button(ShellText.copy) { system.copyToPasteboard(detailText) }
+                        Button(ShellText.copy) { copyDetail() }
                         Spacer()
                         Button(ShellText.done) { isPresented = false }
                             .keyboardShortcut(Self.cancelShortcut)
@@ -53,5 +53,10 @@ import SwiftUI
                 .padding(12)
                 .frame(minWidth: 320, idealWidth: 420, maxWidth: 520)
             }
+    }
+    func copyDetail() {
+        // As in ReportSheet: confirm only a copy the pasteboard accepted.
+        guard system.copyToPasteboard(detailText) else { return }
+        system.announce(ShellText.detailCopied(popoverTitle), priority: .medium)
     }
 }
