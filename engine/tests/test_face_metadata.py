@@ -1,4 +1,5 @@
 import struct
+import tracemalloc
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,14 +11,19 @@ from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
 from fpengine.face import (
     READER_VERSION,
     _head,
+    _parse_cmap_format_4,
     is_apple_kern,
     is_hidden,
     is_suspicious_coverage,
     read_faces,
     script_tags,
+    unicode_codepoint_ranges,
     unicode_codepoints,
 )
+from fpengine.forge import forge
 from fpengine.licence import normalise_notice, vendor_id_of
+from fpengine.records import face_from_dict, face_from_record, face_record, face_to_dict, ranges
+from fpengine.spec import ForgeSpec, MaterialSpec
 from tests.fixtures import build_font, cps, fake_face
 from tests.meta_fixtures import build_bitmap_only_font, build_many_to_one_font, decorate
 
@@ -291,13 +297,16 @@ def _pack_format_12(groups: list[tuple[int, int, int]]) -> bytes:
 
 def _assert_matches_best_cmap(path: Path, *, expect_unloaded: bool = True) -> frozenset[int]:
     with TTFont(path, lazy=True) as raw_font, TTFont(path, lazy=True) as best_font:
-        got = unicode_codepoints(raw_font)
+        got_ranges = unicode_codepoint_ranges(raw_font)
         if expect_unloaded:
             assert not raw_font.isLoaded("cmap")
             assert not raw_font.isLoaded("post")
             assert not raw_font.isLoaded("CFF ")
-        expected = frozenset(best_font.getBestCmap() or {})
-        assert got == expected
+        expected_map = best_font.getBestCmap() or {}
+        expected_ranges = tuple((lo, hi) for lo, hi in ranges(expected_map))
+        assert got_ranges == expected_ranges
+        got = unicode_codepoints(raw_font)
+        assert got == frozenset(expected_map)
         return got
 
 
@@ -423,3 +432,94 @@ def test_unicode_codepoints_falls_back_for_dmap_in_memory_and_malformed(tmp_path
     bad_path = decorate(base, out=tmp_path / "bad_cmap.ttf", tables={"cmap": b"\x00\x00\x00\x01\x00\x03"})
     with TTFont(bad_path, lazy=True) as bad_font, pytest.raises(TTLibError):
         unicode_codepoints(bad_font)
+    with TTFont(bad_path, lazy=True) as bad_font, pytest.raises(TTLibError):
+        unicode_codepoint_ranges(bad_font)
+
+
+def test_unicode_codepoint_ranges_merges_adjacent_overlapping_and_unsorted_segments(tmp_path: Path) -> None:
+    base = build_font(tmp_path / "base.ttf", "Merge", "Regular", [0x41, 0x42, 0x43, 0x44, 0x45])
+    # Adjacent and out-of-order format 4 segments should produce canonical sorted, merged ranges.
+    fmt4 = _pack_format_4(
+        [
+            (0x43, 0x45, (1 - 0x43) & 0xFFFF, 0),
+            (0x41, 0x42, (1 - 0x41) & 0xFFFF, 0),
+            (0x45, 0x47, (1 - 0x45) & 0xFFFF, 0),
+            (0xFFFF, 0xFFFF, 1, 0),
+        ]
+    )
+    fmt4_path = decorate(base, out=tmp_path / "fmt4_merge.ttf", tables={"cmap": _pack_cmap([(3, 1, fmt4)])})
+    with TTFont(fmt4_path, lazy=True) as font:
+        assert unicode_codepoint_ranges(font) == ((0x41, 0x47),)
+        assert not font.isLoaded("cmap")
+
+    # Adjacent and endpoint-overlapping format 12 groups should merge cleanly.
+    fmt12 = _pack_format_12([(0x41, 0x43, 1), (0x43, 0x45, 1), (0x46, 0x47, 1)])
+    fmt12_path = decorate(base, out=tmp_path / "fmt12_merge.ttf", tables={"cmap": _pack_cmap([(3, 10, fmt12)])})
+    with TTFont(fmt12_path, lazy=True) as font:
+        assert unicode_codepoint_ranges(font) == ((0x41, 0x47),)
+        assert not font.isLoaded("cmap")
+
+
+def test_format_4_overlapping_sparse_segments_keep_parser_memory_bounded() -> None:
+    # A malformed table can repeat one sparse segment many times; its runs must not be stored once per copy.
+    width, copies = 4096, 64
+    seg_count = copies + 1
+    segments = [(0, width - 1, 0, 2 * (seg_count - i)) for i in range(copies)]  # all read glyph_index_array[cp]
+    segments.append((0xFFFF, 0xFFFF, 1, 0))
+    glyphs = [1 - cp % 2 for cp in range(width)]  # every other code point maps to .notdef
+    subtable = memoryview(_pack_format_4(segments, glyphs))
+    tracemalloc.start()
+    try:
+        got = _parse_cmap_format_4(subtable)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert got == tuple((cp, cp) for cp in range(0, width, 2))
+    assert peak < 2_000_000  # storing every copy's runs takes over 20 MB
+
+
+def test_hand_built_faces_keep_canonical_coverage() -> None:
+    face = replace(fake_face(cps("a")), codepoint_ranges=((65, 66), (66, 67), (70, 69), [60, 60]))
+    assert face.codepoint_ranges == ((60, 60), (65, 67))
+    assert face.codepoints == frozenset({60, 65, 66, 67})
+    assert face.counts["latin"] == 4
+    assert face_record(face)["coverage"] == [[60, 60], [65, 67]]
+    assert face_from_dict(face_to_dict(face)) == face
+    assert face == replace(face, codepoint_ranges=((60, 60), (65, 66), (67, 67)))
+
+
+def test_read_faces_and_face_record_keep_codepoints_lazy(tmp_path: Path) -> None:
+    normal_path = build_font(tmp_path / "normal.ttf", "Lazy", "Regular", cps("abc一二"))
+    arabic_only_path = build_font(tmp_path / "arabic.ttf", "ArabicOnly", "Regular", [0x0627, 0x0628, 0x064E])
+    sub_a = _pack_format_4([(0x41, 0x41, (1 - 0x41) & 0xFFFF, 0), (0xFFFF, 0xFFFF, 1, 0)])
+    symbol_path = decorate(normal_path, out=tmp_path / "symbol.ttf", tables={"cmap": _pack_cmap([(3, 0, sub_a)])})
+
+    for path in (normal_path, arabic_only_path, symbol_path):
+        (face,) = read_faces(path)
+        assert "codepoints" not in face.__dict__
+        record = face_record(face)
+        as_dict = face_to_dict(face)
+        assert "codepoints" not in face.__dict__
+
+        from_rec = face_from_record(record)
+        from_dict = face_from_dict(as_dict)
+        assert "codepoints" not in from_rec.__dict__
+        assert "codepoints" not in from_dict.__dict__
+        assert from_rec == face and hash(from_rec) == hash(face)
+        assert from_dict == face and hash(from_dict) == hash(face)
+
+        # Accessing .codepoints materializes the exact frozenset; replace() does not carry stale cache.
+        expected_cps = frozenset(cp for lo, hi in face.codepoint_ranges for cp in range(lo, hi + 1))
+        assert face.codepoints == expected_cps
+        assert "codepoints" in face.__dict__
+        renamed = replace(face, family="Renamed")
+        assert "codepoints" not in renamed.__dict__
+        assert renamed.codepoints == expected_cps
+
+    # Downstream forge caller continues to work seamlessly via face.codepoints.
+    (normal_face,) = read_faces(normal_path)
+    out_font = tmp_path / "forged.ttf"
+    report = forge(ForgeSpec(materials=[MaterialSpec(normal_face)], family_name="Forged"), out_font)
+    assert report.total_codepoints == len(cps("abc一二"))
+    with TTFont(out_font) as forged:
+        assert frozenset(forged.getBestCmap() or {}) == cps("abc一二")
