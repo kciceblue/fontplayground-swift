@@ -326,12 +326,30 @@ def _has_feature_variations(font: TTFont) -> bool:
     return False
 
 
+def _desubroutinize_cff_only(font: TTFont, _options) -> bool:
+    """Stand-in for the 'CFF ' table's prune_post_subset while preparing.
+
+    cff_to_glyf() redraws the outlines and deletes 'CFF ', so hint removal, unused-subroutine and FDArray pruning are
+    wasted work. Desubroutinizing stays: it cuts each glyph at its first endchar, including one inside a subroutine,
+    and T2CharString.draw() would otherwise keep drawing the caller's operators after it.
+    """
+    font["CFF "].cff.desubroutinize()
+    return True
+
+
 def subset_font(font: TTFont, codepoints, *, layout_features: Sequence[str] | None = None) -> None:
     options = subset_options()
     options.layout_features = kept_features(font) if layout_features is None else list(layout_features)
     s = Subsetter(options)
     s.populate(unicodes=sorted(codepoints))
-    s.subset(font)
+    cff = font["CFF "] if "CFF " in font else None
+    if cff is not None:
+        cff.prune_post_subset = _desubroutinize_cff_only
+    try:
+        s.subset(font)
+    finally:
+        if cff is not None and "prune_post_subset" in cff.__dict__:
+            del cff.prune_post_subset
 
 
 def _subset_and_instance_variable(font: TTFont, codepoints, weight: int | None) -> TTFont:
