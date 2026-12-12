@@ -17,7 +17,7 @@ extension InstallationIntegration {
         func install3Install4Tooling7SystemNamesAreFoundWithoutNameMatching() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let registry = CoreTextFontRegistry()
-            let entries = SystemFontNameSource(
+            let entries = try SystemFontNameSource(
                 registry: registry, folders: FontInstaller.defaultSystemFolders,
                 userFontsFolder: f.fonts
             ).nameEntries()
@@ -48,7 +48,8 @@ extension InstallationIntegration {
                 face: .init(
                     postscriptName: "Disabled-Regular", path: nil,
                     priority: 1000, enabled: false, familyName: " Disabled Family "))
-            let entries = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts).nameEntries()
+            let entries = try SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts)
+                .nameEntries()
             let entry = try #require(entries.first)
             #expect(entries.count == 1 && entry.path == nil && entry.domain == .other)
             #expect(entry.familyKeys == ["disabled family"] && entry.postscriptName == "Disabled-Regular")
@@ -68,8 +69,10 @@ extension InstallationIntegration {
                 face: .init(
                     postscriptName: f.query.postscriptName, path: source.path,
                     priority: 1000, enabled: false, familyName: f.family))
-            let entries = SystemFontNameSource(registry: registry, folders: [(alias, .local)], userFontsFolder: f.fonts)
-                .nameEntries()
+            let entries = try SystemFontNameSource(
+                registry: registry, folders: [(alias, .local)], userFontsFolder: f.fonts
+            )
+            .nameEntries()
             let hits = entries.filter { $0.postscriptName == f.query.postscriptName }
             #expect(hits.count == 1 && hits.first?.domain == .local)
             #expect(SystemFontNameSource.fold("  CAFÉ\n") == SystemFontNameSource.fold("cafe\u{301}"))
@@ -151,6 +154,8 @@ extension InstallationIntegration {
                 return ([], false)
             }
             #expect(throws: InstallError.self) { try FontNameIndex(source: source).entries() }
+            let supplemental: any FontNameSource = source
+            #expect(throws: InstallError.self) { try supplemental.nameEntries() }
         }
 
         @Test func preservedModificationTimeDoesNotHideInPlaceChanges() throws {
@@ -240,9 +245,11 @@ extension InstallationIntegration {
                 if first { registry.faces = [] }
                 return SystemFontNameSource.extractEntries(at: url, domain: domain)
             }
-            let index = FontNameIndex(source: source)
-            let whileDisabledIsAbsent = try index.entries()
+            let whileDisabledIsAbsent = try source.nameEntries()
             #expect(!whileDisabledIsAbsent.contains { $0.postscriptName == "Disabled" })
+            #expect(calls.withLock { $0 } == 2)
+            let index = FontNameIndex(source: source)
+            #expect(try index.entries().count == 1)
             registry.faces = [disabled]
             #expect(try index.entries().contains { $0.postscriptName == "Disabled" })
         }

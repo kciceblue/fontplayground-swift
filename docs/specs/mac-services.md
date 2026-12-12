@@ -1168,7 +1168,7 @@ public struct FontNameEntry: Hashable, Sendable {
     public var fullNameKeys: Set<String>
     public var displayFamily: String, displayStyle: String, displayFullName: String
 }
-public protocol FontNameSource: Sendable { func nameEntries() -> [FontNameEntry] }   // WP-404 plugs in here
+public protocol FontNameSource: Sendable { func nameEntries() throws -> [FontNameEntry] }   // WP-404 plugs in here
 public protocol FontInstalling: Sendable {
     func conflict(for query: InstallQuery) async throws -> InstallConflict
     func install(_ source: URL, expecting query: InstallQuery, confirmed: InstallConflict?) async throws -> InstalledFont
@@ -1214,6 +1214,8 @@ Parsing the name table:
 #### 3. System-wide name index (`INSTALL-3`, `INSTALL-4`, `INSTALL-5`, `TOOLING-7`, F10)
 
 `SystemFontNameSource(registry:folders:userFontsFolder:)` implements `FontNameSource`; `FontNameIndex` (an internal `final class`, lock-protected) caches its entries for the installer.
+
+Direct callers and the cached index both validate the file stamps and registry fingerprint of a rebuild. Retry a changing snapshot once. If the second snapshot also changes, propagate a retryable filesystem error to the caller so an incomplete scan cannot permit an installation. Keep reads and parsing outside the lock. Only reuse complete name tables across invalidations.
 
 - `folders: [(URL, FontDomain)]` is `FontInstaller`'s `systemFolders` (default `[(/System/Library/Fonts, .system), (/Library/Fonts, .local)]`); `userFontsFolder` is the installer's `fontsFolder` (domain `.user`).
 - **Files** are the union of `registry.registeredFontFiles()` paths, the paths of `registry.registeredFaces(includeDisabled: true)` (disabled fonts count too, CRIT-9), and a recursive `FileManager.default.enumerator(at:includingPropertiesForKeys:options:)` walk of every folder in `folders` and of `userFontsFolder` (options `.skipsHiddenFiles`, `.skipsPackageDescendants`; extensions in `MacServicesConstants.fontExtensions`, case-insensitive). Dedupe by identity (S4), keeping the first spelling; a path whose `stat` fails is dropped.

@@ -72,8 +72,9 @@ public struct SystemFontNameSource: FontNameSource {
         string.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
             .folding(options: [.caseInsensitive], locale: nil)
     }
-    public func nameEntries() -> [FontNameEntry] {
-        buildSnapshot(reusing: [:]).entries
+    public func nameEntries() throws -> [FontNameEntry] {
+        // Direct callers, including supplemental sources, need the same retry and failure semantics.
+        try FontNameIndex(source: self).entries()
     }
     func buildSnapshot(
         reusing previousCache: [InstallerFileStat.Identity: CachedFontFile]
