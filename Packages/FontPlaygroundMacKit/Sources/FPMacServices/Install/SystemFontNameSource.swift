@@ -9,11 +9,14 @@ struct InstallerFileStat: Hashable, Sendable {
     let size: Int64
     let modifiedSeconds: Int
     let modifiedNanos: Int
+    let changedSeconds: Int
+    let changedNanos: Int
     init?(_ path: String) {
         var value = stat()
         guard stat(path, &value) == 0 else { return nil }
         identity = .init(device: value.st_dev, inode: value.st_ino)
         size = value.st_size; modifiedSeconds = value.st_mtimespec.tv_sec; modifiedNanos = value.st_mtimespec.tv_nsec
+        changedSeconds = value.st_ctimespec.tv_sec; changedNanos = value.st_ctimespec.tv_nsec
     }
     static func directlyInside(_ file: URL, folder: URL) -> Bool {
         guard let parent = Self(file.deletingLastPathComponent().path), let target = Self(folder.path) else {
@@ -241,6 +244,7 @@ public struct SystemFontNameSource: FontNameSource {
         let files = snapshot.paths.map { path in
             let stat = InstallerFileStat(path)
             return "\(path)|\(stat?.size ?? -1)|\(stat?.modifiedSeconds ?? -1)|\(stat?.modifiedNanos ?? -1)"
+                + "|\(stat?.changedSeconds ?? -1)|\(stat?.changedNanos ?? -1)"
         }.sorted()
         let roots = (folders.map(\.0) + [userFontsFolder]).map { url in
             let stat = InstallerFileStat(url.path)

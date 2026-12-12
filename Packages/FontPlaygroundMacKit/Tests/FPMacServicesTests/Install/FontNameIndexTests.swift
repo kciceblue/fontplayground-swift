@@ -78,11 +78,11 @@ extension InstallationIntegration {
         @Test func indexRebuildsAfterFolderChange() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let index = FontNameIndex(source: .init(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts))
-            #expect(index.entries().isEmpty)
+            #expect(try index.entries().isEmpty)
             try FileManager.default.copyItem(at: f.source(), to: f.fonts.appendingPathComponent("new.ttf"))
-            #expect(index.entries().contains { $0.postscriptName == f.query.postscriptName })
+            #expect(try index.entries().contains { $0.postscriptName == f.query.postscriptName })
             index.invalidate()
-            #expect(index.entries().contains { $0.postscriptName == f.query.postscriptName })
+            #expect(try index.entries().contains { $0.postscriptName == f.query.postscriptName })
         }
 
         @Test func incrementalRebuildReparsesOnlyChangedFiles() throws {
@@ -116,17 +116,17 @@ extension InstallationIntegration {
             }
             let index = FontNameIndex(source: source)
 
-            let coldEntries = index.entries()
+            let coldEntries = try index.entries()
             #expect(Set(coldEntries.map(\.postscriptName)) == ["SysA-Reg", "SysB-Reg", "UserOne-Reg"])
             #expect(Set(parsedPaths.withLock { $0 }) == ["sys-a.ttf", "sys-b.ttf", "user-1.ttf"])
 
             parsedPaths.withLock { $0.removeAll() }
-            _ = index.entries()
+            _ = try index.entries()
             #expect(parsedPaths.withLock { $0 }.isEmpty)
 
             // Adding a new file in the user font folder re-parses only the added file.
             try FileManager.default.copyItem(at: f.source(query: user2Query, file: "u2.ttf"), to: user2URL)
-            let afterAdd = index.entries()
+            let afterAdd = try index.entries()
             #expect(Set(afterAdd.map(\.postscriptName)) == ["SysA-Reg", "SysB-Reg", "UserOne-Reg", "UserTwo-Reg"])
             #expect(parsedPaths.withLock { $0 } == ["user-2.ttf"])
 
@@ -136,10 +136,48 @@ extension InstallationIntegration {
             let updatedBytes = try Data(contentsOf: replacement)
             try updatedBytes.write(to: user1URL, options: .atomic)
             index.invalidate()
-            let afterModify = index.entries()
+            let afterModify = try index.entries()
             #expect(
                 Set(afterModify.map(\.postscriptName)) == ["SysA-Reg", "SysB-Reg", "UserOneV2-Reg", "UserTwo-Reg"])
             #expect(parsedPaths.withLock { $0 } == ["user-1.ttf"])
+        }
+
+        @Test func unstableSecondReadCannotAuthorizeAnInstall() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            try FileManager.default.copyItem(at: f.source(), to: f.fonts.appendingPathComponent("test.ttf"))
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                url, _ in
+                do { try Data("replacement".utf8).write(to: url, options: .atomic) } catch { Issue.record(error) }
+                return []
+            }
+            #expect(throws: InstallError.self) { try FontNameIndex(source: source).entries() }
+        }
+
+        @Test func preservedModificationTimeDoesNotHideInPlaceChanges() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let url = f.fonts.appendingPathComponent("test.ttf")
+            try FileManager.default.copyItem(at: f.source(), to: url)
+            let old = Date(timeIntervalSince1970: 1_600_000_000)
+            try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: url.path)
+            let initial = try #require(InstallerFileStat(url.path))
+            let count = OSAllocatedUnfairLock(initialState: 0)
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                file, domain in
+                count.withLock { $0 += 1 }
+                return SystemFontNameSource.extractEntries(at: file, domain: domain)
+            }
+            let index = FontNameIndex(source: source)
+            _ = try index.entries()
+            let data = try Data(contentsOf: url)
+            try data.write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: url.path)
+            let current = try #require(InstallerFileStat(url.path))
+            #expect(initial.identity == current.identity && initial.size == current.size)
+            #expect(
+                initial.modifiedSeconds == current.modifiedSeconds && initial.modifiedNanos == current.modifiedNanos)
+            index.invalidate()
+            _ = try index.entries()
+            #expect(count.withLock { $0 } == 2)
         }
 
         @Test func failedReadIsRetriedOnInvalidationWithUnchangedStamp() throws {
@@ -154,9 +192,9 @@ extension InstallationIntegration {
                 return attempt == 1 ? [] : SystemFontNameSource.extractEntries(at: url, domain: domain)
             }
             let index = FontNameIndex(source: source)
-            #expect(index.entries().isEmpty)
+            #expect(try index.entries().isEmpty)
             index.invalidate()
-            #expect(index.entries().map(\.postscriptName) == [f.query.postscriptName])
+            #expect(try index.entries().map(\.postscriptName) == [f.query.postscriptName])
             #expect(calls.withLock { $0 } == 2)
         }
 
@@ -181,9 +219,9 @@ extension InstallationIntegration {
                 return SystemFontNameSource.extractEntries(at: url, domain: domain)
             }
             let index = FontNameIndex(source: source)
-            _ = index.entries()
+            _ = try index.entries()
             index.invalidate()
-            let entries = index.entries()
+            let entries = try index.entries()
             #expect(entries.count == 2)
             #expect(
                 entries.first { $0.path?.hasSuffix("/moved.ttf") == true }?.postscriptName == f.query.postscriptName)
@@ -212,15 +250,15 @@ extension InstallationIntegration {
             let index = FontNameIndex(source: source)
             let expected = [f.query.postscriptName]
             DispatchQueue.global().async {
-                #expect(index.entries().map(\.postscriptName) == expected)
+                #expect((try? index.entries().map(\.postscriptName)) == expected)
                 finished.signal()
             }
             try #require(entered.wait(timeout: .now() + 5) == .success)
             index.invalidate()
-            #expect(index.entries().map(\.postscriptName) == expected)
+            #expect((try? index.entries().map(\.postscriptName)) == expected)
             resume.signal()
             try #require(finished.wait(timeout: .now() + 5) == .success)
-            #expect(index.entries().map(\.postscriptName) == expected)
+            #expect((try? index.entries().map(\.postscriptName)) == expected)
             #expect(calls.withLock { $0 } == 2)
         }
 

@@ -11,7 +11,7 @@ final class FontNameIndex: Sendable {
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let source: SystemFontNameSource
     init(source: SystemFontNameSource) { self.source = source }
-    func entries() -> [FontNameEntry] {
+    func entries() throws -> [FontNameEntry] {
         while true {
             let snapshot = state.withLock { $0 }
             let fingerprint = source.fingerprint()
@@ -20,10 +20,14 @@ final class FontNameIndex: Sendable {
                 continue
             }
             let rebuilt = source.buildSnapshot(reusing: snapshot.fileCache)
+            // The retry also observed a moving file. An incomplete index cannot authorize installation.
+            guard rebuilt.stable else {
+                throw InstallError.fileSystem(operation: "stat", message: String(cString: strerror(EAGAIN)))
+            }
             let published = state.withLock { current in
                 guard current.generation == snapshot.generation else { return false }
                 current.generation &+= 1
-                current.fingerprint = rebuilt.stable ? fingerprint : nil
+                current.fingerprint = fingerprint
                 current.entries = rebuilt.entries
                 current.fileCache = rebuilt.fileCache
                 return true
