@@ -359,13 +359,31 @@ struct ProcessTests {
         #expect(observations.read().count == 1)
         second.cancel()
         _ = try await second.value
-        try await eventually { observations.read().count == 2 }
+        #expect(observations.read().count == 2)
         guard case .exited(let pid, _, _) = observations.read().last else {
             Issue.record("Expected gate hello to exit when all waiters cancel"); return
         }
         #expect(!Signals.isAlive(pid))
         #expect(!area.recorded().contains("argv:scan"))
         #expect(area.recorded().components(separatedBy: "argv:hello").count == 2)
+    }
+
+    @Test func lastOperationWaitsForHelloExitOnCancellation() async throws {
+        let area = try TestArea()
+        defer { area.remove() }
+        let seen = Locked<[EngineProcessEvent]>([])
+        var configuration = area.configuration("hello_slow")
+        configuration.processObserver = { event in seen.update { $0.append(event) } }
+        let client = EngineClient(configuration: configuration)
+        let run = client.startScan(files: [], maxWorkers: nil)
+        try await eventually { area.recorded().contains("argv:hello") }
+        await run.cancelAndWait()
+        guard case .exited(let pid, _, _) = seen.read().last else {
+            Issue.record("The last waiter returned before hello exited")
+            return
+        }
+        #expect(!Signals.isAlive(pid))
+        #expect(!area.recorded().contains("argv:scan"))
     }
 
     @Test("NATIVE-7: cancel returns immediately while awaiting SIGKILL and leftover removal")

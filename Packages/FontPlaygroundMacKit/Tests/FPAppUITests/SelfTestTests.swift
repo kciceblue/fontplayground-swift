@@ -185,6 +185,20 @@ struct SelfTestTests {
         #expect(test.output.lines == lines && test.engine.forgeCount == 0)
     }
 
+    @Test func native7OverallDeadlineAwaitsHelperBeforeRemovingRoot() async throws {
+        let test = try SelfTestFixture(mode: .hang); defer { test.remove() }
+        let engine = DelayedCleanupEngine(base: test.engine)
+        var dependencies = test.dependencies
+        dependencies.engine = { _ in (engine, .embedded) }
+        dependencies.removeTemporaryRoot = { root in
+            #expect(engine.drained)
+            try FileManager.default.removeItem(at: root)
+        }
+        let result = await test.run(options: .init(timeout: .milliseconds(500)), dependencies: dependencies)
+        #expect(result.exitCode == 4 && engine.drained)
+        #expect(!FileManager.default.fileExists(atPath: test.runRoot.path))
+    }
+
     @Test func cleanupCannotExtendAnOverallTimeoutByFiveSeconds() async throws {
         let test = try SelfTestFixture(mode: .hang); defer { test.remove() }
         let gate = SelfTestHeldDependency(); defer { gate.release() }
@@ -315,6 +329,25 @@ struct SelfTestTests {
             let cleanup = try #require(try test.output.objects().first { $0["step"] as? String == "cleanup" })
             #expect(cleanup["ok"] as? Bool == keep)
             if keep { #expect((cleanup["detail"] as? [String: String])?["root"] == test.runRoot.path) }
+        }
+    }
+}
+
+private final class DelayedCleanupEngine: EngineRunning, @unchecked Sendable {
+    let base: SelfTestFakeEngine
+    private let lock = NSLock()
+    private var done = false
+    var drained: Bool { lock.withLock { done } }
+    init(base: SelfTestFakeEngine) { self.base = base }
+    func hello() async throws -> EngineHello { try await base.hello() }
+    func scan(files: [String]) -> AsyncThrowingStream<ScanEvent, any Error> { base.scan(files: files) }
+    func forge(_ request: ForgeRequest) -> AsyncThrowingStream<ForgeEvent, any Error> { base.forge(request) }
+    func startForge(_ request: ForgeRequest) -> EngineOperation<ForgeEvent> {
+        let run = base.startForge(request)
+        return EngineOperation(events: run.events) { [self] in
+            await run.cancelAndWait()
+            await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
+            lock.withLock { done = true }
         }
     }
 }

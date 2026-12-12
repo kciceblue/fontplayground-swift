@@ -47,7 +47,11 @@ public enum SelfTest {
             engine: { temporary in
                 let launch = try EngineLaunch.resolve(environment: environment)
                 return (
-                    EngineClient(configuration: .init(launch: launch, temporaryDirectory: temporary)),
+                    // Only the headless watchdog has a 1.5 s cleanup budget, including the 1 s EOF grace.
+                    EngineClient(
+                        configuration: .init(
+                            launch: launch, temporaryDirectory: temporary,
+                            timeouts: .init(terminationGrace: .milliseconds(350)))),
                     launch.source == .bundled ? .embedded : .dev
                 )
             },

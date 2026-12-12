@@ -50,6 +50,25 @@ private actor SelfTestState {
     var recipe: Recipe?
     var report: ForgeReport?
     var failed: [String] = []
+    private var cancelHelper: (@Sendable () async -> Void)?
+
+    // Keep ownership across the watchdog race, including during a synchronous operation factory.
+    private func start<Event: Sendable>(
+        _ launch: @escaping @Sendable () -> EngineOperation<Event>
+    ) async throws -> EngineOperation<Event> {
+        try checkActive()
+        let starting = Task.detached {
+            try Task.checkCancellation()
+            return launch()
+        }
+        cancelHelper = {
+            starting.cancel()
+            if let operation = try? await starting.value { await operation.cancelAndWait() }
+        }
+        let operation = try await starting.value
+        try checkActive()
+        return operation
+    }
 
     init(options: SelfTestOptions, dependencies: SelfTestDependencies, output: SelfTestOutput) {
         self.options = options; self.dependencies = dependencies; self.output = output
@@ -107,12 +126,16 @@ private actor SelfTestState {
             self.activeStep = nil
         }
         guard let root else { return }
+        let stop = cancelHelper
+        cancelHelper = nil
         let started = ContinuousClock.now, options = options, dependencies = dependencies
         do {
             // Keep the ten-second watchdog's total return time below twelve seconds, even if cleanup blocks.
             let budget: Duration = exitCode == 4 ? .milliseconds(1500) : .seconds(SelfTestStep.cleanup.budget)
             let detail: [String: String] = try await selfTestDeadline(budget) {
-                try await selfTestDetached {
+                await stop?()
+                try Task.checkCancellation()
+                return try await selfTestDetached {
                     if dependencies.injectedFailure == "cleanup" { throw SelfTestFailure("injected") }
                     if options.keepTemporaryFiles { return ["root": root.path] }
                     try dependencies.removeTemporaryRoot(root)
@@ -137,6 +160,7 @@ private actor SelfTestState {
             let detail = try await selfTestDeadline(.seconds(step.budget)) { try await self.perform(step) }
             guard !finalized else { return 4 }
             activeStep = nil
+            cancelHelper = nil
             output.step(
                 step, ok: true, milliseconds: selfTestMilliseconds(started.duration(to: .now)), detail: detail,
                 error: nil)
@@ -205,7 +229,7 @@ private actor SelfTestState {
         case .scan:
             guard let engine, let document else { throw SelfTestFailure("engine or recipe missing") }
             var faces: [FaceRecord] = [], finished = false
-            let operation = try await selfTestDetached {
+            let operation = try await start {
                 engine.startScan(files: document.materials.map(\.face.path), maxWorkers: nil)
             }
             try await operation.consume { event in
@@ -230,7 +254,7 @@ private actor SelfTestState {
                 throw SelfTestFailure("recipe cannot be built")
             }
             let path = root.appendingPathComponent("out/self-test.ttf").path
-            let operation = try await selfTestDetached { engine.startForge(recipe.forgeRequest(outputPath: path)) }
+            let operation = try await start { engine.startForge(recipe.forgeRequest(outputPath: path)) }
             try await operation.consume { event in
                 try checkActive()
                 if case .finished(let report) = event { self.report = report }
@@ -269,9 +293,10 @@ private actor SelfTestState {
         let before = try await selfTestDetached { helperProcessIDs() }
         try checkActive()
         let probe = SelfTestCancelProbe()
+        let operation = try await start { engine.startForge(request) }
         let worker = Task.detached {
             defer { probe.finish() }
-            try await engine.startForge(request).consume { event in
+            try await operation.consume { event in
                 if case .progress = event { probe.progress() }
                 try Task.checkCancellation()
             }

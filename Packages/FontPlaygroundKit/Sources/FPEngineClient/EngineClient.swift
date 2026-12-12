@@ -214,10 +214,11 @@ public final class EngineClient: EngineRunning {
 }
 
 private actor HelloGate {
+    private typealias Waiter = CheckedContinuation<EngineHello, any Error>
     private struct Flight {
         let id: UUID
         let task: Task<EngineHello, any Error>
-        var waiters: Set<UUID>
+        var waiters: [UUID: Waiter]
     }
     private var cached: Result<EngineHello, EngineError>?
     private var inFlight: Flight?
@@ -231,34 +232,21 @@ private actor HelloGate {
             hello = try cached.get()
         } else {
             let waiter = UUID()
-            let flight: Flight
-            if var current = inFlight {
-                current.waiters.insert(waiter)
-                inFlight = current
-                flight = current
-            } else {
-                flight = Flight(id: UUID(), task: Task { try await client.performHello() }, waiters: [waiter])
-                inFlight = flight
+            hello = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    if inFlight != nil {
+                        inFlight?.waiters[waiter] = continuation
+                        return
+                    }
+                    let id = UUID()
+                    let task = Task { try await client.performHello() }
+                    inFlight = Flight(id: id, task: task, waiters: [waiter: continuation])
+                    Task { finish(id, result: await task.result) }
+                }
+            } onCancel: {
+                Task { await self.cancel(waiter: waiter) }
             }
-            do {
-                hello = try await withTaskCancellationHandler {
-                    try await flight.task.value
-                } onCancel: {
-                    Task { await self.cancel(waiter: waiter, flight: flight.id) }
-                }
-                if inFlight?.id == flight.id {
-                    cached = .success(hello)
-                    inFlight = nil
-                }
-                try Task.checkCancellation()
-            } catch {
-                // A previous flight's waiter must not clear a retry that has already started.
-                if inFlight?.id == flight.id {
-                    inFlight = nil
-                    if let error = error as? EngineError, case .incompatibleHelper = error { cached = .failure(error) }
-                }
-                throw error
-            }
+            try Task.checkCancellation()
         }
         for capability in ["scan", "forge"] where !hello.capabilities.contains(capability) {
             let error = EngineError.protocolViolation("helper lacks capability '\(capability)'", stderrTail: "")
@@ -267,15 +255,28 @@ private actor HelloGate {
         }
     }
 
-    private func cancel(waiter: UUID, flight id: UUID) {
-        guard var current = inFlight, current.id == id else { return }
-        current.waiters.remove(waiter)
-        if current.waiters.isEmpty {
-            inFlight = nil
-            current.task.cancel()
-        } else {
-            inFlight = current
+    private func finish(_ id: UUID, result: Result<EngineHello, any Error>) {
+        guard let flight = inFlight, flight.id == id else { return }
+        inFlight = nil
+        switch result {
+        case .success(let hello): cached = .success(hello)
+        case .failure(let error):
+            if let error = error as? EngineError, case .incompatibleHelper = error { cached = .failure(error) }
         }
+        for waiter in flight.waiters.values { waiter.resume(with: result) }
+    }
+
+    private func cancel(waiter: UUID) async {
+        guard var flight = inFlight, let pending = flight.waiters.removeValue(forKey: waiter) else { return }
+        if flight.waiters.isEmpty {
+            // Only the last owner waits for the shared helper. A new flight can start while this one drains.
+            inFlight = nil
+            flight.task.cancel()
+            _ = await flight.task.result
+        } else {
+            inFlight = flight
+        }
+        pending.resume(throwing: CancellationError())
     }
 }
 
@@ -357,32 +358,24 @@ private final class StreamSession<Event: Sendable>: @unchecked Sendable {
     }
 
     func cancel() {
-        let action: (HelperRun?, Task<Void, Never>?, CheckedContinuation<Event?, any Error>?) = lock.withLock {
-            guard !cancelled else { return (nil, nil, nil) }
+        let action: (HelperRun?, Task<Void, Never>?) = lock.withLock {
+            guard !cancelled else { return (nil, nil) }
             cancelled = true
             buffer.removeAll()
             bufferHead = 0
             terminalError = nil
-            if let run {
-                // NATIVE-7: keep produce() suspended until onFinish runs after helper exit and leftover removal.
-                return (run, worker, nil)
-            }
-            // Cancelled before a HelperRun started (e.g. while HelloGate.verify is in flight):
-            // finish immediately so this stream does not block on other gate waiters.
-            finished = true
-            let pending = waiter
-            waiter = nil
-            return (nil, worker, pending)
+            // NATIVE-7: finish resumes the iterator after either the run or the gate has drained.
+            return (run, worker)
         }
         action.1?.cancel()
         action.0?.cancel()
-        action.2?.resume(returning: nil)
     }
 
     func cancelAndWait() async {
         cancel()
         // Once cancelled no new run can be installed. A cleared run has already completed cleanup.
-        let active = lock.withLock { run }
+        let (active, starting) = lock.withLock { (run, worker) }
+        await starting?.value
         await active?.waitUntilFinished()
     }
 

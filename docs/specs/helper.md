@@ -1287,7 +1287,7 @@ The embedded runtime wins over `FP_ENGINE_PYTHON` (architecture §3: "debug buil
     - Cached: a success, `.incompatibleHelper`, and a hello without the capabilities `scan` and `forge`, which becomes `.protocolViolation("helper lacks capability 'scan'", stderrTail: "")` (or `'forge'`).
     - Not cached (the next call runs `hello` again): every other error, for example `.timedOut`, `.crashed`, `.interrupted`, `.launchFailed`, `.helperFailed` or a decoding `.protocolViolation`.
     - Concurrent callers share one in-flight hello: the actor keeps the running `Task` and every caller awaits it.
-    - A cancelled caller withdraws from the in-flight hello. Once no callers remain, the gate cancels that hello; cancelling one caller does not terminate a hello still needed by another.
+    - A cancelled caller withdraws from the in-flight hello. The last caller waits for helper exit and cleanup. Other callers withdraw immediately while the shared hello continues.
     - A successful direct `hello()` call also fills the cache.
 
     A gate failure is thrown by the stream before any process for the command starts.
