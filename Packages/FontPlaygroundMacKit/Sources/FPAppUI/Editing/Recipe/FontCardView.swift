@@ -46,7 +46,8 @@ import SwiftUI
                 }
                 if let message = state.unavailableLine {
                     Label(message, systemImage: "exclamationmark.triangle")
-                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        .font(.callout).foregroundStyle(Color(nsColor: MixPalette.warningText))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 LabeledContent(RecipeText.style) {
                     Picker(
@@ -67,7 +68,8 @@ import SwiftUI
                 Text(state.draws).font(.callout).foregroundStyle(.secondary).fixedSize(
                     horizontal: false, vertical: true)
                 if let licence = state.licenceLine {
-                    Text(licence).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    Text(licence).font(.callout).foregroundStyle(Color(nsColor: MixPalette.warningText))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(state.shapingProblems, id: \.group) { problem in
                     VStack(alignment: .leading, spacing: 4) {

@@ -529,6 +529,7 @@ A list inside a notice joins names with ", " and puts each name in “ ”. Name
 | L8 | `IconButton(` or `IconMenu(` whose `label:` is `""` | nowhere | 507 |
 | L9 | `EnglishText.` and `.englishText` (FPCore / FPMacServices English; §S8) | nowhere in `Sources/FPAppUI` (`ModelText` builds its own catalog strings; tests are not linted and may call both) | 507 |
 | L11 | an icon-only borderless control: `.buttonStyle(.borderless)` or `.buttonStyle(BorderlessButtonStyle())` within 6 lines after `Image(systemName:` or `.labelStyle(.iconOnly)`. Use `IconButton` or `IconMenu` (§S11), which carry the 24 × 24 pt target. Text-only borderless buttons are allowed | `Shared/Symbols.swift` | after 1.0 |
+| L12 | uncalibrated semantic colours: `.orange`, `.red`, `.green`, `.systemGreen`, `.systemOrange`, `.systemRed`, `.tertiary`, `.tertiaryLabelColor`, also when a modifier follows (`Color.red.opacity(0.5)`). Regex: `\.(?:orange\|red\|…\|tertiaryLabelColor)(?!\w)`; the identifier ends with `(?!\w)` because Swift Regex's default `\b` follows UAX #29 and finds no boundary inside `red.opacity`. Use the §S9 semantic tokens (`MixPalette.warningText`, `successText`, `errorText`, `placeholderText`) instead. Exception: the greyed picker row `family.unavailableReason != nil ? .tertiaryLabelColor` (an unselectable, inactive row, exempt under WCAG 1.4.3 Incidental) | nowhere | 507 |
 
   L1, L2, L4, L8 and L9 come in with WP-507, after WP-502–506 have landed, so the wave-10 WPs can follow ui-editing.md as written, and WP-507 converts what remains. WP-501's own code already follows L1, L2, L4 and L8. Every rule has a built-in positive snippet (it must match) and a negative snippet (it must not match), so a broken regex can't pass silently.
 - **Lint mechanics.** `SourceLintTests` finds the sources with `URL(fileURLWithPath: #filePath)`: three `deletingLastPathComponent()` calls reach `Packages/FontPlaygroundMacKit`, and the sources are under `Sources/FPAppUI`. It removes `//` comments (outside string literals) and `/* … */` blocks before matching. "Within the next 3 lines" (L4) counts physical lines after the match. The rules are a `[LintRule]` table (`id`, `pattern: Regex`, `allowedFiles: Set<String>`, `positive: String`, `negative: String`), with balanced initializer scanning for the L4 `Label` exception and L8 nested `IconButton` / `IconMenu` arguments; regular expressions alone cannot reliably delimit these calls.
@@ -539,7 +540,7 @@ WP-501 creates `MixPalette` with ui-editing.md §S3's exact content (system blue
 
 - `colour(forMaterialAt:)` and `missingBackground` become dynamic `NSColor(name:dynamicProvider:)` values. `colour(forMaterialAt:)` returns one of four cached colours, so index 4 still equals index 0.
 - The provider picks the column from the appearance alone. Use `bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])`. The chosen name determines dark and increased-contrast flags. No global flag is read inside the provider.
-- Pure table functions are added for tests: `static func hex(forMaterialAt:dark:increasedContrast:) -> UInt32`, `static func missingHex(dark:increasedContrast:) -> UInt32`, and `static func cardStrokeHex(dark:increasedContrast:) -> UInt32`, plus `static let cardStroke: NSColor` for any custom stroke.
+- Pure table functions are added for tests: `static func hex(forMaterialAt:dark:increasedContrast:) -> UInt32`, `static func missingHex(dark:increasedContrast:) -> UInt32`, `static func cardStrokeHex(dark:increasedContrast:) -> UInt32`, `static func warningHex(dark:increasedContrast:) -> UInt32`, `static func successHex(dark:increasedContrast:) -> UInt32`, `static func errorHex(dark:increasedContrast:) -> UInt32`, and `static func placeholderHex(dark:increasedContrast:) -> UInt32`, plus `static let cardStroke: NSColor` and the semantic text tokens `warningText`, `successText`, `errorText`, and `placeholderText`.
 
 Tests check the pure functions and all four `bestMatch` result-to-palette mappings, then resolve dynamic colours under Aqua and Dark Aqua. AppKit documents the accessibility appearance names as matching results; constructing them with `NSAppearance(named:)` is unsupported (Xcode 27 `NSAppearance.h`, accessibility-name declarations, and [Apple's documentation](https://developer.apple.com/documentation/appkit/nsappearance/name-swift.struct/accessibilityhighcontrastdarkaqua)). On the implementation Mac those requests collapse to ordinary Aqua/Dark Aqua. Read sRGB channel components inside `performAsCurrentDrawingAppearance`. Live Increase Contrast switching remains AC-507-M3, with no system preference changes in automated tests.
 
@@ -552,8 +553,12 @@ Tests check the pure functions and all four `bestMatch` result-to-palette mappin
 | mix 3 | #7c3aed | #c79bff | #5b21b6 | #dcc6ff | same |
 | missing | #ffb3b3 | #7a2e2e | #ff8a8a | #a32b2b | label (#000000 light, #ffffff dark) on the fill ≥ 7.0; fill against the text background ≥ 1.6 standard, ≥ 2.2 increased |
 | cardStroke | #c6c6c8 | #3a3a3c | #6e6e73 | #98989d | against the text background ≥ 1.4 standard, ≥ 3.0 increased |
+| warningText | #a64800 | #f5a25d | #7d3200 | #ffc58f | text on primary and grouped surfaces: ≥ 4.5 standard, ≥ 7.0 increased |
+| successText | #1f6d32 | #5cc27a | #165928 | #8fe3a8 | same |
+| errorText | #c41e1c | #ff6b63 | #990f0d | #ff9e99 | same |
+| placeholderText | #666666 | #9e9e9e | #4d4d4d | #c2c2c2 | same |
 
-- **Text background.** #ffffff (light) and #1e1e1e (dark): `NSColor.textBackgroundColor` / `controlBackgroundColor` as measured on macOS 27 with the SDK-27 look (CRIT-1).
+- **Text and grouped surfaces.** Primary text background: `#ffffff` (light) and `#1e1e1e` (dark) (`NSColor.textBackgroundColor` / `controlBackgroundColor` as measured on macOS 27 with the SDK-27 look, CRIT-1). Grouped card / container surface: `#f4f4f4` (light) and `#2a2a2a` (dark).
 - **Measured ratios**, in the order light / dark / light increased / dark increased:
 
 | Token | Ratios |
@@ -565,6 +570,10 @@ Tests check the pure functions and all four `bestMatch` result-to-palette mappin
 | missing, text on fill | 12.35, 9.30, 9.25, 7.15 |
 | missing, fill against background | 1.70, 1.79, 2.27, 2.33 |
 | cardStroke | 1.71, 1.47, 5.07, 5.81 |
+| warningText (primary / grouped) | 5.92 / 5.38, 8.10 / 6.98, 9.02 / 8.20, 10.82 / 9.32 |
+| successText (primary / grouped) | 6.38 / 5.80, 7.50 / 6.46, 8.42 / 7.66, 10.89 / 9.38 |
+| errorText (primary / grouped) | 5.92 / 5.38, 5.98 / 5.15, 8.65 / 7.86, 8.42 / 7.25 |
+| placeholderText (primary / grouped) | 5.74 / 5.22, 6.22 / 5.36, 8.45 / 7.69, 9.36 / 8.06 |
 
 - **Origin of the values.** The light and dark mix colours are the original's (`theme.py:110`, `theme.py:124`); mix 1 and mix 2 were darkened to reach 4.5. The missing fills are the original's `missing` token (`theme.py:109`, `theme.py:123`) and ui-editing's dynamic colour.
 - **Colour index.** Colours repeat every four materials.
@@ -949,7 +958,7 @@ The placeholder bodies of the stubs are `Color.clear` at the minimum sizes above
 | Row | Control | Strings |
 |---|---|---|
 | Appearance | A segmented `Picker` whose binding reads `settings.value.appearance` and writes through `model.setAppearance(_:)`, which applies to the whole app, including the Settings window and panels (`NSApp.appearance`) | "Appearance" (`shell.settings.appearance`). Options: "System", "Light", "Dark" (`shell.appearance.system`, `.light`, `.dark`) |
-| Extra font folders | A `List(selection:)` of `settings.value.extraFolders`. Each row shows the folder name (last path component), and the path abbreviated with `~` (`ShellText.shortPath(_ path: String, home: String) -> String`: a path that starts with `home + "/"` becomes `"~/"` + the rest; any other path stays as it is; the live `home` is `NSHomeDirectory()`; port of `action_bar.py:77-83`) in secondary text. Below the list: `IconButton("plus", "Add Font Folder")` calls `addFontFolder()`, and `IconButton("minus", "Remove Selected Folder")` calls `removeFontFolder(selected)` (disabled without a selection). The Delete key (`.onDeleteCommand`) does the same. A folder with an entry in `model.folderIssues` shows that text in red (`.foregroundStyle(.red)` plus a `DecorativeSymbol("exclamationmark.triangle.fill")`) instead of the path, for example "Font Playground has no access to “Fonts”." | "Extra font folders" (`shell.settings.folders`). Footer: "Fonts in these folders show up in Font Playground without being installed." (`shell.settings.foldersFooter`) |
+| Extra font folders | A `List(selection:)` of `settings.value.extraFolders`. Each row shows the folder name (last path component), and the path abbreviated with `~` (`ShellText.shortPath(_ path: String, home: String) -> String`: a path that starts with `home + "/"` becomes `"~/"` + the rest; any other path stays as it is; the live `home` is `NSHomeDirectory()`; port of `action_bar.py:77-83`) in secondary text. Below the list: `IconButton("plus", "Add Font Folder")` calls `addFontFolder()`, and `IconButton("minus", "Remove Selected Folder")` calls `removeFontFolder(selected)` (disabled without a selection). The Delete key (`.onDeleteCommand`) does the same. A folder with an entry in `model.folderIssues` shows that text in red (`.foregroundStyle(Color(nsColor: MixPalette.errorText))`, §S9, plus a `DecorativeSymbol("exclamationmark.triangle.fill")`) instead of the path, for example "Font Playground has no access to “Fonts”." | "Extra font folders" (`shell.settings.folders`). Footer: "Fonts in these folders show up in Font Playground without being installed." (`shell.settings.foldersFooter`) |
 | (button) | Calls `showSettingsFolderInFinder()` | "Show Settings Folder in Finder" (`shell.settings.showFolder`) |
 | (button) | Calls `getMoreFonts()`. Disabled when `!system.isFontBookAvailable` | "Get More Fonts…" (`shell.settings.getMore`). Footer: "Font Book can download more fonts that come with macOS." (`shell.settings.getMoreFooter`) |
 
@@ -1453,7 +1462,7 @@ Other parts of the bar:
 
 - **Save a Copy… button** (`build.button.saveCopy`). Shown when not busy. Enabled when there is no problem and the engine is not missing.
 - **Name fields.** `namesEditable = !busy`.
-- **Tone icons** (`DecorativeSymbol`): ok `checkmark.circle.fill`, warn `exclamationmark.triangle.fill`, danger `xmark.octagon.fill`. The text uses the label colour, so the meaning never rests on colour alone.
+- **Tone icons** (`DecorativeSymbol`): ok `checkmark.circle.fill` (`MixPalette.successText`), warn `exclamationmark.triangle.fill` (`MixPalette.warningText`), danger `xmark.octagon.fill` (`MixPalette.errorText`); §S9. The text uses the label colour, so the meaning never rests on colour alone.
 
 `BuildCommands` for the menu is derived from the same values:
 
@@ -1980,7 +1989,7 @@ Rules:
   - the preview size value for 30 is "30 points";
   - the build progress value for 0.45 is "45 percent";
   - a picker row with an empty native name reads "Helvetica, in your font".
-- **AC-507-6** `ContrastTests.uiM4PaletteMeetsTheContrastRules` computes the WCAG ratio for every §S9 rule in all four variants, and each meets its threshold. It ports `test_token_pairs_meet_the_contrast_rule` and `test_contrast_ratio_matches_wcag`, using a WCAG ratio function checked on known pairs: black on white is 21.0, and #777777 on #ffffff is 4.48 ± 0.01. `dynamicColoursFollowTheAppearance`: resolving `MixPalette.colour(forMaterialAt: 1)`, `missingBackground` and `cardStroke` to sRGB inside `NSAppearance(named: n)!.performAsCurrentDrawingAppearance` gives the §S9 value of the matching column for `.aqua` and `.darkAqua` (±1 per 8-bit channel). `everyAppearanceMatchSelectsItsPalette` checks the production provider’s pure mapping of all four match names to dark/contrast flags. High-contrast names cannot be constructed directly; the live system switch remains AC-507-M3. (UI-M4)
+- **AC-507-6** `ContrastTests.uiM4PaletteMeetsTheContrastRules` computes the WCAG ratio for every §S9 rule in all four variants, and each meets its threshold. It ports `test_token_pairs_meet_the_contrast_rule` and `test_contrast_ratio_matches_wcag`, using a WCAG ratio function checked on known pairs: black on white is 21.0, and #777777 on #ffffff is 4.48 ± 0.01. `dynamicColoursFollowTheAppearance`: resolving `MixPalette.colour(forMaterialAt: 1)`, `missingBackground`, `cardStroke` and the semantic text tokens (`warningText`, `successText`, `errorText`, `placeholderText`) to sRGB inside `NSAppearance(named: n)!.performAsCurrentDrawingAppearance` gives the §S9 value of the matching column for `.aqua` and `.darkAqua` (±1 per 8-bit channel). `everyAppearanceMatchSelectsItsPalette` checks the production provider’s pure mapping of all four match names to dark/contrast flags. High-contrast names cannot be constructed directly; the live system switch remains AC-507-M3. (UI-M4)
   - `uiM4IncreaseContrastSwitchesThePalette`: after `ShellFakeSystemActions` sets `increaseContrast = true` and yields `.displayOptionsChanged`, `app.increaseContrast == true`; `MixPalette.cardStrokeHex(dark: false, increasedContrast: true) == 0x6e6e73`; and `MixPalette.hex(forMaterialAt: 5, dark: true, increasedContrast: false) == 0xf5a25d`.
 - **AC-507-7** `KeyboardShortcutTests`: (UI-6)
   - `everyCommandIsReachable`: `AppCommands.menuOrder`, the list the `Commands` body iterates, contains every `MenuCommand` case exactly once, and each case's shortcut equals §S6.

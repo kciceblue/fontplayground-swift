@@ -181,7 +181,7 @@ import Testing
         for index in 0..<v.textStorage!.length {
             #expect(
                 v.textStorage!.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor
-                    == .tertiaryLabelColor)
+                    == MixPalette.placeholderText)
             #expect(v.textStorage!.attribute(.backgroundColor, at: index, effectiveRange: nil) == nil)
             #expect(CTFontGetSize(previewFont(v, at: index)) == 30)
         }
