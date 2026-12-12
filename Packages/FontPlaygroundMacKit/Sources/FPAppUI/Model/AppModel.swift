@@ -40,9 +40,41 @@ private struct MissingNoteCacheKey: Equatable {
     public let renderer: any FontRendering
     public let announcements: AccessibilityAnnouncementCoordinator
     @ObservationIgnored let previewController = PreviewController()
-    public var recipe: Recipe { didSet { recipeDidChange(from: oldValue) } }
-    public private(set) var analysis: RecipeAnalysis
-    public var forgeSpec: ForgeSpec { analysis.forgeSpec }
+    @ObservationIgnored private var recipeStorage: Recipe
+    @ObservationIgnored private var analysisStorage: RecipeAnalysis
+    private(set) var structuralRecipe: Recipe
+    private(set) var structuralAnalysis: RecipeAnalysis
+    // The synthesized String setter suppresses canonically equivalent edits. Coverage and
+    // missing-glyph warnings depend on exact scalars, so publish our own mutation below.
+    @ObservationIgnored private var sampleStorage: String
+    public var previewSampleText: String {
+        access(keyPath: \.previewSampleText)
+        return sampleStorage
+    }
+    public private(set) var missingSampleCharacters: [Unicode.Scalar]
+    private(set) var singleMaterialPrompt: PromptState?
+    private(set) var shapingProblemsByFaceKey: [FaceKey: [ShapingProblem]]
+    private(set) var externalSampleTextRevision = 0
+    @ObservationIgnored private(set) var sampleTextRevision = 0
+    public var recipe: Recipe {
+        get {
+            access(keyPath: \.structuralRecipe)
+            access(keyPath: \.previewSampleText)
+            return recipeStorage
+        }
+        set {
+            let old = recipeStorage
+            guard newValue != old else { return }
+            recipeStorage = newValue
+            recipeDidChange(from: old)
+        }
+    }
+    public var analysis: RecipeAnalysis {
+        access(keyPath: \.structuralAnalysis)
+        access(keyPath: \.missingSampleCharacters)
+        return analysisStorage
+    }
+    public var forgeSpec: ForgeSpec { structuralAnalysis.forgeSpec }
     @ObservationIgnored var commandStateEvaluationCount = 0
     public internal(set) var catalogFaces: [FaceRecord] = [] {
         didSet {
@@ -177,7 +209,17 @@ private struct MissingNoteCacheKey: Equatable {
         renderer = services.renderer; build = BuildController()
         announcements = AccessibilityAnnouncementCoordinator(system: services.system, clock: clock)
         picker = PickerModel(clock: clock)
-        let empty = Recipe(); recipe = empty; analysis = empty.analyze()
+        let empty = Recipe()
+        let initialAnalysis = empty.analyze()
+        recipeStorage = empty
+        analysisStorage = initialAnalysis
+        structuralRecipe = empty
+        structuralAnalysis = initialAnalysis
+        sampleStorage = empty.sampleText
+        missingSampleCharacters = initialAnalysis.missingSampleCharacters
+        singleMaterialPrompt = RecipeColumnState.prompt(
+            for: empty, missingSampleCharacters: initialAnalysis.missingSampleCharacters)
+        shapingProblemsByFaceKey = ShapingRule.problemsByFaceKey(recipe: empty, analysis: initialAnalysis)
         previewPointSize = settings.value.previewPointSize; colourByFont = settings.value.colourByFont
         inspectorPresented = settings.inspectorPresented; increaseContrast = services.system.increaseContrast
         interfaceLanguage = InterfaceLanguage(override: services.system.languageOverride)
@@ -192,34 +234,73 @@ private struct MissingNoteCacheKey: Equatable {
     }
     @discardableResult public func edit(_ change: (inout Recipe) -> Void) -> Bool {
         guard !isBuilding else { return false }
-        var changed = recipe; change(&changed)
-        guard changed != recipe else { return false }
+        var changed = recipeStorage; change(&changed)
+        guard changed != recipeStorage else { return false }
         recipe = changed; return true
     }
-    func recipeDidChange(from old: Recipe) {
-        guard old != recipe else { return }
-        let stage = recipe.analysisStage(from: old)
+    @discardableResult func setSampleText(_ text: String, fromEditor: Bool = false) -> Bool {
+        let old = recipeStorage
+        guard recipeStorage.setSampleText(text) else { return false }
+        recipeDidChange(from: old, knownStage: .sampleTextOnly, fromEditor: fromEditor)
+        return true
+    }
+    func recipeDidChange(from old: Recipe, knownStage: RecipeAnalysisStage? = nil, fromEditor: Bool = false) {
+        let stage = knownStage ?? recipeStorage.analysisStage(from: old)
+        guard stage != .unchanged else { return }
         lastAnalysisStage = stage
         analysisRunCount += 1
         if stage == .full { fullPlanCount += 1 }
-        analysis = recipe.analyze(reusing: analysis, from: old)
-        updateBuiltPreviewAnnouncement()
-        announceRecipeWarnings()
+        let nextAnalysis = recipeStorage.analyze(reusing: analysisStorage, from: old)
+        analysisStorage = nextAnalysis
+        if stage != .sampleTextOnly {
+            structuralRecipe = recipeStorage
+            structuralAnalysis = nextAnalysis
+        }
+        if !sampleStorage.utf8.elementsEqual(recipeStorage.sampleText.utf8) {
+            withMutation(keyPath: \.previewSampleText) {
+                sampleStorage = recipeStorage.sampleText
+                sampleTextRevision &+= 1
+            }
+            if !fromEditor {
+                externalSampleTextRevision &+= 1
+            }
+        }
+        if missingSampleCharacters != nextAnalysis.missingSampleCharacters {
+            missingSampleCharacters = nextAnalysis.missingSampleCharacters
+        }
+        let nextPrompt = RecipeColumnState.prompt(
+            for: recipeStorage, missingSampleCharacters: nextAnalysis.missingSampleCharacters)
+        if singleMaterialPrompt != nextPrompt {
+            singleMaterialPrompt = nextPrompt
+        }
+        let nextShaping = ShapingRule.problemsByFaceKey(recipe: recipeStorage, analysis: nextAnalysis)
+        if shapingProblemsByFaceKey != nextShaping {
+            shapingProblemsByFaceKey = nextShaping
+        }
+        if stage != .sampleTextOnly {
+            updateBuiltPreviewAnnouncement()
+            announceRecipeWarnings()
+        }
         scheduleMissingGlyphAnnouncement()
         if launchPhase == .ready { scheduleAutosave() }
     }
     /// Speaks the recipe problem the action bar shows. Medium, not high: it runs on every edit of the names and the
     /// sample, and high-priority speech interrupts whatever VoiceOver is saying, such as its echo of the typing.
     private func announceRecipeWarnings() {
+        let currentRecipe = structuralRecipe
+        let currentAnalysis = structuralAnalysis
         if case .unavailable = engineStatus {
             // The action bar shows only the engine problem then (ActionBarState.make), and the engine-unavailable
             // notice has already said so: announce it once, not again on each edit.
             announcements.clear(.buildWarning)
-        } else if let nameProblem = NameValidation.problem(family: recipe.names.family, style: recipe.names.style) {
+        } else if let nameProblem = NameValidation.problem(
+            family: currentRecipe.names.family, style: currentRecipe.names.style)
+        {
             announcements.announce(nameProblem, priority: .medium, channel: .buildWarning)
-        } else if let validity = analysis.validity, validity != .empty {
-            announcements.announce(ModelText.problem(validity, in: recipe), priority: .medium, channel: .buildWarning)
-        } else if let warning = analysis.glyphWarning {
+        } else if let validity = currentAnalysis.validity, validity != .empty {
+            announcements.announce(
+                ModelText.problem(validity, in: currentRecipe), priority: .medium, channel: .buildWarning)
+        } else if let warning = currentAnalysis.glyphWarning {
             announcements.announce(ModelText.glyphWarning(warning), priority: .medium, channel: .buildWarning)
         } else {
             announcements.clear(.buildWarning)
@@ -228,7 +309,7 @@ private struct MissingNoteCacheKey: Equatable {
     /// Speaks the built-font badge when the preview enters built mode; leaving it re-arms the announcement.
     /// Mirrors `PreviewConfiguration.make`, but compares the analysis's cached spec so typing never recomputes it.
     private func updateBuiltPreviewAnnouncement() {
-        guard let builtFont, trial == nil, builtFont.spec == analysis.forgeSpec,
+        guard let builtFont, trial == nil, builtFont.spec == structuralAnalysis.forgeSpec,
             previewController.builtCoverage(for: builtFont.url, renderer: renderer) != nil
         else {
             announcements.clear(.previewBuilt)
@@ -239,7 +320,7 @@ private struct MissingNoteCacheKey: Equatable {
     /// `delay` overrides the note's usual 400 ms wait (`caretReadoutScheduled(after:)`).
     func scheduleMissingGlyphAnnouncement(delay: Duration? = nil) {
         guard !terminated else { return }
-        guard !recipe.materials.isEmpty || trial != nil else {
+        guard !structuralRecipe.materials.isEmpty || trial != nil else {
             announcements.clear(.missingGlyphs)
             return
         }
@@ -286,29 +367,39 @@ private struct MissingNoteCacheKey: Equatable {
             ShellText.weightSwapAnnouncement(notes), priority: .medium, channel: .weightSwap, deduplicate: false)
     }
     func advancedModel(locale: Locale = .current) -> AdvancedModel {
+        let currentRecipe = structuralRecipe
         let key = AdvancedModelCacheKey(
-            materials: recipe.materials, baseKey: recipe.baseKey, pins: recipe.pins,
-            defaultWeight: recipe.defaultWeight, defaultScale: recipe.defaultScale,
+            materials: currentRecipe.materials, baseKey: currentRecipe.baseKey, pins: currentRecipe.pins,
+            defaultWeight: currentRecipe.defaultWeight, defaultScale: currentRecipe.defaultScale,
             showAllScriptGroups: settings.showAllScriptGroups, isBuilding: isBuilding,
             lastReport: build.lastReport, lastErrorDetail: build.lastErrorDetail, locale: locale)
         if let cached = cachedAdvancedModel, cached.key == key {
             return cached.value
         }
         let value = AdvancedModel(
-            recipe: recipe, rules: analysis.mix.rules, showAll: settings.showAllScriptGroups, isLocked: isBuilding,
-            lastReport: build.lastReport, lastErrorDetail: build.lastErrorDetail, locale: locale)
+            recipe: currentRecipe, rules: structuralAnalysis.mix.rules, showAll: settings.showAllScriptGroups,
+            isLocked: isBuilding, lastReport: build.lastReport, lastErrorDetail: build.lastErrorDetail, locale: locale)
         cachedAdvancedModel = (key, value)
         advancedModelBuildCount += 1
         return value
     }
     func missingNote(for configuration: PreviewConfiguration? = nil) -> MissingNote? {
         let configuration = configuration ?? previewConfiguration
+        let sampleText = previewSampleText
         let key = MissingNoteCacheKey(
-            mode: configuration.mode, sampleText: recipe.sampleText, interfaceLanguage: interfaceLanguage)
+            mode: configuration.mode, sampleText: sampleText, interfaceLanguage: interfaceLanguage)
         if let cached = cachedMissingNote, cached.key == key {
             return cached.value
         }
-        let value = PreviewText.missingNote(configuration, text: recipe.sampleText)
+        let value: MissingNote?
+        switch configuration.mode {
+        case .empty:
+            value = nil
+        case .mix(let mix) where mix == structuralAnalysis.mix:
+            value = PreviewText.missingNote(for: missingSampleCharacters)
+        case .mix, .trial, .built:
+            value = PreviewText.missingNote(configuration, text: sampleText)
+        }
         cachedMissingNote = (key, value)
         missingNoteEvalCount += 1
         return value
@@ -326,7 +417,7 @@ private struct MissingNoteCacheKey: Equatable {
     public var commandState: CommandState {
         commandStateEvaluationCount += 1
         return CommandState(
-            recipe: recipe, isBuilding: isBuilding, catalogIsEmpty: catalogFaces.isEmpty,
+            recipe: structuralRecipe, isBuilding: isBuilding, catalogIsEmpty: catalogFaces.isEmpty,
             isScanning: catalogStatus.isScanning, engineStatus: engineStatus, previewPointSize: previewPointSize,
             colourByFont: colourByFont, inspectorPresented: inspectorPresented, helpAvailable: services.helpURL != nil,
             donateAvailable: services.donateURL != nil, build: build.commands)

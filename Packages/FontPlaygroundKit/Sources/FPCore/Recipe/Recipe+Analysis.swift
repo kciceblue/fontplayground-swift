@@ -9,7 +9,7 @@ public enum RecipeAnalysisStage: Sendable, Equatable {
 
 extension Recipe {
     public func analysisStage(from old: Recipe) -> RecipeAnalysisStage {
-        if self == old { return .unchanged }
+        if self == old && sampleText.utf8.elementsEqual(old.sampleText.utf8) { return .unchanged }
         if materials == old.materials && baseKey == old.baseKey && pins == old.pins
             && defaultWeight == old.defaultWeight && defaultScale == old.defaultScale && names == old.names
         {
@@ -33,16 +33,20 @@ extension Recipe {
             : estimate > GlyphBudget.warnAt ? .nearLimit : nil
         let problems = buildProblems(scriptRules: rules, forgeSpec: spec, glyphEstimate: estimate)
         return RecipeAnalysis(
+            source: self,
             mix: mix, plan: plan, forgeSpec: spec, tallies: tallies, glyphEstimate: estimate, glyphWarning: warning,
             problems: problems, missingSampleCharacters: mix.missingCharacters(in: sampleText))
     }
 
     public func analyze(reusing previous: RecipeAnalysis, from old: Recipe) -> RecipeAnalysis {
+        // Incremental reuse is valid only for a matched pair. Never relabel another recipe's plan.
+        guard previous.matches(old) else { return analyze() }
         switch analysisStage(from: old) {
         case .unchanged:
             return previous
         case .sampleTextOnly:
             return RecipeAnalysis(
+                source: self,
                 mix: previous.mix, plan: previous.plan, forgeSpec: previous.forgeSpec, tallies: previous.tallies,
                 glyphEstimate: previous.glyphEstimate, glyphWarning: previous.glyphWarning,
                 problems: previous.problems,
@@ -53,6 +57,7 @@ extension Recipe {
             let spec = forgeSpec(scriptRules: rules)
             let problems = buildProblems(scriptRules: rules, forgeSpec: spec, glyphEstimate: previous.glyphEstimate)
             return RecipeAnalysis(
+                source: self,
                 mix: mix, plan: previous.plan, forgeSpec: spec, tallies: previous.tallies,
                 glyphEstimate: previous.glyphEstimate, glyphWarning: previous.glyphWarning,
                 problems: problems, missingSampleCharacters: mix.missingCharacters(in: sampleText))

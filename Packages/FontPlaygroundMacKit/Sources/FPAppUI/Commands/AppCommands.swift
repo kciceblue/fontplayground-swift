@@ -56,7 +56,8 @@ public struct AppCommands: Commands {
         case .actualSize: model.resetPreviewZoom()
         case .sample(let id): model.applySample(id: id)
         case .sidebar: break  // SidebarCommands uses the native responder chain.
-        case .chooseMainFont: model.openPicker(PickRequest(languageID: "latin", replaceKey: model.recipe.main?.key))
+        case .chooseMainFont:
+            model.openPicker(PickRequest(languageID: "latin", replaceKey: model.structuralRecipe.main?.key))
         case .addFontFor(let id): model.openPicker(PickRequest(languageID: id))
         case .addFontForAnyLanguage: model.openPicker(PickRequest(languageID: "any"))
         case .advanced: model.toggleAdvanced()

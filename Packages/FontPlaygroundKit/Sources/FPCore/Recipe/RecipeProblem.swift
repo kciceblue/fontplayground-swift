@@ -21,6 +21,12 @@ public enum RecipeProblem: Sendable, Equatable {
 public enum GlyphWarning: Sendable, Equatable { case nearLimit, overLimit(estimate: Int) }
 
 public struct RecipeAnalysis: Sendable, Equatable {
+    // A value snapshot lets consumers validate both plan inputs and the exact sample before reuse.
+    let source: Recipe
+    func matches(_ recipe: Recipe) -> Bool {
+        source == recipe && source.sampleText.utf8.elementsEqual(recipe.sampleText.utf8)
+            && plan.assignments.count == recipe.materials.count
+    }
     public let mix: Mix
     public let plan: Plan
     public let forgeSpec: ForgeSpec

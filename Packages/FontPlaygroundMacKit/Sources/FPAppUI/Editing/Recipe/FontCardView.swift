@@ -6,6 +6,7 @@ import SwiftUI
 
 @MainActor struct FontCardView: View {
     let state: FontCardState
+    let model: AppModel?
     let renderer: any FontRendering
     let colourByFont: Bool
     let isLocked: Bool
@@ -17,11 +18,11 @@ import SwiftUI
     @ScaledMetric(relativeTo: .caption) private var nativeNameSize: CGFloat = 12
 
     init(
-        state: FontCardState, renderer: any FontRendering, colourByFont: Bool, isLocked: Bool,
+        state: FontCardState, model: AppModel? = nil, renderer: any FontRendering, colourByFont: Bool, isLocked: Bool,
         announce: @escaping @MainActor (String) -> Void, onAction: @escaping (RecipeAction) -> Void
     ) {
-        self.state = state; self.renderer = renderer; self.colourByFont = colourByFont; self.isLocked = isLocked
-        self.announce = announce; self.onAction = onAction
+        self.state = state; self.model = model; self.renderer = renderer; self.colourByFont = colourByFont
+        self.isLocked = isLocked; self.announce = announce; self.onAction = onAction
     }
     var body: some View {
         GroupBox {
@@ -75,16 +76,23 @@ import SwiftUI
                     Text(licence).font(.callout).foregroundStyle(Color(nsColor: MixPalette.warningText))
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                ForEach(state.shapingProblems, id: \.group) { problem in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label(problem.text, systemImage: "exclamationmark.triangle").font(.callout).fixedSize(
-                            horizontal: false, vertical: true)
-                        Button(problem.buttonTitle) { onAction(.pick(problem.request)) }.buttonStyle(.link)
+                if let model, state.face.shapesGroups != nil {
+                    FontCardShapingView(
+                        model: model, faceKey: state.id,
+                        appleOnlyEligible: state.face.aat.morx && state.face.otScripts.gsub.isEmpty,
+                        onPick: { onAction(.pick($0)) })
+                } else {
+                    ForEach(state.shapingProblems, id: \.group) { problem in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(problem.text, systemImage: "exclamationmark.triangle").font(.callout).fixedSize(
+                                horizontal: false, vertical: true)
+                            Button(problem.buttonTitle) { onAction(.pick(problem.request)) }.buttonStyle(.link)
+                        }
                     }
-                }
-                if state.appleOnlyNote {
-                    Text(RecipeText.appleOnly).font(.callout).foregroundStyle(.secondary).fixedSize(
-                        horizontal: false, vertical: true)
+                    if state.appleOnlyNote {
+                        Text(RecipeText.appleOnly).font(.callout).foregroundStyle(.secondary).fixedSize(
+                            horizontal: false, vertical: true)
+                    }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -160,6 +168,29 @@ import SwiftUI
                 }.pickerStyle(.menu).labelsHidden().help(RecipeText.weightHelp)
                     .accessibilityLabel(RecipeText.weightAccessibilityLabel(family: state.face.family))
             }
+        }
+    }
+}
+
+/// Observes sample-driven shaping warnings for a restricted face without rebuilding the parent card or calling
+/// `FontRenderer.font(for:)` on preview keystrokes.
+@MainActor struct FontCardShapingView: View {
+    let model: AppModel
+    let faceKey: FaceKey
+    let appleOnlyEligible: Bool
+    let onPick: (PickRequest) -> Void
+    var body: some View {
+        let problems = model.shapingProblemsByFaceKey[faceKey] ?? []
+        ForEach(problems, id: \.group) { problem in
+            VStack(alignment: .leading, spacing: 4) {
+                Label(problem.text, systemImage: "exclamationmark.triangle").font(.callout).fixedSize(
+                    horizontal: false, vertical: true)
+                Button(problem.buttonTitle) { onPick(problem.request) }.buttonStyle(.link)
+            }
+        }
+        if appleOnlyEligible && problems.isEmpty {
+            Text(RecipeText.appleOnly).font(.callout).foregroundStyle(.secondary).fixedSize(
+                horizontal: false, vertical: true)
         }
     }
 }

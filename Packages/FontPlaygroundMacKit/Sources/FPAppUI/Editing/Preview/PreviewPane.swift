@@ -52,20 +52,15 @@ public struct PreviewPane: View {
                         .allowsHitTesting(false)
                 }
             }
-            PreviewTextEditor(model: model)
+            PreviewTextEditorHost(model: model, configuration: configuration)
                 .overlay(alignment: .topLeading) {
-                    if model.recipe.sampleText.isEmpty {
-                        Text(PreviewText.placeholder).foregroundStyle(Color(nsColor: MixPalette.placeholderText))
-                            .padding(14).allowsHitTesting(false)
-                    }
+                    PreviewPlaceholderOverlay(model: model)
                 }
             if configuration.mix != nil {
                 // A trial mix has no tallies of its own (mix and trial are the only modes with a mix).
                 CaretAttributionReadout(model: model, showsDraws: model.trial == nil)
             }
-            if let note = model.missingNote(for: configuration) {
-                MissingNoteStrip(note: note, disabled: model.isBuilding) { model.openPicker(note.request) }
-            }
+            PreviewMissingNoteView(model: model, configuration: configuration)
         }.padding(.horizontal, 12).padding(.vertical, textScale > 1 ? 8 : 12)
     }
     private var heading: some View {
@@ -97,14 +92,54 @@ public struct PreviewPane: View {
         }.fixedSize(horizontal: true, vertical: false)
     }
     private var samples: some View {
-        let label = PreviewText.sampleSelectionLabel(model.recipe.sampleText)
-        return Menu(label) {
+        PreviewSampleMenu(model: model)
+    }
+}
+
+/// Triggers `PreviewTextEditor.updateNSView` on configuration or external sample-text edits, never on editor typing.
+@MainActor struct PreviewTextEditorHost: View {
+    let model: AppModel
+    let configuration: PreviewConfiguration
+    var body: some View {
+        PreviewTextEditor(
+            model: model, configuration: configuration, externalSampleTextRevision: model.externalSampleTextRevision)
+    }
+}
+
+/// Observes `previewSampleText` on its own so typing does not re-evaluate `PreviewPane.body`.
+@MainActor struct PreviewPlaceholderOverlay: View {
+    let model: AppModel
+    var body: some View {
+        if model.previewSampleText.isEmpty {
+            Text(PreviewText.placeholder).foregroundStyle(Color(nsColor: MixPalette.placeholderText))
+                .padding(14).allowsHitTesting(false)
+        }
+    }
+}
+
+/// Observes `previewSampleText` on its own so typing does not re-evaluate `PreviewPane.body`.
+@MainActor struct PreviewSampleMenu: View {
+    let model: AppModel
+    var body: some View {
+        let label = PreviewText.sampleSelectionLabel(model.previewSampleText)
+        Menu(label) {
             ForEach(Samples.presets, id: \.id) { preset in
                 Button(ModelText.samplePresetLabel(preset.id)) { model.applySample(id: preset.id) }
             }
         }.fixedSize(horizontal: true, vertical: false).help(Text(PreviewText.sampleHelp))
             .accessibilityLabel(Text(PreviewText.sampleText)).accessibilityValue(Text(label))
             .accessibilityInputLabels(PreviewText.sampleInputLabels(label).map { Text($0) })
+    }
+}
+
+/// Observes `missingNote` on its own so typing does not re-evaluate `PreviewPane.body` or `PreviewTextEditor`.
+@MainActor struct PreviewMissingNoteView: View {
+    let model: AppModel
+    let configuration: PreviewConfiguration
+    var body: some View {
+        if let note = model.missingNote(for: configuration) {
+            MissingNoteStrip(note: note, disabled: model.isBuilding) { model.openPicker(note.request) }
+        }
     }
 }
 
@@ -125,9 +160,9 @@ struct CaretAttributionReadout: View {
     }
     private func draws(_ attribution: PreviewCaretAttribution) -> String? {
         guard showsDraws, case .attributed(let token, _, _) = attribution,
-            model.analysis.tallies.indices.contains(token.materialIndex)
+            model.structuralAnalysis.tallies.indices.contains(token.materialIndex)
         else { return nil }
-        return ModelText.draws(Languages.namedGroups(model.analysis.tallies[token.materialIndex]))
+        return ModelText.draws(Languages.namedGroups(model.structuralAnalysis.tallies[token.materialIndex]))
     }
 }
 

@@ -45,8 +45,9 @@ import Observation
     public var licenceLines: [String] { licenceLines(fresh: isFresh) }
     public var problem: String? {
         guard let app else { return nil }
-        return NameValidation.problem(family: app.recipe.names.family, style: app.recipe.names.style)
-            ?? app.analysis.validity.map { ModelText.problem($0, in: app.recipe) }
+        let recipe = app.structuralRecipe
+        return NameValidation.problem(family: recipe.names.family, style: recipe.names.style)
+            ?? app.structuralAnalysis.validity.map { ModelText.problem($0, in: recipe) }
     }
     public var engineMissing: Bool { if case .unavailable = app?.engineStatus { true } else { false } }
     public var actionBarState: ActionBarState {
@@ -75,18 +76,18 @@ import Observation
     }
     private func licenceLines(fresh: Bool) -> [String] {
         if fresh, let result { return result.report.licenceNotes.map(\.text) }
-        return LicenceNotes.lines(for: app?.recipe.materials.filter(\.isAvailable).map(\.face) ?? [])
+        return LicenceNotes.lines(for: app?.structuralRecipe.materials.filter(\.isAvailable).map(\.face) ?? [])
     }
     private func actionBarState(fresh: Bool, update: Bool) -> ActionBarState {
         .make(
             problem: problem, engineMissing: engineMissing,
-            glyphWarning: app?.analysis.glyphWarning.map(ModelText.glyphWarning),
+            glyphWarning: app?.structuralAnalysis.glyphWarning.map(ModelText.glyphWarning),
             build: snapshot(fresh: fresh, update: update), licenceLines: licenceLines(fresh: fresh),
             fontBookAvailable: app?.services.system.isFontBookAvailable ?? false,
             home: NSHomeDirectory())
     }
     private var mayStart: Bool {
-        !isBusy && !pendingOperation && app?.analysis.canForge == true && problem == nil && !engineMissing
+        !isBusy && !pendingOperation && app?.structuralAnalysis.canForge == true && problem == nil && !engineMissing
     }
 
     public func install() {
@@ -100,7 +101,7 @@ import Observation
                 if removalOnly { return }
                 prior = self.state
             }
-            let names = app.recipe.names
+            let names = app.structuralRecipe.names
             let query = InstallQuery(
                 family: Naming.cleanName(names.family), style: Naming.cleanName(names.style),
                 postscriptName: Naming.postscriptName(family: names.family, style: names.style))
@@ -199,10 +200,10 @@ import Observation
         guard mayStart, let app else { return }
         operation { id in
             let request = SaveCopy.request(
-                for: app.recipe, settings: app.settings.value, paths: app.services.paths,
+                for: app.structuralRecipe, settings: app.settings.value, paths: app.services.paths,
                 probe: app.services.fileProbe, licenceLines: self.licenceLines)
             guard let selected = await app.services.panels.chooseSaveLocation(request), self.current(id) else { return }
-            guard app.analysis.canForge, self.problem == nil, !self.engineMissing else { return }
+            guard app.structuralAnalysis.canForge, self.problem == nil, !self.engineMissing else { return }
             let url = SaveCopy.enforcingExtension(selected)
             app.settings.update { $0.lastSaveDirectory = url.deletingLastPathComponent().path }
             if !self.isFresh { guard await self.forge(intent: .save(url), id: id) else { return } }
@@ -249,7 +250,7 @@ import Observation
     }
     private func forge(intent: BuildIntent?, id: UUID) async -> Bool {
         guard let app, current(id) else { return false }
-        let recipe = app.recipe, services = app.services
+        let recipe = app.structuralRecipe, services = app.services
         enter(.building(intent: intent, stage: BuildText.starting, fraction: 0, stopping: false))
         app.announcements.announce(
             BuildText.buildingStatus(StageText.lowerFirst(BuildText.starting)), priority: .low, channel: .buildProgress)

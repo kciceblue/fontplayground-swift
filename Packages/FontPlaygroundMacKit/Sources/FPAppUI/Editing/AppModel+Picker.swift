@@ -27,7 +27,8 @@ extension AppModel {
         let preferences = PlatformPreferences([language.id: names.map { .postscriptName($0) }]).appending(.macOS)
         let suggestions =
             request.replaceKey == nil && !recipe.materials.isEmpty
-            ? recipe.suggestions(for: language.id, in: faceCatalog, limit: 3, preferences: preferences)
+            ? recipe.suggestions(
+                for: language.id, in: faceCatalog, limit: 3, preferences: preferences, analysis: analysis)
             : []
         let preferred = platformPreferredNames.compactMapValues {
             faceCatalog.faces(postscriptName: $0).first?.family
