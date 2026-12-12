@@ -3,6 +3,8 @@
 from fpengine.face import FontFace
 from fpengine.records import face_record
 
+_NUMERIC_RANGE_KEYS = frozenset({"coverage", "unshaped"})
+
 
 def clean_strings(value: object) -> object:
     if isinstance(value, str):
@@ -15,6 +17,8 @@ def clean_strings(value: object) -> object:
 
 
 def face_payload(face: FontFace, request_path: str) -> dict:
-    record = clean_strings(face_record(face))
+    record = {
+        key: item if key in _NUMERIC_RANGE_KEYS else clean_strings(item) for key, item in face_record(face).items()
+    }
     record["path"] = request_path
     return record
