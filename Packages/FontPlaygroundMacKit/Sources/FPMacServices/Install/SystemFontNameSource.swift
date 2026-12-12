@@ -72,8 +72,8 @@ public struct SystemFontNameSource: FontNameSource {
         buildSnapshot(reusing: [:]).entries
     }
     func buildSnapshot(
-        reusing previousCache: [InstallerFileStat.Identity: CachedFontFile]
-    ) -> (entries: [FontNameEntry], fileCache: [InstallerFileStat.Identity: CachedFontFile]) {
+        reusing previousCache: [InstallerFileStat.Identity: CachedFontFile], retryChanges: Bool = true
+    ) -> (entries: [FontNameEntry], fileCache: [InstallerFileStat.Identity: CachedFontFile], stable: Bool) {
         let registered = registry.registeredFontFiles()
         let faces = registry.registeredFaces(includeDisabled: true)
         let registeredIDs = Set(registered.compactMap { InstallerFileStat($0.path)?.identity })
@@ -155,7 +155,7 @@ public struct SystemFontNameSource: FontNameSource {
                     localBatch.append((item.index, parseFile(item.candidate.url, item.candidate.domain)))
                 }
                 if !localBatch.isEmpty {
-                    parsedBatches.withLock { $0.append(contentsOf: localBatch) }
+                    parsedBatches.withLock { [localBatch] in $0.append(contentsOf: localBatch) }
                 }
             }
             for (index, entries) in parsedBatches.withLock({ $0 }) {
@@ -167,8 +167,21 @@ public struct SystemFontNameSource: FontNameSource {
         nextCache.reserveCapacity(candidates.count)
         var result: [FontNameEntry] = []
         result.reserveCapacity(candidates.count)
+        var stable = true
         for (index, candidate) in candidates.enumerated() {
             let entries = entriesByCandidate[index]
+            // A path can change owners while other files are being parsed. Never bind names to the wrong inode.
+            guard InstallerFileStat(candidate.url.path) == candidate.stat else {
+                if retryChanges { return buildSnapshot(reusing: previousCache, retryChanges: false) }
+                stable = false
+                NSLog("Font changed during name indexing: %@", candidate.url.lastPathComponent)
+                continue
+            }
+            guard !entries.isEmpty else {
+                // CoreText can temporarily fail to read descriptors without a change to the file stamp.
+                NSLog("No font names read for %@", candidate.url.lastPathComponent)
+                continue
+            }
             nextCache[candidate.stat.identity] = .init(
                 stat: candidate.stat, path: candidate.url.path, domain: candidate.domain, entries: entries)
             result.append(contentsOf: entries)
@@ -181,7 +194,7 @@ public struct SystemFontNameSource: FontNameSource {
                     familyKeys: family.isEmpty ? [] : [family], fullNameKeys: [], displayFamily: face.familyName,
                     displayStyle: "", displayFullName: ""))
         }
-        return (result, nextCache)
+        return (result, nextCache, stable)
     }
     static func extractEntries(at url: URL, domain: FontDomain) -> [FontNameEntry] {
         var tables: [Data: (families: Set<String>, fullNames: Set<String>)] = [:]

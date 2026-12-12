@@ -12,24 +12,25 @@ final class FontNameIndex: Sendable {
     private let source: SystemFontNameSource
     init(source: SystemFontNameSource) { self.source = source }
     func entries() -> [FontNameEntry] {
-        let fingerprint = source.fingerprint()
-        let snapshot = state.withLock { $0 }
-        if snapshot.fingerprint == fingerprint {
-            return snapshot.entries
-        }
-        let rebuilt = source.buildSnapshot(reusing: snapshot.fileCache)
-        state.withLock { current in
-            if current.generation == snapshot.generation {
-                current.fingerprint = fingerprint
+        while true {
+            let snapshot = state.withLock { $0 }
+            let fingerprint = source.fingerprint()
+            if snapshot.fingerprint == fingerprint {
+                if state.withLock({ $0.generation == snapshot.generation }) { return snapshot.entries }
+                continue
+            }
+            let rebuilt = source.buildSnapshot(reusing: snapshot.fileCache)
+            let published = state.withLock { current in
+                guard current.generation == snapshot.generation else { return false }
+                current.generation &+= 1
+                current.fingerprint = rebuilt.stable ? fingerprint : nil
                 current.entries = rebuilt.entries
                 current.fileCache = rebuilt.fileCache
-            } else {
-                for (identity, cached) in rebuilt.fileCache where current.fileCache[identity] == nil {
-                    current.fileCache[identity] = cached
-                }
+                return true
             }
+            // An invalidation or a newer rebuild won. Also discard the stale per-file cache.
+            if published { return rebuilt.entries }
         }
-        return rebuilt.entries
     }
     func invalidate() {
         state.withLock { current in

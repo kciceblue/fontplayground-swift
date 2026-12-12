@@ -142,6 +142,88 @@ extension InstallationIntegration {
             #expect(parsedPaths.withLock { $0 } == ["user-1.ttf"])
         }
 
+        @Test func failedReadIsRetriedOnInvalidationWithUnchangedStamp() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            try FileManager.default.copyItem(at: f.source(), to: f.fonts.appendingPathComponent("test.ttf"))
+            let calls = OSAllocatedUnfairLock(initialState: 0)
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                let attempt = calls.withLock {
+                    $0 += 1; return $0
+                }
+                return attempt == 1 ? [] : SystemFontNameSource.extractEntries(at: url, domain: domain)
+            }
+            let index = FontNameIndex(source: source)
+            #expect(index.entries().isEmpty)
+            index.invalidate()
+            #expect(index.entries().map(\.postscriptName) == [f.query.postscriptName])
+            #expect(calls.withLock { $0 } == 2)
+        }
+
+        @Test func replacementDuringParsingCannotPoisonMovedFilesCache() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let old = f.fonts.appendingPathComponent("old.ttf")
+            let moved = f.fonts.appendingPathComponent("moved.ttf")
+            let other = InstallQuery(family: "Replacement", style: "Regular", postscriptName: "Replacement-Regular")
+            let replacement = try f.source(query: other, file: "replace.ttf")
+            try FileManager.default.copyItem(at: f.source(), to: old)
+            let changed = OSAllocatedUnfairLock(initialState: false)
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                if changed.withLock({
+                    let first = !$0; $0 = true; return first
+                }) {
+                    do {
+                        try FileManager.default.moveItem(at: old, to: moved)
+                        try FileManager.default.copyItem(at: replacement, to: old)
+                    } catch { Issue.record(error) }
+                }
+                return SystemFontNameSource.extractEntries(at: url, domain: domain)
+            }
+            let index = FontNameIndex(source: source)
+            _ = index.entries()
+            index.invalidate()
+            let entries = index.entries()
+            #expect(entries.count == 2)
+            #expect(
+                entries.first { $0.path?.hasSuffix("/moved.ttf") == true }?.postscriptName == f.query.postscriptName)
+            #expect(entries.first { $0.path?.hasSuffix("/old.ttf") == true }?.postscriptName == other.postscriptName)
+        }
+
+        @Test func invalidatedRebuildCannotReplaceNewerResults() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            try FileManager.default.copyItem(at: f.source(), to: f.fonts.appendingPathComponent("test.ttf"))
+            let calls = OSAllocatedUnfairLock(initialState: 0)
+            let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+            let finished = DispatchSemaphore(value: 0)
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                url, domain in
+                let attempt = calls.withLock {
+                    $0 += 1; return $0
+                }
+                var entries = SystemFontNameSource.extractEntries(at: url, domain: domain)
+                if attempt == 1 {
+                    entered.signal()
+                    #expect(resume.wait(timeout: .now() + 5) == .success)
+                    for i in entries.indices { entries[i].postscriptName = "Stale" }
+                }
+                return entries
+            }
+            let index = FontNameIndex(source: source)
+            let expected = [f.query.postscriptName]
+            DispatchQueue.global().async {
+                #expect(index.entries().map(\.postscriptName) == expected)
+                finished.signal()
+            }
+            try #require(entered.wait(timeout: .now() + 5) == .success)
+            index.invalidate()
+            #expect(index.entries().map(\.postscriptName) == expected)
+            resume.signal()
+            try #require(finished.wait(timeout: .now() + 5) == .success)
+            #expect(index.entries().map(\.postscriptName) == expected)
+            #expect(calls.withLock { $0 } == 2)
+        }
+
         @Test func concurrentConflictChecksCompleteCleanly() async throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let installer = f.installer()
