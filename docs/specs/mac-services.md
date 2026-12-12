@@ -1168,7 +1168,7 @@ public struct FontNameEntry: Hashable, Sendable {
     public var fullNameKeys: Set<String>
     public var displayFamily: String, displayStyle: String, displayFullName: String
 }
-public protocol FontNameSource: Sendable { func nameEntries() -> [FontNameEntry] }   // WP-404 plugs in here
+public protocol FontNameSource: Sendable { func nameEntries() throws -> [FontNameEntry] }   // WP-404 plugs in here
 public protocol FontInstalling: Sendable {
     func conflict(for query: InstallQuery) async throws -> InstallConflict
     func install(_ source: URL, expecting query: InstallQuery, confirmed: InstallConflict?) async throws -> InstalledFont
@@ -1215,14 +1215,18 @@ Parsing the name table:
 
 `SystemFontNameSource(registry:folders:userFontsFolder:)` implements `FontNameSource`; `FontNameIndex` (an internal `final class`, lock-protected) caches its entries for the installer.
 
+Direct callers and the cached index both validate the file stamps and registry fingerprint of a rebuild. Capture the fingerprint from the enumeration being parsed. If the registry changes or a font read is incomplete, retry once without a cache hit. If the second attempt is also unstable or incomplete, propagate a retryable filesystem error to the caller so an incomplete scan cannot permit an installation. Keep reads and parsing outside the lock. Only reuse complete name tables across invalidations.
+
 - `folders: [(URL, FontDomain)]` is `FontInstaller`'s `systemFolders` (default `[(/System/Library/Fonts, .system), (/Library/Fonts, .local)]`); `userFontsFolder` is the installer's `fontsFolder` (domain `.user`).
 - **Files** are the union of `registry.registeredFontFiles()` paths, the paths of `registry.registeredFaces(includeDisabled: true)` (disabled fonts count too, CRIT-9), and a recursive `FileManager.default.enumerator(at:includingPropertiesForKeys:options:)` walk of every folder in `folders` and of `userFontsFolder` (options `.skipsHiddenFiles`, `.skipsPackageDescendants`; extensions in `MacServicesConstants.fontExtensions`, case-insensitive). Dedupe by identity (S4), keeping the first spelling; a path whose `stat` fails is dropped.
 - **Domain** of a file: `FontDomain.classify` (S3) with `isInsideUserFolder` = inside `userFontsFolder`, `injectedDomain` = the domain of the first `folders` entry that contains the file, `isRegistered` = its identity is among the registry's.
 
-For each file, `CTFontManagerCreateFontDescriptorsFromURL` gives one `FontNameEntry` per descriptor (a file with no descriptors gives none):
+Only regular files are parsed. Count other candidates and unavailable paths in the log. A descriptor failure for a path known from either registry list, including a disabled face, is an incomplete read regardless of its signature. Conflict extraction requires a complete name record array and decodable, in-bounds strings for the selected IDs in supported encodings. Empty strings and unsupported encodings are skipped. The public `NameTable` reader continues to salvage valid records.
+
+For each file, `CTFontManagerCreateFontDescriptorsFromURL` gives one `FontNameEntry` per descriptor (an unregistered file with no font signature and no descriptors gives none and is counted in the log):
 
 - `postscriptName` = `kCTFontNameAttribute`;
-- the descriptor's own name table: `CTFontCreateWithFontDescriptor(d, 0, nil)` → `CTFontCopyTable(font, CTFontTableTag(kCTFontTableName), [])` → `NameTable(data:)`, memoized by `Data` equality (named instances of one face share a table); a missing or malformed table gives no name-ID keys;
+- the descriptor's own name table: `CTFontCreateWithFontDescriptor(d, 0, nil)` → `CTFontCopyTable(font, CTFontTableTag(kCTFontTableName), [])` → `NameTable(data:)`, memoized by `Data` equality (named instances of one face share a table); a missing or malformed table marks the read incomplete;
 - `familyKeys` = fold(`kCTFontFamilyNameAttribute`) ∪ fold(every record of name IDs 1, 16 and 21);
 - `fullNameKeys` = fold(`kCTFontDisplayNameAttribute`) ∪ fold(every record of name ID 4);
 - `displayFamily` / `displayStyle` / `displayFullName` = `kCTFontFamilyNameAttribute` / `kCTFontStyleNameAttribute` / `kCTFontDisplayNameAttribute` (empty string when absent);
@@ -1234,7 +1238,7 @@ A disabled `RegisteredFaceInfo` whose path is nil adds one entry with `path == n
 
 **Folding:** `fold(s) = s.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping.folding(options: [.caseInsensitive], locale: nil)`. An empty folded string is never a key.
 
-**Caching:** the entries are built lazily on the first `conflict(for:)` and kept. Before each query the index computes a fingerprint (the sorted `path|size|mtime` of `registeredFontFiles()`, then `folder|mtime` of every folder root and of `userFontsFolder`, then the sorted PS names of disabled `registeredFaces(includeDisabled: true)`) and rebuilds when it differs. The installer also invalidates it after its own install or uninstall. Budget: build ≤ 1.5 s and a warm query (fingerprint + lookup) ≤ 50 ms on the S6b machine class.
+**Caching.** Build the entries lazily on the first `conflict(for:)`. Before reusing or publishing the index compare the sorted `path|size|mtime|ctime` of `registeredFontFiles()`, the timestamp of each folder root including `userFontsFolder`, and the disabled registrations including their paths and families. Then compare the stored file stamps of candidates absent from the registered file list. In-place writes can leave the folder timestamp unchanged. Rejecting a rebuild invalidates the failed generation's fingerprint and file cache, preserving any newer publication. The installer also invalidates the index after its own install or uninstall. The S6b budgets are 1.5 s for a build and 50 ms for a warm query including the lookup.
 
 #### 4. `ConflictChecker` (a pure decision; ports `ui/build.py:142-179`)
 

@@ -71,4 +71,60 @@ struct NameTableTests {
         #expect(parsed.strings(nameID: 1) == ["A"])
         #expect(parsed.preferred(nameID: 99) == nil)
     }
+
+    @Test func conflictNamesRequireCompleteRecordsButPublicReaderSalvagesNames() throws {
+        let valid = Record(bytes: Data([0, 65]))
+        let short = table([valid], count: 2)
+        let overlaps = table([.init(bytes: Data(repeating: 0, count: 16))], count: 2)
+        let invalidOffset = table([valid, .init(name: 4, bytes: Data([0, 66]), offset: 0xFFFF)])
+        #expect(try NameTable(data: short).strings(nameID: 1) == ["A"])
+        #expect(try NameTable(data: invalidOffset).strings(nameID: 1) == ["A"])
+        let undecodable = table([valid, .init(name: 16, bytes: Data([0xD8, 0x00]))])
+        let oddUTF16 = table([valid, .init(name: 21, bytes: Data([0xFF]))])
+        #expect(try NameTable(data: undecodable).strings(nameID: 1) == ["A"])
+        for data in [short, overlaps, invalidOffset, undecodable, oddUTF16] {
+            #expect(throws: NameTableError.malformed) {
+                try NameTable.conflictNameKeys(in: data, fold: SystemFontNameSource.fold)
+            }
+        }
+        let empty = table([valid, .init(name: 4, bytes: Data()), .init(platform: 2, bytes: Data([65]))])
+        #expect(try NameTable.conflictNameKeys(in: empty, fold: SystemFontNameSource.fold).families == ["a"])
+    }
+
+    @Test func filteredFastPathDecodesOnlyConflictNameIDs() throws {
+        func utf16BE(_ string: String) -> Data {
+            Data(string.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 255)] })
+        }
+        let records: [Record] = [
+            .init(name: 0, bytes: utf16BE("Copyright 2026 Example")),
+            .init(name: 1, bytes: utf16BE("Legacy Family")),
+            .init(name: 2, bytes: utf16BE("Regular")),
+            .init(name: 4, bytes: utf16BE("Legacy Family Regular")),
+            .init(name: 6, bytes: utf16BE("LegacyFamily-Regular")),
+            .init(name: 10, bytes: utf16BE("Long Description")),
+            .init(name: 16, bytes: utf16BE("Typographic Family")),
+            .init(name: 21, bytes: utf16BE("WWS Family")),
+            .init(
+                platform: 1, encoding: 25, language: 33, name: 1,
+                bytes: Data([0xBB, 0xAA, 0xCE, 0xC4, 0xCB, 0xCE, 0xCC, 0xE5])),
+        ]
+        let raw = table(records)
+        let full = try NameTable(data: raw)
+        let filtered = try NameTable(data: raw, nameIDs: [1, 4, 16, 21])
+        #expect(Set(filtered.records.map(\.nameID)) == [1, 4, 16, 21])
+        #expect(filtered.records.count == 5)
+
+        // Verify non-zero-based Data slices work without copying into [UInt8].
+        let padded = Data([0xDE, 0xAD, 0xBE, 0xEF]) + raw
+        let sliced = padded[4...]
+        let keys = try NameTable.conflictNameKeys(in: sliced, fold: SystemFontNameSource.fold)
+        let expectedFamilies = Set(
+            [1, 16, 21].flatMap { full.strings(nameID: UInt16($0)) }.map(SystemFontNameSource.fold).filter {
+                !$0.isEmpty
+            })
+        let expectedFullNames = Set(full.strings(nameID: 4).map(SystemFontNameSource.fold).filter { !$0.isEmpty })
+        #expect(keys.families == expectedFamilies)
+        #expect(keys.fullNames == expectedFullNames)
+        #expect(keys.families.contains("华文宋体"))
+    }
 }

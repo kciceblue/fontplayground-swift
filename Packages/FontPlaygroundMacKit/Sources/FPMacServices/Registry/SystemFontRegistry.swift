@@ -29,10 +29,14 @@ public struct CoreTextFontRegistry: SystemFontRegistry {
     }
     // Fingerprints need paths, not every face name. Inspect enabled status only once per descriptor.
     func fingerprintSnapshot() -> (paths: [String], disabledNames: [String]) {
+        let snapshot = conflictSnapshot()
+        return (snapshot.paths, snapshot.disabledFaces.map(\.postscriptName))
+    }
+    func conflictSnapshot() -> (paths: [String], disabledFaces: [RegisteredFaceInfo]) {
         var paths: [String] = []
         var seen: Set<String> = []
         var standardized: [String: String] = [:]
-        var disabledNames: [String] = []
+        var disabledFaces: [RegisteredFaceInfo] = []
         func add(_ url: URL) {
             guard url.isFileURL else { return }
             let path = standardPath(url, cache: &standardized)
@@ -42,13 +46,22 @@ public struct CoreTextFontRegistry: SystemFontRegistry {
         for descriptor in descriptors(includeDisabled: true) {
             if (CTFontDescriptorCopyAttribute(descriptor, kCTFontEnabledAttribute) as? NSNumber)?.boolValue == false {
                 if let name = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute) as? String {
-                    disabledNames.append(name)
+                    let url = CTFontDescriptorCopyAttribute(descriptor, kCTFontURLAttribute) as? URL
+                    disabledFaces.append(
+                        .init(
+                            postscriptName: name,
+                            path: url.flatMap { $0.isFileURL ? standardPath($0, cache: &standardized) : nil },
+                            priority: (CTFontDescriptorCopyAttribute(descriptor, kCTFontPriorityAttribute) as? NSNumber)?
+                                .intValue ?? 0,
+                            enabled: false,
+                            familyName: CTFontDescriptorCopyAttribute(descriptor, kCTFontFamilyNameAttribute) as? String
+                                ?? ""))
                 }
             } else if let url = CTFontDescriptorCopyAttribute(descriptor, kCTFontURLAttribute) as? URL {
                 add(url)
             }
         }
-        return (paths, disabledNames)
+        return (paths, disabledFaces)
     }
     private func files(from descriptors: [CTFontDescriptor]) -> [RegisteredFontFile] {
         var result: [RegisteredFontFile] = []

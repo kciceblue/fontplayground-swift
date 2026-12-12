@@ -2,18 +2,62 @@ import Foundation
 import os
 
 final class FontNameIndex: Sendable {
-    private struct State { var fingerprint: [String]?; var entries: [FontNameEntry] = [] }
+    private struct State: Sendable {
+        var generation: UInt64 = 0
+        var fingerprint: SystemFontNameSource.Fingerprint?
+        var extraStamps: [String: InstallerFileStat] = [:]
+        var entries: [FontNameEntry] = []
+        var fileCache: [InstallerFileStat.Identity: SystemFontNameSource.CachedFontFile] = [:]
+    }
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let source: SystemFontNameSource
     init(source: SystemFontNameSource) { self.source = source }
-    func entries() -> [FontNameEntry] {
-        let fingerprint = source.fingerprint()
-        return state.withLock { state in
-            if state.fingerprint != fingerprint {
-                state.entries = source.nameEntries(); state.fingerprint = fingerprint
+    private func matches(_ fingerprint: SystemFontNameSource.Fingerprint, extraStamps: [String: InstallerFileStat])
+        -> Bool
+    {
+        source.fingerprint() == fingerprint && extraStamps.allSatisfy { InstallerFileStat($0.key) == $0.value }
+    }
+    func entries() throws -> [FontNameEntry] {
+        var retried = false
+        while true {
+            let snapshot = state.withLock { $0 }
+            if !retried, let cached = snapshot.fingerprint, matches(cached, extraStamps: snapshot.extraStamps) {
+                if state.withLock({ $0.generation == snapshot.generation }) { return snapshot.entries }
+                continue
             }
-            return state.entries
+            let rebuilt = source.buildSnapshot(reusing: retried ? [:] : snapshot.fileCache)
+            // Retry enumeration and fingerprinting together. A stamp from an earlier attempt can
+            // falsely validate a different set of registered files.
+            guard rebuilt.stable, matches(rebuilt.fingerprint, extraStamps: rebuilt.extraStamps) else {
+                // A later call can see the old registry fingerprint again. Do not let that
+                // resurrect rejected names or overwrite another caller's newer publication.
+                state.withLock { current in
+                    guard current.generation == snapshot.generation else { return }
+                    current.generation &+= 1
+                    current.fingerprint = nil
+                    current.fileCache = [:]
+                    current.extraStamps = [:]
+                }
+                if !retried { retried = true; continue }
+                throw InstallError.fileSystem(operation: "stat", message: String(cString: strerror(EAGAIN)))
+            }
+            let published = state.withLock { current in
+                guard current.generation == snapshot.generation else { return false }
+                current.generation &+= 1
+                current.fingerprint = rebuilt.fingerprint
+                current.extraStamps = rebuilt.extraStamps
+                current.entries = rebuilt.entries
+                current.fileCache = rebuilt.fileCache
+                return true
+            }
+            // An invalidation or a newer rebuild won. Also discard the stale per-file cache.
+            if published { return rebuilt.entries }
         }
     }
-    func invalidate() { state.withLock { $0.fingerprint = nil } }
+    func invalidate() {
+        state.withLock { current in
+            current.generation &+= 1
+            current.fingerprint = nil
+        }
+    }
 }

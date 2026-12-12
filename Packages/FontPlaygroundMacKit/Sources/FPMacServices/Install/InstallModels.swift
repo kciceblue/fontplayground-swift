@@ -121,7 +121,7 @@ public struct FontNameEntry: Hashable, Sendable {
         self.displayStyle = displayStyle; self.displayFullName = displayFullName
     }
 }
-public protocol FontNameSource: Sendable { func nameEntries() -> [FontNameEntry] }
+public protocol FontNameSource: Sendable { func nameEntries() throws -> [FontNameEntry] }
 public protocol FontInstalling: Sendable {
     func conflict(for query: InstallQuery) async throws -> InstallConflict
     func install(_ source: URL, expecting query: InstallQuery, confirmed: InstallConflict?) async throws

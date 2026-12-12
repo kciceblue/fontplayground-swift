@@ -13,9 +13,12 @@ enum ConflictChecker {
         }
         let family = fold(query.family); let fullName = fold(query.fullName); let ps = fold(query.postscriptName)
         let hits = entries.filter { entry in
-            if let path = entry.path, !fileExists(path) { return false }
-            return entry.familyKeys.contains(family) || entry.fullNameKeys.contains(fullName)
+            let matches =
+                entry.familyKeys.contains(family) || entry.fullNameKeys.contains(fullName)
                 || fold(entry.postscriptName) == ps
+            guard matches else { return false }
+            if let path = entry.path, !fileExists(path) { return false }
+            return true
         }
         func reason(_ hits: [FontNameEntry], domain: (String) -> ConflictReason) -> ConflictReason {
             if hits.contains(where: { $0.familyKeys.contains(family) }) { return domain(query.family) }
