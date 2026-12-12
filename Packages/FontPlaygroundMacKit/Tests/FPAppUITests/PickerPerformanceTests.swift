@@ -40,6 +40,32 @@ import Testing
             #expect(result <= 25 * factor)
         }
     }
+    @Test func typingAndArrowMovesWithin50ms() {
+        let catalog = faces(1200)
+        let model = PickerTestFaces.model("chinese_s", catalog: catalog, clock: ManualClock())
+        let rig = PickerTableRig(model: model)
+        defer { model.cancel(); rig.cache.removeAll(); rig.window.close() }
+        let queries = ["1", "12", "120", "12", "1", "", "0", "00", "001", ""]
+        var samples: [Double] = []
+        for run in 0..<6 {
+            let start = ContinuousClock.now
+            for query in queries {
+                model.query = query
+                rig.coordinator.update()
+            }
+            let reloadsBeforeMoves = rig.table.reloadCount
+            for _ in 0..<20 {
+                model.move(by: 1)
+                rig.coordinator.update()
+            }
+            #expect(rig.table.reloadCount == reloadsBeforeMoves)
+            if run > 0 { samples.append(milliseconds(start)) }
+        }
+        #expect(model.prepareCount == 1)
+        let result = median(samples)
+        print("Picker typing+arrows: median \(result) ms (1200 faces / 420 families)")
+        #expect(result <= 50 * factor)
+    }
     @Test func openWithin150ms() async throws {
         let temp = try ShellTempDirectory(), renderer = try PickerURLRenderer(), catalog = faces(420)
         var samples: [Double] = []

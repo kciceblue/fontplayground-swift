@@ -56,6 +56,31 @@ import Testing
         rig.coordinator.handleDoubleClick(row: 40); #expect(!used)
         rig.coordinator.update(); #expect(rig.table.numberOfRows == 0)
     }
+    @Test func arrowMovesSkipTableReloadData() {
+        let emptyModel = PickerModel(locale: Locale(identifier: "en_US"))
+        #expect(emptyModel.rowsVersion == 0)
+        let emptyRig = PickerTableRig(model: emptyModel)
+        defer { emptyRig.cache.removeAll(); emptyRig.window.close() }
+        #expect(emptyRig.table.reloadCount == 1)
+
+        let faces = (0..<10).map { F.make("Family \($0)") }
+        let rig = PickerTableRig(model: F.model(catalog: faces))
+        defer { rig.cache.removeAll(); rig.window.close() }
+        let reloads = rig.table.reloadCount
+        let version = rig.model.rowsVersion
+        #expect(reloads >= 1)
+        rig.model.move(by: 1); rig.coordinator.update()
+        #expect(rig.model.rowsVersion == version)
+        #expect(rig.table.reloadCount == reloads)
+        #expect(rig.table.selectedRow == 2)
+        rig.model.move(by: 2); rig.coordinator.update()
+        #expect(rig.table.reloadCount == reloads)
+        #expect(rig.table.selectedRow == 4)
+        rig.model.query = "Family 9"; rig.coordinator.update()
+        #expect(rig.model.rowsVersion == version + 1)
+        #expect(rig.table.reloadCount == reloads + 1)
+        #expect(rig.table.numberOfRows == 2)
+    }
     @Test func voiceOverLabels() {
         let rig = PickerTableRig(model: F.model(context: F.context("latin", keys: [F.z.key])))
         let zeta = rig.table.view(atColumn: 0, row: 2, makeIfNecessary: true)!

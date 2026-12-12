@@ -16,6 +16,7 @@ struct FontListView: NSViewRepresentable {
         let cache: RowFontCache
         let table = PickerTableView()
         private var previousRows: [PickerRow] = []
+        private var previousRowsVersion: UInt64?
         private var previousLanguage: String?
         private var notification: PickerObservationToken?
         private var synchronizing = false
@@ -60,9 +61,10 @@ struct FontListView: NSViewRepresentable {
             update(); return scroll
         }
         func update() {
-            let changed = previousRows != model.rows || previousLanguage != model.languageID
+            let changed = previousRowsVersion != model.rowsVersion || previousLanguage != model.languageID
             if changed {
-                previousRows = model.rows; previousLanguage = model.languageID
+                previousRows = model.rows; previousRowsVersion = model.rowsVersion
+                previousLanguage = model.languageID
                 synchronizing = true; table.reloadData(); synchronizing = false
             }
             let current = model.rows.firstIndex { $0.id == model.currentRowID }
@@ -124,6 +126,11 @@ struct FontListView: NSViewRepresentable {
 
 @MainActor final class PickerTableView: NSTableView {
     weak var model: PickerModel?
+    private(set) var reloadCount = 0
+    override func reloadData() {
+        reloadCount += 1
+        super.reloadData()
+    }
     var visibleRowCount: Int {
         // An unattached AppKit view may report an unbounded visibleRect; use the viewport's actual height.
         let height = enclosingScrollView?.contentSize.height ?? bounds.height

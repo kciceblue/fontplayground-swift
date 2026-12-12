@@ -135,6 +135,58 @@ import Testing
         model.catalogChanged([F.l], status: status)
         #expect(model.indexBuildCount == 2)
     }
+    @Test func reopenWithUnchangedCatalogReusesIndexAndRefreshesPreparedOnContextChange() {
+        let model = PickerModel(locale: Locale(identifier: "en_US"))
+        model.open(F.context("latin", keys: [F.l.key]), catalog: F.catalog, status: .init())
+        #expect(model.indexBuildCount == 1 && model.prepareCount == 1 && model.rowsVersion == 1)
+        #expect(model.rows.compactMap(\.familyRow).first { $0.family == "Picker Latin" }?.inRecipe == true)
+        #expect(model.rows.compactMap(\.familyRow).first { $0.family == "Picker Zeta" }?.inRecipe == false)
+
+        model.query = "zeta"
+        #expect(model.indexBuildCount == 1 && model.prepareCount == 1 && model.rowsVersion == 2)
+        model.showsUnshapable = true
+        #expect(model.indexBuildCount == 1 && model.prepareCount == 1 && model.rowsVersion == 3)
+
+        model.open(F.context("latin", keys: [F.z.key]), catalog: F.catalog, status: .init())
+        #expect(model.indexBuildCount == 1 && model.prepareCount == 2)
+        #expect(model.rows.compactMap(\.familyRow).first { $0.family == "Picker Latin" }?.inRecipe == false)
+        #expect(model.rows.compactMap(\.familyRow).first { $0.family == "Picker Zeta" }?.inRecipe == true)
+
+        model.open(F.context("latin", main: F.lb), catalog: F.catalog, status: .init())
+        #expect(model.indexBuildCount == 1 && model.prepareCount == 3)
+
+        model.open(F.context("latin"), catalog: [F.l, F.z], status: .init())
+        #expect(model.indexBuildCount == 2 && model.prepareCount == 4)
+    }
+    @Test func statusTextUsesIndexVisibleFaceCount() {
+        let hidden = F.make(".Apple SD Gothic NeoI", points: F.han + F.latin, extra: ["hidden": true])
+        let suspicious = F.make(".LastResort", points: F.han + F.latin, extra: ["suspicious_coverage": true])
+        let catalog = [F.l, F.z, F.x, hidden, suspicious]
+        let model = PickerModel(locale: Locale(identifier: "en_US"))
+        model.open(F.context("latin"), catalog: catalog, status: .init())
+        #expect(model.statusText == "3 fonts")
+        model.open(F.context("any"), catalog: catalog, status: .init())
+        #expect(model.indexBuildCount == 1 && model.statusText == "3 fonts")
+        model.catalogChanged([F.l, F.x], status: .init())
+        #expect(model.statusText == "2 fonts")
+    }
+    @Test func queryFilteringShowsMatchingSuggestionsBeyondTopThreeCap() {
+        let alpha = F.make("Picker Alpha")
+        let beta = F.make("Picker Beta")
+        let gamma = F.make("Picker Gamma")
+        let delta = F.make("Picker Delta")
+        let catalog = [alpha, beta, gamma, delta]
+        let model = F.model(
+            context: F.context("latin", suggestions: [alpha, alpha, beta, gamma, delta]), catalog: catalog)
+        func suggestedFamilies() -> [String] {
+            model.rows.compactMap(\.familyRow).filter { $0.section == .suggested }.map(\.family)
+        }
+        #expect(suggestedFamilies() == ["Picker Alpha", "Picker Beta", "Picker Gamma"])
+        model.query = "delta"
+        #expect(suggestedFamilies() == ["Picker Delta"] && model.prepareCount == 1)
+        model.query = ""
+        #expect(suggestedFamilies() == ["Picker Alpha", "Picker Beta", "Picker Gamma"] && model.prepareCount == 1)
+    }
     @Test func removedStyleCannotBeUsedDuringOrAfterAScan() {
         let model = F.model("latin", catalog: [F.l, F.lb])
         model.chosenStyle = F.lb
