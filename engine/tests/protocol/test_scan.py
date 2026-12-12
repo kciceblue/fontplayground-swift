@@ -85,10 +85,67 @@ def test_scan_serializes_all_faces_before_sending(monkeypatch, inprocess, font_d
 def test_face_payload_repairs_surrogates(font_dir):
     from fpengine.protocol.records import face_payload
 
-    face = replace(read_faces(font_dir / "A.ttf")[0], family="x\ud800", local_names=("x\udc00",))
+    face = replace(
+        read_faces(font_dir / "A.ttf")[0],
+        family="x\ud800",
+        local_names=("x\udc00",),
+        axes=(("w\ud800ht", 100.0, 400.0, 900.0),),
+        ot_gsub=("la\ud800n",),
+        ot_gpos=("ar\udc00b",),
+        licence_class="open\ud800",
+        vendor_id="V\udc00ND",
+        licence_notice="Notice \ud800 text",
+        shapes_groups=("arab\udc00",),
+        codepoint_ranges=((65, 90), (97, 122)),
+        unshaped=frozenset({160, 161, 200}),
+    )
     record = face_payload(face, "/a//b.ttf")
-    assert record["family"] == "x\ufffd" and record["local_names"] == ["x\ufffd"]
+    assert list(record) == list(FACE_RECORD_KEYS)
+    assert record["family"] == "x\ufffd"
+    assert record["local_names"] == ["x\ufffd"]
+    assert record["axes"] == [{"tag": "w\ufffdht", "min": 100.0, "default": 400.0, "max": 900.0}]
+    assert record["ot_scripts"] == {"gsub": ["la\ufffdn"], "gpos": ["ar\ufffdb"]}
+    assert record["licence"] == {"class": "open\ufffd", "vendor_id": "V\ufffdND", "notice": "Notice \ufffd text"}
+    assert record["shapes_groups"] == ["arab\ufffd"]
+    assert record["coverage"] == [[65, 90], [97, 122]]
+    assert record["unshaped"] == [[160, 161], [200, 200]]
     assert record["path"] == "/a//b.ttf"
+
+
+def test_face_payload_skips_clean_strings_on_numeric_ranges(font_dir, monkeypatch):
+    from fpengine.protocol import records as proto_records
+
+    base_face = read_faces(font_dir / "A.ttf")[0]
+    small_face = replace(base_face, codepoint_ranges=((65, 66),), unshaped=frozenset())
+    large_face = replace(
+        base_face,
+        codepoint_ranges=tuple((i * 2, i * 2) for i in range(500)),
+        unshaped=frozenset(i * 2 for i in range(100)),
+    )
+
+    real_clean = proto_records.clean_strings
+    calls = 0
+
+    def counting_clean(value: object) -> object:
+        nonlocal calls
+        calls += 1
+        return real_clean(value)
+
+    monkeypatch.setattr(proto_records, "clean_strings", counting_clean)
+
+    small_record = proto_records.face_payload(small_face, "/small.ttf")
+    small_calls = calls
+    calls = 0
+    large_record = proto_records.face_payload(large_face, "/large.ttf")
+    large_calls = calls
+
+    assert large_calls == small_calls
+    assert large_calls < 100
+    assert list(large_record) == list(FACE_RECORD_KEYS)
+    assert small_record["coverage"] == [[65, 66]]
+    assert small_record["unshaped"] == []
+    assert large_record["coverage"] == [[i * 2, i * 2] for i in range(500)]
+    assert large_record["unshaped"] == [[i * 2, i * 2] for i in range(100)]
 
 
 def test_read_face_only_builds_requested_metadata(font_dir, monkeypatch):
