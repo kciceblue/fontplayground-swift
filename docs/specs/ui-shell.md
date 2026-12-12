@@ -1420,7 +1420,7 @@ The status follows this priority order (all texts come from `BuildText`):
 | problem ≠ nil | the problem | danger | — | — |
 | notice is "That file is no longer there." | that notice (D9; must remain visible after a successful install or save) | muted | — | — |
 | `installed` | "Installed as “%@”." (`build.status.installed`, filled with `installedFullName`) | ok | "Choose it in any app's font list — apps that were already open may need to be reopened." (`build.detail.installed`), plus the licence lines | Show in Finder, Uninstall, Notes(n) if n > 0 |
-| `saved` and `isFresh` | "Saved to %@" (`build.status.saved`; `ShellText.shortPath(savedPath, home:)`, middle truncation in the view, the full path in `.help`) | ok | licence lines | Show in Finder, Open in Font Book (when available), Notes(n) if n > 0 |
+| `saved` and `isFresh` | "Saved to %@" (`build.status.saved`; `ShellText.shortPath(savedPath, home:)`, middle truncation in the view, the full path in `.help` and as the VoiceOver value) | ok | licence lines | Show in Finder, Open in Font Book (when available), Notes(n) if n > 0, then Full Path |
 | `failed` | its message | danger | — | Details |
 | `cancelled` | "Cancelled." (`build.status.cancelled`) | muted | — | — |
 | notice ≠ nil | the notice | muted | — | — |
@@ -1464,6 +1464,7 @@ Other parts of the bar:
 
 **Parts of the bar.**
 - **Status column.** The status line (icon and text, one line, tail truncation, the full text in `.help`). Below it, either the `ProgressView(value:)` while busy, or the detail lines and links (`.buttonStyle(.link)`).
+- **Full Path.** `ActionBarState.savedPath` is the full saved path, set only in the "Saved to" row above (nil after an edit makes the copy stale, and for every other row). While it is set, the status text's `.help` and `.accessibilityValue` are that path, and a "Full Path" link (`build.fullPath`) opens `DiagnosticDetailButton`'s popover: the title "Saved Path" (`build.savedPath.title`), the path in selectable monospaced text, Copy, and Done (Esc). The link's accessibility hint is "Show full saved path" (`build.fullPath.accessibility`); its name stays the visible title (WCAG 2.5.3).
 - **Primary button.** `.borderedProminent` and `.controlSize(.large)`. `ActionBarView.primaryShortcut` is `nil`, so the button has no shortcut (§S6).
 - **Cancel button.** Uses `ActionBarView.cancelShortcut = .cancelAction`, so Esc and ⌘. both trigger it.
 - **Bar.** Padding is 12 pt vertical and 16 pt horizontal. The bar sits on `.bar` material with a top divider.
@@ -1493,7 +1494,7 @@ Other parts of the bar:
 - **`showReport()`** (the Notes and Details links). Sets `app.sheet = .report(text)`, where `text` is `lastErrorDetail` when the state is `.failed`, else `ReportText.render(lastReport)`, else nothing happens. `ReportSheet` (WP-501) shows:
   - the title "Build Report" (`shell.report.title`);
   - the text in a monospaced, selectable scroll view, at least 520×360;
-  - the buttons "Copy" (`shell.report.copy`, which calls `system.copyToPasteboard`) and "Done" (`shell.report.done`; default, Esc).
+  - the buttons "Copy" (`shell.report.copy`, which calls `system.copyToPasteboard`) and "Done" (`shell.report.done`; default, Esc). A button can carry one shortcut, so Done has `.defaultAction` (Return) and a hidden, non-focusable `.cancelAction` button plus `.onExitCommand` dismiss on Esc.
 
 **D10. Licence notes (ADR-0012).** `LicenceNotes.lines(for materials: [FaceRecord]) -> [String]` returns one line per licence class present that is not open, in this order:
 

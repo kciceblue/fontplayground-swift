@@ -11,6 +11,9 @@ public struct ActionBarState: Equatable {
     public var showsSaveCopy: Bool; public var saveCopyEnabled: Bool
     public var primaryTitle: String; public var primaryEnabled: Bool; public var primaryIsDone: Bool
     public var namesEditable: Bool
+    /// The full path while the status reads "Saved to …"; nil otherwise, so a stale copy's path never describes
+    /// an unrelated status (help, VoiceOver value, Full Path popover).
+    public var savedPath: String? = nil
 
     public static func make(
         problem: String?, engineMissing: Bool, glyphWarning: String?,
@@ -62,6 +65,7 @@ public struct ActionBarState: Equatable {
         } else if build.state == .saved && build.isFresh {
             result.status = BuildText.savedStatus(ShellText.shortPath(build.savedPath ?? "", home: home));
             result.tone = .ok
+            if let path = build.savedPath, !path.isEmpty { result.savedPath = path }
             if build.hasShownFile { result.links.append(.showInFinder) }
             if fontBookAvailable { result.links.append(.openInFontBook) }
             if build.notesCount > 0 { result.links.append(.notes(build.notesCount)) }
