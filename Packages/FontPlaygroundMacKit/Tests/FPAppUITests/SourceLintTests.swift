@@ -62,13 +62,26 @@ import Testing
                     ), allowedFiles: [], positive: "CTFontCreateWithName(name, 14, nil)",
                     negative: "CTFontCreateWithFontDescriptor(descriptor, 14, nil)"),
                 LintRule(
-                    id: "L11", pattern: try Regex(#"\bProgressView\s*[({]"#),
+                    id: "L11",
+                    pattern: try Regex(
+                        #"(?:Image\s*\(\s*systemName:|\.labelStyle\s*\(\s*\.iconOnly\s*\))(?:[^\n]*\n){0,6}?[^\n]*?\.buttonStyle\s*\(\s*(?:\.borderless|BorderlessButtonStyle\s*\(\s*\))\s*\)"#
+                    ), allowedFiles: ["Shared/Symbols.swift"],
+                    positive: #"Button(action: {}) { Image(systemName: "plus") }.buttonStyle(.borderless)"#,
+                    negative: #"Button(RecipeText.change) {}.buttonStyle(.borderless)"#),
+                LintRule(
+                    id: "L12",
+                    pattern: try Regex(
+                        #"\.(?:orange|red|green|systemGreen|systemOrange|systemRed|tertiary|tertiaryLabelColor)(?!\w)"#
+                    ), allowedFiles: [], positive: ".foregroundStyle(.orange)",
+                    negative: ".foregroundStyle(Color(nsColor: MixPalette.warningText))"),
+                LintRule(
+                    id: "L13", pattern: try Regex(#"\bProgressView\s*[({]"#),
                     allowedFiles: ["Shared/AccessibilityPrimitives.swift"], positive: "ProgressView(value: progress)",
                     negative:
                         "AccessibleProgressBar(value: progress, accessibilityLabel: label, accessibilityValue: value)"),
-                // L12's pattern only finds `Text(`; `matches` reads the balanced call and its modifier chain.
+                // L14's pattern only finds `Text(`; `matches` reads the balanced call and its modifier chain.
                 LintRule(
-                    id: "L12", pattern: try Regex(#"\bText\s*\("#), allowedFiles: [],
+                    id: "L14", pattern: try Regex(#"\bText\s*\("#), allowedFiles: [],
                     positive: "Text(RecipeText.title).font(.headline)",
                     negative: "Text(RecipeText.title).font(.headline).accessibilityAddTraits(.isHeader)"),
             ]
@@ -111,9 +124,58 @@ import Testing
         let rule = try #require(Self.rules.first { $0.id == "L8" })
         #expect(Self.matches(rule, text: #"IconButton(symbol: chooseSymbol(), label: "") {}"#))
         #expect(!Self.matches(rule, text: #"IconButton(symbol: chooseSymbol(), label: ShellText.dismiss) {}"#))
+        #expect(Self.matches(rule, text: #"IconMenu(symbol: chooseSymbol(), label: "") {}"#))
+        #expect(!Self.matches(rule, text: #"IconMenu(symbol: chooseSymbol(), label: ShellText.dismiss) {}"#))
+    }
+    @Test func borderlessIconControlsMustUseSharedPrimitives() throws {
+        let rule = try #require(Self.rules.first { $0.id == "L11" })
+        #expect(Self.matches(rule, text: #"Button(action: {}) { Image(systemName: "plus") }.buttonStyle(.borderless)"#))
+        #expect(
+            Self.matches(
+                rule, text: #"Menu {} label: { Image(systemName: "ellipsis.circle") }.buttonStyle(.borderless)"#))
+        #expect(
+            Self.matches(
+                rule, text: #"Button(action: {}) { Image(systemName: "plus") }.buttonStyle(BorderlessButtonStyle())"#))
+        #expect(!Self.matches(rule, text: #"IconButton(symbol: "plus", label: ShellText.dismiss) {}"#))
+        #expect(!Self.matches(rule, text: #"IconMenu(symbol: "ellipsis.circle", label: ShellText.dismiss) {}"#))
+        #expect(
+            Self.matches(
+                rule,
+                text: "Menu {\n    actions\n} label: {\n    Image(systemName: \"ellipsis.circle\")\n}\n"
+                    + ".menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden)"))
+        #expect(
+            Self.matches(
+                rule, text: #"Button(title, systemImage: "plus") {}.labelStyle(.iconOnly).buttonStyle(.borderless)"#))
+        #expect(!Self.matches(rule, text: #"Button(RecipeText.change) {}.buttonStyle(.link)"#))
+        // Text-only borderless buttons have no icon primitive to move to, so L11 leaves them alone.
+        #expect(!Self.matches(rule, text: #"Button(RecipeText.change) {}.buttonStyle(.borderless)"#))
+    }
+    @Test func semanticColoursUseMixPalette() throws {
+        let rule = try #require(Self.rules.first { $0.id == "L12" })
+        for forbidden in [
+            ".foregroundStyle(.orange)", ".foregroundStyle(.red)", ".foregroundStyle(.green)",
+            ".foregroundStyle(.tertiary)", "colour: .systemGreen", "colour: .systemOrange", "colour: .systemRed",
+            "colour = .tertiaryLabelColor", ".foregroundStyle(Color.red.opacity(0.5))",
+            ".foregroundStyle(.orange.opacity(0.8))", "NSColor.systemGreen.withAlphaComponent(0.5)",
+            "isDimmed ? .tertiaryLabelColor : .labelColor",
+        ] {
+            #expect(Self.matches(rule, text: forbidden), "Expected L12 to reject: \(forbidden)")
+        }
+        for allowed in [
+            ".foregroundStyle(Color(nsColor: MixPalette.warningText))",
+            ".foregroundStyle(Color(nsColor: MixPalette.successText))",
+            ".foregroundStyle(Color(nsColor: MixPalette.errorText))",
+            ".foregroundStyle(Color(nsColor: MixPalette.placeholderText))",
+            "colour = MixPalette.placeholderText",
+            "family.unavailableReason != nil ? .tertiaryLabelColor : .labelColor",
+            "family.unavailableReason != nil\n    ? .tertiaryLabelColor : selected ? .selected : .labelColor",
+            "rgb.greenComponent", ".redacted(reason: .placeholder)",
+        ] {
+            #expect(!Self.matches(rule, text: allowed), "Expected L12 to allow: \(allowed)")
+        }
     }
     @Test func rawProgressViewsAndUnmarkedHeadingsAreFlagged() throws {
-        let progress = try #require(Self.rules.first { $0.id == "L11" })
+        let progress = try #require(Self.rules.first { $0.id == "L13" })
         #expect(Self.matches(progress, text: "ProgressView(value: 0.5, total: 1.0)"))
         #expect(Self.matches(progress, text: "ProgressView { Text(title) }"))
         #expect(!Self.matches(progress, text: "ProgressViewStyle"))
@@ -122,7 +184,7 @@ import Testing
                 progress,
                 text: "AccessibleProgressBar(value: 0.5, total: 1.0, accessibilityLabel: l, accessibilityValue: v)"))
 
-        let heading = try #require(Self.rules.first { $0.id == "L12" })
+        let heading = try #require(Self.rules.first { $0.id == "L14" })
         #expect(Self.matches(heading, text: "Text(title).font(.title3.weight(.semibold))"))
         #expect(Self.matches(heading, text: "badge(1, filled: true); Text(title).font(.headline)"))
         #expect(Self.matches(heading, text: "Text(title)\n    .font(.headline)"))
@@ -151,7 +213,7 @@ import Testing
     }
     static func matches(_ rule: LintRule, text: String) -> Bool {
         if rule.id == "L8" {
-            let call = try! Regex(#"\bIconButton\s*\("#)
+            let call = try! Regex(#"\bIcon(?:Button|Menu)\s*\("#)
             let label = try! Regex(#"\blabel\s*:\s*"""#)
             let chars = Array(text)
             return text.matches(of: call).contains { match in
@@ -179,9 +241,21 @@ import Testing
                 return String(chars[start..<index]).firstMatch(of: label) != nil
             }
         }
-        if rule.id == "L12" { return unmarkedHeading(in: text) }
-        let source = rule.id == "L4" ? withoutLabelImages(text) : text
+        if rule.id == "L14" { return unmarkedHeading(in: text) }
+        let source =
+            switch rule.id {
+            case "L4": withoutLabelImages(text)
+            case "L12": withoutDisabledRowTertiary(text)
+            default: text
+            }
         return source.firstMatch(of: rule.pattern) != nil
+    }
+    /// Disabled picker rows (`family.unavailableReason != nil`, not selectable) are inactive UI components, exempt
+    /// under WCAG 1.4.3. Swift Regex's default `\b` follows UAX #29, which keeps `family.unavailableReason` and
+    /// `red.opacity` together as one word, so L12 ends identifiers with `(?!\w)` instead.
+    static func withoutDisabledRowTertiary(_ text: String) -> String {
+        text.replacing(
+            try! Regex(#"family\.unavailableReason\s*!=\s*nil\s*\?\s*\.tertiaryLabelColor(?!\w)"#), with: "")
     }
     /// A `Text(…)` whose modifier chain sets a heading font (`.headline`, `.title3…`) but not the `.isHeader` trait.
     /// The call and its chain are read as balanced brackets, so line wrapping and chain length don't matter.

@@ -69,7 +69,6 @@ public struct AdvancedInspectorView: View {
                         step: 1,
                         percentSuffix: AdvancedText.percentSuffix,
                         accessibilityLabel: AdvancedText.defaultSizeAccessibilityLabel,
-                        formattedValue: AdvancedText.percent(state.sizePercent),
                         onCommit: { applyDefaults(weightIndex: nil, sizePercent: $0) })
                 }.help(AdvancedText.defaultSizeHelp).disabled(!state.controlsEnabled)
                 ForEach(Array(AdvancedModel.weightSwapNotes(swaps).enumerated()), id: \.offset) { _, note in

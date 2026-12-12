@@ -4,11 +4,16 @@ import SwiftUI
 public struct FontPickerView: View {
     let model: AppModel
     @State private var cache: RowFontCache
+    public static func showsDiagnosticTrigger(statusHelp: String) -> Bool {
+        !statusHelp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     public init(model: AppModel) {
         self.model = model; _cache = State(initialValue: RowFontCache(renderer: model.renderer))
     }
     public var body: some View {
         @Bindable var picker = model.picker
+        // statusHelp formats one line per unreadable file; build it once per body, not per use.
+        let statusHelp = picker.statusHelp
         VStack(alignment: .leading, spacing: 10) {
             Button {
                 model.cancelPicker()
@@ -33,7 +38,16 @@ public struct FontPickerView: View {
             }
             FontListView(model: picker, cache: cache).frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack {
-                Text(picker.statusText).font(.caption).foregroundStyle(.secondary).help(picker.statusHelp)
+                Text(picker.statusText).font(.caption).foregroundStyle(.secondary).help(statusHelp)
+                if Self.showsDiagnosticTrigger(statusHelp: statusHelp) {
+                    DiagnosticDetailButton(
+                        title: BuildText.details,
+                        popoverTitle: PickerText.diagnosticsTitle,
+                        detailText: statusHelp,
+                        accessibilityHint: PickerText.diagnosticsAccessibilityHint,
+                        system: model.services.system
+                    )
+                }
                 if picker.status.isScanning {
                     AccessibleProgressBar(
                         value: Double(picker.status.done),
@@ -65,8 +79,7 @@ public struct FontPickerView: View {
             }
         }.padding(12)
             .onChange(of: model.catalogFaces) { _, faces in picker.catalogChanged(faces, status: model.catalogStatus) }
-            .onChange(of: model.catalogStatus) { _, status in picker.catalogChanged(model.catalogFaces, status: status)
-            }
+            .onChange(of: model.catalogStatus) { _, status in picker.statusChanged(status) }
             .onDisappear { picker.cancel() }
     }
 }

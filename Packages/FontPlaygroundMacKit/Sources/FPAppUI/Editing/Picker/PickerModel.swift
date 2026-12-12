@@ -35,6 +35,7 @@ import os
     private var opening = false
     @ObservationIgnored private var candidateTask: Task<Void, Never>?
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored var indexBuildCount = 0
     @ObservationIgnored var restoreFocus: () -> Void = {}
     @ObservationIgnored private var openInterval: OSSignpostIntervalState?
     private let signposter = OSSignposter(subsystem: "io.github.kciceblue.fontplayground", category: "Picker")
@@ -82,20 +83,35 @@ import os
     func open(_ context: Context, catalog: [FaceRecord], status: CatalogStatus) {
         cancel()
         openInterval = signposter.beginInterval("PickerOpen")
-        self.context = context; self.catalog = catalog; self.status = status; index = .init(catalog)
+        self.context = context; self.catalog = catalog; self.status = status
+        index = .init(catalog); indexBuildCount += 1
         languageID = context.request.languageID; query = ""; showsUnshapable = false; chosenStyle = nil
         wish = context.request.replaceKey.flatMap { key in catalog.first { $0.key == key } }.map {
             .init(section: .all, text: $0.family, faceKey: nil)
         }
         isOpen = true; opening = true; rebuild(); opening = false
     }
+    func statusChanged(_ status: CatalogStatus) {
+        let started = !self.status.isScanning && status.isScanning
+        let finished = self.status.isScanning && !status.isScanning
+        self.status = status
+        if started { scanStarted() }
+        guard isOpen else { return }
+        if finished {
+            refreshTask?.cancel(); refreshTask = nil; rebuild()
+        }
+    }
     func catalogChanged(_ catalog: [FaceRecord], status: CatalogStatus) {
         let started = !self.status.isScanning && status.isScanning
-        self.catalog = catalog; index = .init(catalog); self.status = status
+        let facesChanged = self.catalog != catalog
+        if facesChanged {
+            self.catalog = catalog; index = .init(catalog); indexBuildCount += 1
+        }
+        self.status = status
         if started { scanStarted() }
         guard isOpen else { return }
         if !status.isScanning { refreshTask?.cancel(); refreshTask = nil; rebuild(); return }
-        guard refreshTask == nil else { return }
+        guard facesChanged, refreshTask == nil else { return }
         refreshTask = Task { [weak self, refreshInterval, clock] in
             do { try await clock.sleep(for: refreshInterval) } catch { return }
             guard let self, self.isOpen else { return }

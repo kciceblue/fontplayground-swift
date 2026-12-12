@@ -17,7 +17,6 @@ private struct LockableSizeField: View {
     var body: some View {
         PercentStepperField(
             title: RecipeText.size, value: size.percent, accessibilityLabel: RecipeText.size,
-            formattedValue: AdvancedText.percent(size.percent),
             onCommit: { percent in if !size.isLocked { size.percent = percent } }
         ).disabled(size.isLocked)
     }

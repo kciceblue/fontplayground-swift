@@ -29,14 +29,12 @@ import SwiftUI
                     Button(RecipeText.change) { onAction(.pick(state.changeRequest)) }.buttonStyle(.link).help(
                         RecipeText.changeHelp
                     ).accessibilityLabel(RecipeText.changeAccessibilityLabel(family: state.face.family))
-                    Menu {
+                    IconMenu(
+                        symbol: "ellipsis.circle",
+                        label: RecipeText.moreActionsAccessibilityLabel(family: state.face.family)
+                    ) {
                         actions
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .accessibilityLabel(RecipeText.moreActionsAccessibilityLabel(family: state.face.family))
                     }
-                    .menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden)
-                    .accessibilityLabel(RecipeText.moreActionsAccessibilityLabel(family: state.face.family))
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     faceName(state.face.family, size: 17, own: state.nameInOwnFace)
@@ -46,7 +44,8 @@ import SwiftUI
                 }
                 if let message = state.unavailableLine {
                     Label(message, systemImage: "exclamationmark.triangle")
-                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        .font(.callout).foregroundStyle(Color(nsColor: MixPalette.warningText))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 LabeledContent(RecipeText.style) {
                     Picker(
@@ -68,7 +67,8 @@ import SwiftUI
                 Text(state.draws).font(.callout).foregroundStyle(.secondary).fixedSize(
                     horizontal: false, vertical: true)
                 if let licence = state.licenceLine {
-                    Text(licence).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    Text(licence).font(.callout).foregroundStyle(Color(nsColor: MixPalette.warningText))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(state.shapingProblems, id: \.group) { problem in
                     VStack(alignment: .leading, spacing: 4) {
@@ -125,7 +125,6 @@ import SwiftUI
                     step: 5,
                     percentSuffix: RecipeText.percent,
                     accessibilityLabel: RecipeText.sizeAccessibilityLabel(family: state.face.family),
-                    formattedValue: AdvancedText.percent(state.sizePercent),
                     onCommit: { onAction(.setSizePercent(state.id, $0)) }
                 ).help(RecipeText.sizeHelp)
             }

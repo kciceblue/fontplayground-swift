@@ -37,6 +37,10 @@ enum PickerText {
     static let back = String(localized: "Back", bundle: .module, comment: "picker.back")
     static let cancel = String(localized: "Cancel", bundle: .module, comment: "picker.cancel")
     static let style = String(localized: "Style", bundle: .module, comment: "picker.style")
+    static let diagnosticsTitle = String(
+        localized: "Font Diagnostics", bundle: .module, comment: "picker.diagnostics.title")
+    static let diagnosticsAccessibilityHint = String(
+        localized: "Show font diagnostics", bundle: .module, comment: "picker.diagnostics.accessibility")
     static func number(_ value: Int, locale: Locale) -> String { value.formatted(.number.locale(locale)) }
     static func title(language: Language, main: FaceRecord?, replaced: String?) -> String {
         if let replaced {

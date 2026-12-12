@@ -5,7 +5,8 @@ enum CatalogBuilder {
     static func build(
         files: [DiscoveredFile], faces: [String: [FaceRecord]], errors: [String: (code: String, message: String)],
         skipped: [(path: String, reason: SkipReason)], folderIssues: [CatalogIssue], menuVisible: Set<String>,
-        registeredFaces: [RegisteredFaceInfo], generation: Int, isComplete: Bool, activity: CatalogActivity
+        registeredFaces: [RegisteredFaceInfo], generation: Int, isComplete: Bool, activity: CatalogActivity,
+        resolveIdentity: (String) -> DiscoveredFileStamp.Identity? = { DiscoveredFileStamp($0)?.identity }
     ) -> CatalogSnapshot {
         var counts = CatalogCounts()
         counts.files = files.count
@@ -26,15 +27,49 @@ enum CatalogBuilder {
             }
         }
         let byIdentity = Dictionary(files.map { ($0.stamp.identity, $0) }, uniquingKeysWith: { first, _ in first })
-        var registryByPath: [String: [RegisteredFaceInfo]] = [:]
+        // Resolve each registry path once (a collection lists one entry per face), and by stat rather than from a
+        // file's path string: after a cancelled refresh `files` may hold a retained file whose path now names a
+        // replacement, and the registry describes the replacement (§5 matches by identity).
+        enum CachedIdentity { case found(DiscoveredFileStamp.Identity), missing }
+        var resolvedIdentities: [String: CachedIdentity] = [:]
+        struct RegistryKey: Hashable {
+            var path: String
+            var postscriptName: String
+        }
+        struct RegistrySummary {
+            var hasDisabled: Bool
+            var maxPriority: Int
+        }
+        var registryByKey: [RegistryKey: RegistrySummary] = [:]
         var disabledWithoutPath: Set<String> = []
         var disabledNames: Set<String> = []
         for info in registeredFaces {
             if !info.enabled { disabledNames.insert(info.postscriptName) }
-            if let path = info.path, let identity = DiscoveredFileStamp(path)?.identity, let file = byIdentity[identity]
-            {
-                registryByPath[file.path, default: []].append(info)
-            } else if info.path == nil && !info.enabled {
+            if let path = info.path {
+                let identity: DiscoveredFileStamp.Identity?
+                if let cached = resolvedIdentities[path] {
+                    switch cached {
+                    case .found(let value): identity = value
+                    case .missing: identity = nil
+                    }
+                } else if let resolved = resolveIdentity(path) {
+                    resolvedIdentities[path] = .found(resolved)
+                    identity = resolved
+                } else {
+                    resolvedIdentities[path] = .missing
+                    identity = nil
+                }
+                if let identity, let file = byIdentity[identity] {
+                    let key = RegistryKey(path: file.path, postscriptName: info.postscriptName)
+                    if var existing = registryByKey[key] {
+                        existing.hasDisabled = existing.hasDisabled || !info.enabled
+                        existing.maxPriority = max(existing.maxPriority, info.priority)
+                        registryByKey[key] = existing
+                    } else {
+                        registryByKey[key] = RegistrySummary(hasDisabled: !info.enabled, maxPriority: info.priority)
+                    }
+                }
+            } else if !info.enabled {
                 disabledWithoutPath.insert(info.postscriptName)
             }
         }
@@ -48,13 +83,14 @@ enum CatalogBuilder {
         var candidates: [Candidate] = []
         var matchedDisabled: Set<String> = []
         for file in files {
+            let registeredNames = Set(file.registeredPostscriptNames)
             for face in faces[file.path] ?? [] {
                 if face.hidden { counts.hiddenFaces += 1; continue }
                 let name = face.postscriptName
-                let infos = registryByPath[file.path, default: []].filter { $0.postscriptName == name }
-                let registered = name.map { file.registeredPostscriptNames.contains($0) } ?? false
+                let entry = name.flatMap { registryByKey[.init(path: file.path, postscriptName: $0)] }
+                let registered = name.map { registeredNames.contains($0) } ?? false
                 let disabled =
-                    infos.contains { !$0.enabled }
+                    (entry?.hasDisabled ?? false)
                     || (name.map { disabledWithoutPath.contains($0) && !registered } ?? false)
                 if disabled { counts.disabledFaces += 1 }
                 if disabled, let name { matchedDisabled.insert(name) }
@@ -65,7 +101,7 @@ enum CatalogBuilder {
                             origin: file.origin,
                             hiddenFromMenus: file.origin != .extraFolder
                                 && (name.map { !menuVisible.contains($0) } ?? false),
-                            disabledInFontBook: disabled), priority: infos.map(\.priority).max() ?? 0,
+                            disabledInFontBook: disabled), priority: entry?.maxPriority ?? 0,
                         registered: registered))
             }
         }

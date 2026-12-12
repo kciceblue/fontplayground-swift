@@ -45,7 +45,6 @@ import SwiftUI
     let step: Int
     let percentSuffix: String
     let accessibilityLabel: String
-    let formattedValue: String
     let onCommit: (Int) -> Void
     @State private var draft: Int
     @State private var fieldIdentity = 0
@@ -58,7 +57,6 @@ import SwiftUI
         step: Int = 1,
         percentSuffix: String = AdvancedText.percentSuffix,
         accessibilityLabel: String,
-        formattedValue: String,
         onCommit: @escaping (Int) -> Void
     ) {
         self.title = title
@@ -66,7 +64,6 @@ import SwiftUI
         self.step = step
         self.percentSuffix = percentSuffix
         self.accessibilityLabel = accessibilityLabel
-        self.formattedValue = formattedValue
         self.onCommit = onCommit
         _draft = State(initialValue: value)
     }
@@ -90,7 +87,8 @@ import SwiftUI
             )
             .labelsHidden()
             .accessibilityLabel(accessibilityLabel)
-            .accessibilityValue(formattedValue)
+            // The committed size, not the draft: the stepper acts on the model value.
+            .accessibilityValue(AdvancedText.percent(value))
         }
         .onChange(of: value) { _, newValue in draft = newValue }
         // A build disables the field and the model refuses edits meanwhile, so `value` never changes and the line

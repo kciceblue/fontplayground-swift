@@ -6621,6 +6621,96 @@
         }
       }
     },
+    "Font Diagnostics": {
+      "comment": "picker.diagnostics.title",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Font Diagnostics"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "字体诊断"
+          }
+        }
+      }
+    },
+    "Show font diagnostics": {
+      "comment": "picker.diagnostics.accessibility",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show font diagnostics"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示字体诊断"
+          }
+        }
+      }
+    },
+    "Full Path": {
+      "comment": "build.fullPath",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完整路径"
+          }
+        }
+      }
+    },
+    "Saved Path": {
+      "comment": "build.savedPath.title",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved Path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "存储路径"
+          }
+        }
+      }
+    },
+    "Show full saved path": {
+      "comment": "build.fullPath.accessibility",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show full saved path"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示完整存储路径"
+          }
+        }
+      }
+    },
     "Change %@": {
       "comment": "recipe.change.accessibility",
       "localizations": {
