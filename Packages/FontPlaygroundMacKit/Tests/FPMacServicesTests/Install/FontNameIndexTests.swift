@@ -539,6 +539,21 @@ extension InstallationIntegration {
             #expect(calls.withLock { $0 } == 1)
         }
 
+        @Test func replacingTheParseDestinationWithJunkCannotValidateAnIncompleteFont() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let original = try f.source(), alias = f.fonts.appendingPathComponent("Linked.ttf")
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: original)
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: f.fonts) {
+                url, _ in
+                do {
+                    try Data("not a font".utf8).write(to: url, options: .atomic)
+                } catch { Issue.record(error) }
+                return ([], false)
+            }
+            let result = source.buildSnapshot(reusing: [:])
+            #expect(!result.stable && result.fileCache.isEmpty)
+        }
+
         @Test func temporaryRedirectDuringParsingCannotPoisonRegisteredNames() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let original = try f.source()

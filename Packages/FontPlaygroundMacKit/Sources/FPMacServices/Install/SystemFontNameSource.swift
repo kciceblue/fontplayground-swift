@@ -78,6 +78,7 @@ public struct SystemFontNameSource: FontNameSource {
     let folders: [(URL, FontDomain)]
     let userFontsFolder: URL
     typealias ParsedNames = (entries: [FontNameEntry], complete: Bool)
+    private typealias CandidateRead = (entries: [FontNameEntry], complete: Bool, probe: FontDiscovery.FormatProbe?)
     private let parseFile: @Sendable (URL, FontDomain) -> ParsedNames
 
     public init(registry: any SystemFontRegistry, folders: [(URL, FontDomain)], userFontsFolder: URL) {
@@ -124,15 +125,18 @@ public struct SystemFontNameSource: FontNameSource {
     // A registered link can point elsewhere just for the duration of a CoreText
     // call. Parse its verified destination, keeping the observed spelling for
     // conflict decisions and file existence checks.
-    private func parse(_ candidate: FontFileCandidate) -> ParsedNames {
+    private func parse(_ candidate: FontFileCandidate) -> CandidateRead {
         let target = candidate.url.resolvingSymlinksInPath()
-        guard InstallerFileStat(target.path) == candidate.stat else { return ([], false) }
+        guard InstallerFileStat(target.path) == candidate.stat else { return ([], false, .unreadable(errno: EAGAIN)) }
         var parsed = parseFile(target, candidate.domain)
-        guard InstallerFileStat(target.path) == candidate.stat else { return ([], false) }
+        // The format verdict must cover the exact destination read by CoreText.
+        // A different file at the alias cannot excuse an incomplete font read.
+        let probe = parsed.entries.isEmpty || !parsed.complete ? FontDiscovery.probeFormat(target.path) : nil
+        guard InstallerFileStat(target.path) == candidate.stat else { return ([], false, .unreadable(errno: EAGAIN)) }
         for index in parsed.entries.indices {
             parsed.entries[index].path = candidate.path
         }
-        return parsed
+        return (parsed.entries, parsed.complete, probe)
     }
 
     func buildSnapshot(
@@ -246,12 +250,12 @@ public struct SystemFontNameSource: FontNameSource {
             candidates.append(.init(url: url, path: path, stat: stat, domain: domain))
         }
 
-        var entriesByCandidate = [ParsedNames](repeating: ([], false), count: candidates.count)
+        var entriesByCandidate = [CandidateRead](repeating: ([], false, nil), count: candidates.count)
         var toParse: [(index: Int, candidate: FontFileCandidate)] = []
         for (index, candidate) in candidates.enumerated() {
             if let cached = previousCache[candidate.stat.identity], cached.stat == candidate.stat {
                 if cached.path.utf8.elementsEqual(candidate.path.utf8) && cached.domain == candidate.domain {
-                    entriesByCandidate[index] = (cached.entries, true)
+                    entriesByCandidate[index] = (cached.entries, true, nil)
                 } else {
                     entriesByCandidate[index] = (
                         cached.entries.map { entry in
@@ -259,7 +263,7 @@ public struct SystemFontNameSource: FontNameSource {
                             updated.path = candidate.path
                             updated.domain = candidate.domain
                             return updated
-                        }, true
+                        }, true, nil
                     )
                 }
             } else {
@@ -274,9 +278,9 @@ public struct SystemFontNameSource: FontNameSource {
             let workItems = toParse
             let workerCount = max(1, min(ProcessInfo.processInfo.activeProcessorCount, workItems.count))
             let nextWorkIndex = OSAllocatedUnfairLock(initialState: 0)
-            let parsedBatches = OSAllocatedUnfairLock(initialState: [(Int, ParsedNames)]())
+            let parsedBatches = OSAllocatedUnfairLock(initialState: [(Int, CandidateRead)]())
             DispatchQueue.concurrentPerform(iterations: workerCount) { _ in
-                var localBatch: [(Int, ParsedNames)] = []
+                var localBatch: [(Int, CandidateRead)] = []
                 while true {
                     let current = nextWorkIndex.withLock { index -> Int in
                         let value = index
@@ -304,7 +308,7 @@ public struct SystemFontNameSource: FontNameSource {
         var readFailure: InstallError?
         var incomplete = 0
         for (index, candidate) in candidates.enumerated() {
-            let (entries, complete) = entriesByCandidate[index]
+            let (entries, complete, probe) = entriesByCandidate[index]
             // A path can change owners while other files are being parsed. Never bind names to the wrong inode.
             guard InstallerFileStat(candidate.path) == candidate.stat else {
                 stable = false
@@ -318,7 +322,6 @@ public struct SystemFontNameSource: FontNameSource {
             guard complete, completeNames else {
                 // Non-font files with a font suffix can occupy an install destination. They have
                 // no names to index. A real font with a failed descriptor/table read needs a retry.
-                let probe = FontDiscovery.probeFormat(candidate.path)
                 if entries.isEmpty && expected == nil && probe == .other {
                     nonFonts += 1
                 } else {
