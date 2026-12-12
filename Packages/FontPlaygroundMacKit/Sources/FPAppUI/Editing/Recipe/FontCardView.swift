@@ -27,15 +27,14 @@ import SwiftUI
                     Text(state.role).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                     Button(RecipeText.change) { onAction(.pick(state.changeRequest)) }.buttonStyle(.link).help(
-                        RecipeText.changeHelp)
-                    Menu {
+                        RecipeText.changeHelp
+                    ).accessibilityLabel(RecipeText.changeAccessibilityLabel(family: state.face.family))
+                    IconMenu(
+                        symbol: "ellipsis.circle",
+                        label: RecipeText.moreActionsAccessibilityLabel(family: state.face.family)
+                    ) {
                         actions
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .accessibilityLabel(RecipeText.moreActionsAccessibilityLabel(family: state.face.family))
                     }
-                    .menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden)
-                    .accessibilityLabel(RecipeText.moreActionsAccessibilityLabel(family: state.face.family))
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     faceName(state.face.family, size: 17, own: state.nameInOwnFace)
@@ -45,7 +44,8 @@ import SwiftUI
                 }
                 if let message = state.unavailableLine {
                     Label(message, systemImage: "exclamationmark.triangle")
-                        .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                        .font(.callout).foregroundStyle(Color(nsColor: MixPalette.warningText))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 LabeledContent(RecipeText.style) {
                     Picker(
@@ -61,12 +61,14 @@ import SwiftUI
                         ForEach(state.styles, id: \.key) { face in Text(face.style).tag(face.key).help(face.displayName)
                         }
                     }.pickerStyle(.menu).labelsHidden().help(RecipeText.styleHelp)
+                        .accessibilityLabel(RecipeText.styleAccessibilityLabel(family: state.face.family))
                 }
                 if state.showsAdjustments { adjustments }
                 Text(state.draws).font(.callout).foregroundStyle(.secondary).fixedSize(
                     horizontal: false, vertical: true)
                 if let licence = state.licenceLine {
-                    Text(licence).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    Text(licence).font(.callout).foregroundStyle(Color(nsColor: MixPalette.warningText))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(state.shapingProblems, id: \.group) { problem in
                     VStack(alignment: .leading, spacing: 4) {
@@ -90,13 +92,11 @@ import SwiftUI
         .accessibilityValue(state.draws)
     }
     private var dot: some View {
-        let colour = Color(nsColor: MixPalette.colour(forMaterialAt: state.dotColourIndex))
-        return Circle().fill(colourByFont ? colour : .clear).overlay(
-            Circle().stroke(Color(nsColor: MixPalette.cardStroke), lineWidth: 1)
-        )
-        .frame(width: 9, height: 9).accessibilityLabel(
-            RecipeText.dotAccessibilityLabel(index: state.dotColourIndex)
-        ).accessibilityAddTraits(.isImage)
+        AccessibleStatusDot(
+            color: Color(nsColor: MixPalette.colour(forMaterialAt: state.dotColourIndex)),
+            strokeColor: Color(nsColor: MixPalette.cardStroke),
+            isActive: colourByFont,
+            accessibilityLabel: RecipeText.dotAccessibilityLabel(index: state.dotColourIndex))
     }
     @ViewBuilder private var actions: some View {
         if state.canMakeMain { Button(RecipeText.makeMain) { onAction(.makeMain(state.id)) } }
@@ -119,13 +119,13 @@ import SwiftUI
     private var adjustments: some View {
         VStack(alignment: .leading, spacing: 8) {
             LabeledContent(RecipeText.size) {
-                SizePercentField(
+                PercentStepperField(
                     title: RecipeText.size,
                     value: state.sizePercent,
                     step: 5,
-                    helpText: RecipeText.sizeHelp,
-                    accessibilityLabel: RecipeText.sizeAccessibilityLabel(family: state.face.family)
-                ) { onAction(.setSizePercent(state.id, $0)) }
+                    accessibilityLabel: RecipeText.sizeAccessibilityLabel(family: state.face.family),
+                    onCommit: { onAction(.setSizePercent(state.id, $0)) }
+                ).help(RecipeText.sizeHelp)
             }
             LabeledContent(RecipeText.weight) {
                 Picker(

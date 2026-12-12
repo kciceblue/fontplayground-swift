@@ -20,6 +20,13 @@ import Testing
     }
     @Test func cancelButtonUsesCancelAction() { #expect(ActionBarView.cancelShortcut == .cancelAction) }
     @Test func primaryHasNoShortcut() { #expect(ActionBarView.primaryShortcut == nil) }
+    @Test func reportSheetSupportsCancelAndDefaultActions() {
+        #expect(ReportSheet.cancelShortcut == .cancelAction)
+        #expect(ReportSheet.defaultShortcut == .defaultAction)
+    }
+    @Test func diagnosticPopoverUsesCancelAction() {
+        #expect(DiagnosticDetailButton.cancelShortcut == .cancelAction)
+    }
     @Test("UI-6: Tab moves from the preview through the native key-view loop") func tabLeavesThePreview() throws {
         let rig = try ShellRig(), model = AppModel(services: rig.services),
             editor = PreviewTextEditor.makeEditor(model: model)

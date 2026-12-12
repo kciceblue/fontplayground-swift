@@ -1,7 +1,7 @@
-import AppKit
 import Foundation
-import SwiftUI
 
+/// What `PercentStepperField` accepts: a whole size from 10 % to 1000 %. Anything else is refused with a reason
+/// instead of being clamped or reverted without a word (AGENTS.md rule 7).
 enum SizePercentValidation: Sendable {
     static let minimum = 10
     static let maximum = 1000
@@ -43,8 +43,8 @@ enum SizePercentValidation: Sendable {
     }
 
     /// The field used to be `TextField(value:format: .number)`, which took locale-grouped whole numbers
-    /// ("1,000" in English, "1.000" in German) and other digit systems. A strict formatter keeps those
-    /// without the format style's lenient prefix parsing ("12.5" → 12, "100abc" → 100).
+    /// ("1,000" in English, "1.000" in German) and other digit systems. A non-lenient formatter keeps those
+    /// without the format style's prefix parsing ("12.5" → 12, "100abc" → 100).
     private static func localizedWholeNumber(_ text: String, locale: Locale) -> Decimal? {
         let formatter = NumberFormatter()
         formatter.locale = locale
@@ -80,7 +80,8 @@ enum SizePercentText {
         localized: "Size must be at most 1000%.", bundle: .module, comment: "sizePercent.error.aboveMaximum")
 }
 
-struct SizePercentFieldState: Equatable, Sendable {
+/// The text `PercentStepperField` is editing, kept apart from the view so the commit rules are testable.
+struct PercentStepperFieldState: Equatable, Sendable {
     var committed: Int
     var draft: String
     var error: SizePercentValidation.Failure?
@@ -91,6 +92,8 @@ struct SizePercentFieldState: Equatable, Sendable {
         self.error = nil
     }
 
+    /// A valid draft becomes the committed value. An invalid one stays as typed with its error; the announcement
+    /// is returned only when the error is new, so VoiceOver isn't told the same thing on every focus change.
     mutating func commit(locale: Locale = .autoupdatingCurrent) -> (committedValue: Int?, announcement: String?) {
         switch SizePercentValidation.parse(draft, locale: locale) {
         case .success(let value):
@@ -105,121 +108,16 @@ struct SizePercentFieldState: Equatable, Sendable {
         }
     }
 
+    /// The model's value replaces the draft: a stepper click, an edit elsewhere, or a build starting or ending.
     mutating func syncFromExternal(_ value: Int) {
         committed = value
         draft = String(value)
         error = nil
     }
 
+    /// Escape: back to the committed value.
     mutating func revert() {
         draft = String(committed)
         error = nil
-    }
-}
-
-@MainActor struct SizePercentField: View {
-    let title: String
-    let value: Int
-    let step: Int
-    let helpText: String
-    let accessibilityLabel: String
-    let alignment: HorizontalAlignment
-    let onCommit: (Int) -> Void
-    let announce: @MainActor (String) -> Void
-    @State private var fieldState: SizePercentFieldState
-    @FocusState private var isFocused: Bool
-    @Environment(\.locale) private var locale
-
-    init(
-        title: String,
-        value: Int,
-        step: Int,
-        helpText: String,
-        accessibilityLabel: String,
-        alignment: HorizontalAlignment = .leading,
-        announce: @escaping @MainActor (String) -> Void = SizePercentField.postAnnouncement,
-        onCommit: @escaping (Int) -> Void
-    ) {
-        self.title = title
-        self.value = value
-        self.step = step
-        self.helpText = helpText
-        self.accessibilityLabel = accessibilityLabel
-        self.alignment = alignment
-        self.announce = announce
-        self.onCommit = onCommit
-        _fieldState = State(initialValue: SizePercentFieldState(committed: value))
-    }
-
-    var body: some View {
-        VStack(alignment: alignment, spacing: 4) {
-            HStack(spacing: 4) {
-                TextField(title, text: $fieldState.draft)
-                    .labelsHidden()
-                    .frame(width: 52)
-                    .focused($isFocused)
-                    .onSubmit { commit() }
-                    .onExitCommand { fieldState.revert() }
-                    .onChange(of: isFocused) { _, focused in
-                        if !focused { commit() }
-                    }
-                    .accessibilityLabel(accessibilityLabel)
-                    .accessibilityHint(SizePercentText.rangeAccessibilityHint)
-                Text(SizePercentText.percentSuffix)
-                    .accessibilityHidden(true)
-                Stepper(
-                    title,
-                    value: Binding(
-                        get: { min(SizePercentValidation.maximum, max(SizePercentValidation.minimum, value)) },
-                        set: { newValue in
-                            fieldState.syncFromExternal(newValue)
-                            onCommit(newValue)
-                        }
-                    ),
-                    in: SizePercentValidation.range,
-                    step: step
-                )
-                .labelsHidden()
-                .accessibilityLabel(accessibilityLabel)
-                .accessibilityHint(SizePercentText.rangeAccessibilityHint)
-                .accessibilityValue(AdvancedText.percent(value))
-            }
-            .help(helpText)
-            if let error = fieldState.error {
-                Label(error.message, systemImage: "exclamationmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text(SizePercentText.rangeInstruction)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .onChange(of: value) { _, newValue in
-            fieldState.syncFromExternal(newValue)
-        }
-    }
-
-    private func commit() {
-        let result = fieldState.commit(locale: locale)
-        if let newValue = result.committedValue {
-            onCommit(newValue)
-        }
-        if let announcement = result.announcement {
-            announce(announcement)
-        }
-    }
-
-    static func postAnnouncement(_ message: String) {
-        NSAccessibility.post(
-            element: NSApplication.shared,
-            notification: .announcementRequested,
-            userInfo: [
-                .announcement: message,
-                .priority: NSAccessibilityPriorityLevel.high.rawValue,
-            ]
-        )
     }
 }

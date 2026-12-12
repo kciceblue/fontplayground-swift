@@ -64,16 +64,16 @@ public struct AdvancedInspectorView: View {
                     }
                 }.pickerStyle(.menu).help(AdvancedText.defaultBoldnessHelp).disabled(!state.controlsEnabled)
                 LabeledContent(AdvancedText.defaultSize) {
-                    SizePercentField(
+                    PercentStepperField(
                         title: AdvancedText.defaultSize,
                         value: state.sizePercent,
                         step: 1,
-                        helpText: AdvancedText.defaultSizeHelp,
-                        accessibilityLabel: AdvancedText.defaultSize,
-                        alignment: .trailing
-                    ) { applyDefaults(weightIndex: nil, sizePercent: $0) }
+                        accessibilityLabel: AdvancedText.defaultSizeAccessibilityLabel,
+                        alignment: .trailing,
+                        onCommit: { applyDefaults(weightIndex: nil, sizePercent: $0) }
+                    )
                     .id(defaultSizeFieldIdentity)
-                }.disabled(!state.controlsEnabled)
+                }.help(AdvancedText.defaultSizeHelp).disabled(!state.controlsEnabled)
                 ForEach(Array(AdvancedModel.weightSwapNotes(swaps).enumerated()), id: \.offset) { _, note in
                     HStack(alignment: .firstTextBaseline) {
                         Text(note).font(.callout).foregroundStyle(.secondary)

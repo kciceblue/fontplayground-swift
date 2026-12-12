@@ -21,10 +21,21 @@ import Testing
         for dark in [false, true] {
             for contrast in [false, true] {
                 let background: UInt32 = dark ? 0x1e1e1e : 0xffffff
+                let groupedBackground: UInt32 = dark ? 0x2a2a2a : 0xf4f4f4
                 for index in 0..<4 {
                     #expect(
                         ratio(MixPalette.hex(forMaterialAt: index, dark: dark, increasedContrast: contrast), background)
                             >= (contrast ? 7 : 4.5))
+                }
+                let semantic = [
+                    MixPalette.warningHex(dark: dark, increasedContrast: contrast),
+                    MixPalette.successHex(dark: dark, increasedContrast: contrast),
+                    MixPalette.errorHex(dark: dark, increasedContrast: contrast),
+                    MixPalette.placeholderHex(dark: dark, increasedContrast: contrast),
+                ]
+                for foreground in semantic {
+                    #expect(ratio(foreground, background) >= (contrast ? 7 : 4.5))
+                    #expect(ratio(foreground, groupedBackground) >= (contrast ? 7 : 4.5))
                 }
                 let missing = MixPalette.missingHex(dark: dark, increasedContrast: contrast)
                 #expect(ratio(missing, dark ? 0xffffff : 0x000000) >= 7)
@@ -56,6 +67,10 @@ import Testing
                     MixPalette.hex(forMaterialAt: 1, dark: dark, increasedContrast: contrast)
                 ), (MixPalette.missingBackground, MixPalette.missingHex(dark: dark, increasedContrast: contrast)),
                 (MixPalette.cardStroke, MixPalette.cardStrokeHex(dark: dark, increasedContrast: contrast)),
+                (MixPalette.warningText, MixPalette.warningHex(dark: dark, increasedContrast: contrast)),
+                (MixPalette.successText, MixPalette.successHex(dark: dark, increasedContrast: contrast)),
+                (MixPalette.errorText, MixPalette.errorHex(dark: dark, increasedContrast: contrast)),
+                (MixPalette.placeholderText, MixPalette.placeholderHex(dark: dark, increasedContrast: contrast)),
             ]
             for (colour, expected) in pairs {
                 var channels: [CGFloat] = []

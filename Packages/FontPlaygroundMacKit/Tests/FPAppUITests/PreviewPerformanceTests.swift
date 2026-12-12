@@ -1,5 +1,6 @@
 import AppKit
 import FPCore
+import FPMacServices
 import Testing
 
 @testable import FPAppUI
@@ -84,5 +85,122 @@ import Testing
         #expect(percentiles[0] <= 16 * factor && percentiles[1] <= 60 * factor && mode <= 50 * factor)
         #expect(editor.textView.textLayoutManager != nil)
         withExtendedLifetime(editor.scrollView) {}
+    }
+    @Test func sliderDragBenchmarkFasterThanFullRebuild() throws {
+        let fixtures = try PreviewFixtureFonts()
+        let text = String(repeating: "abc1, 漢，한→Ω ", count: 300)
+        #expect(text.count >= 3000)
+        let steps = (0..<20).map { 12 + ($0 * 60) / 19 }
+
+        let spy = CountingFontRenderer()
+        let model = fixtures.model([fixtures.a, fixtures.b, fixtures.c], text: text, renderer: spy)
+        let editor = PreviewTextEditor.makeEditor(model: model)
+        let styler = editor.coordinator.styler!
+        _ = model.missingNote(for: model.previewConfiguration)
+
+        spy.resetCounts()
+        let beforeRebuild = styler.fontRebuildCount
+        let beforeLookup = styler.sourceLookupCount
+        let beforeClear = styler.sourceCacheClearCount
+        let beforeRuns = styler.runComputeCount
+        let beforeMissing = model.missingNoteEvalCount
+
+        let optimized = milliseconds {
+            for size in steps {
+                model.previewPointSize = size
+                editor.coordinator.refresh()
+                _ = model.missingNote(for: model.previewConfiguration)
+            }
+        }
+
+        // Fonts are re-requested per step (the renderer checks the files); sources, runs and the note are kept.
+        #expect(spy.builtFontCalls == 0)
+        #expect(styler.fontRebuildCount == beforeRebuild + steps.count)
+        #expect(styler.sourceLookupCount == beforeLookup)
+        #expect(styler.sourceCacheClearCount == beforeClear)
+        #expect(styler.runComputeCount == beforeRuns)
+        #expect(model.missingNoteEvalCount == beforeMissing)
+
+        // Baseline: fresh FontRenderer + full PreviewStyler rebuild + uncached missingNote per drag step.
+        let baselineModel = fixtures.model(
+            [fixtures.a, fixtures.b, fixtures.c], text: text, renderer: FontRenderer())
+        let baselineEditor = PreviewTextEditor.makeEditor(model: baselineModel)
+        let baseline = milliseconds {
+            for size in steps {
+                baselineModel.previewPointSize = size
+                let configuration = baselineModel.previewConfiguration
+                let freshStyler = PreviewStyler(
+                    textView: baselineEditor.textView, renderer: baselineModel.renderer, configuration: configuration)
+                withExtendedLifetime(freshStyler) {}
+                _ = PreviewText.missingNote(configuration, text: baselineModel.recipe.sampleText)
+            }
+        }
+
+        let speedup = baseline / max(optimized, 0.001)
+        print(
+            "Differential preview slider drag (\(steps.count) steps, \(text.count) chars): "
+                + "baseline=\(baseline)ms; optimized=\(optimized)ms; speedup=\(speedup)x; factor=\(factor)"
+        )
+        #expect(optimized < baseline)
+        withExtendedLifetime(editor.scrollView) {}
+        withExtendedLifetime(baselineEditor.scrollView) {}
+    }
+    @Test func colourToggleBenchmarkFasterThanFullRebuild() throws {
+        let fixtures = try PreviewFixtureFonts()
+        let text = String(repeating: "abc1, 漢，한→Ω ", count: 300)
+        #expect(text.count >= 3000)
+        let toggles = 20
+
+        let spy = CountingFontRenderer()
+        let model = fixtures.model([fixtures.a, fixtures.b, fixtures.c], text: text, renderer: spy)
+        let editor = PreviewTextEditor.makeEditor(model: model)
+        let styler = editor.coordinator.styler!
+        _ = model.missingNote(for: model.previewConfiguration)
+
+        spy.resetCounts()
+        let beforeRebuild = styler.fontRebuildCount
+        let beforeLookup = styler.sourceLookupCount
+        let beforeClear = styler.sourceCacheClearCount
+        let beforeRuns = styler.runComputeCount
+        let beforeMissing = model.missingNoteEvalCount
+
+        let optimized = milliseconds {
+            for step in 0..<toggles {
+                model.colourByFont = step.isMultiple(of: 2)
+                editor.coordinator.refresh()
+                _ = model.missingNote(for: model.previewConfiguration)
+            }
+        }
+
+        #expect(spy.builtFontCalls == 0)
+        #expect(styler.fontRebuildCount == beforeRebuild + toggles)
+        #expect(styler.sourceLookupCount == beforeLookup)
+        #expect(styler.sourceCacheClearCount == beforeClear)
+        #expect(styler.runComputeCount == beforeRuns)
+        #expect(model.missingNoteEvalCount == beforeMissing)
+
+        // Baseline: full PreviewStyler rebuild + uncached missingNote per colour toggle.
+        let baselineModel = fixtures.model(
+            [fixtures.a, fixtures.b, fixtures.c], text: text, renderer: FontRenderer())
+        let baselineEditor = PreviewTextEditor.makeEditor(model: baselineModel)
+        let baseline = milliseconds {
+            for step in 0..<toggles {
+                baselineModel.colourByFont = step.isMultiple(of: 2)
+                let configuration = baselineModel.previewConfiguration
+                let freshStyler = PreviewStyler(
+                    textView: baselineEditor.textView, renderer: baselineModel.renderer, configuration: configuration)
+                withExtendedLifetime(freshStyler) {}
+                _ = PreviewText.missingNote(configuration, text: baselineModel.recipe.sampleText)
+            }
+        }
+
+        let speedup = baseline / max(optimized, 0.001)
+        print(
+            "Differential preview colour toggle (\(toggles) toggles, \(text.count) chars): "
+                + "baseline=\(baseline)ms; optimized=\(optimized)ms; speedup=\(speedup)x; factor=\(factor)"
+        )
+        #expect(optimized < baseline)
+        withExtendedLifetime(editor.scrollView) {}
+        withExtendedLifetime(baselineEditor.scrollView) {}
     }
 }

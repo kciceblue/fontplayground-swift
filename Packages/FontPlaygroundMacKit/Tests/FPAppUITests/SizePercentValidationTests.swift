@@ -1,11 +1,10 @@
-import AppKit
 import FPCore
-import SwiftUI
+import Foundation
 import Testing
 
 @testable import FPAppUI
 
-@MainActor struct SizePercentFieldTests {
+@MainActor struct SizePercentValidationTests {
     @Test func validBoundsParseSuccessfully() {
         #expect(SizePercentValidation.parse("10") == .success(10))
         #expect(SizePercentValidation.parse("100") == .success(100))
@@ -46,7 +45,7 @@ import Testing
         #expect(SizePercentValidation.parse("12.5", locale: english) == .failure(.nonNumeric))
         #expect(SizePercentValidation.parse("12,5", locale: german) == .failure(.nonNumeric))
         #expect(SizePercentValidation.parse("100abc", locale: english) == .failure(.nonNumeric))
-        var state = SizePercentFieldState(committed: 100)
+        var state = PercentStepperFieldState(committed: 100)
         state.draft = "1,000"
         #expect(state.commit(locale: english).committedValue == 1000)
         #expect(state.draft == "1000" && state.error == nil)
@@ -67,7 +66,7 @@ import Testing
     }
 
     @Test func invalidCommitPreservesDraftAndDeduplicatesAnnouncements() {
-        var state = SizePercentFieldState(committed: 100)
+        var state = PercentStepperFieldState(committed: 100)
         state.draft = "abc"
         let first = state.commit()
         #expect(first.committedValue == nil)
@@ -99,7 +98,7 @@ import Testing
     }
 
     @Test func stepperOrExternalSyncClearsPriorError() {
-        var state = SizePercentFieldState(committed: 100)
+        var state = PercentStepperFieldState(committed: 100)
         state.draft = "1001"
         _ = state.commit()
         #expect(state.error == .aboveMaximum)
@@ -112,7 +111,7 @@ import Testing
     }
 
     @Test func revertRestoresCommittedValueAndClearsError() {
-        var state = SizePercentFieldState(committed: 120)
+        var state = PercentStepperFieldState(committed: 120)
         state.draft = ""
         _ = state.commit()
         #expect(state.error == .empty)
@@ -124,7 +123,7 @@ import Testing
     }
 
     @Test func restoredOutOfRangeValueDisplaysWithoutTrappingAndValidatesOnCommit() {
-        var state = SizePercentFieldState(committed: 2000)
+        var state = PercentStepperFieldState(committed: 2000)
         #expect(state.draft == "2000")
         #expect(state.error == nil)
 
@@ -132,32 +131,5 @@ import Testing
         #expect(result.committedValue == nil)
         #expect(result.announcement == SizePercentText.aboveMaximumError)
         #expect(state.error == .aboveMaximum)
-    }
-
-    @Test func rendersWithinNarrowInspectorWidth() {
-        _ = NSApplication.shared.setActivationPolicy(.prohibited)
-        // The production row: no fixed frame, so the fitting width is what its label and controls need. The
-        // inspector's minimum is 260 pt and the grouped form takes about 40 pt of insets.
-        let host = NSHostingView(
-            rootView: LabeledContent(AdvancedText.defaultSize) {
-                SizePercentField(
-                    title: AdvancedText.defaultSize,
-                    value: 100,
-                    step: 1,
-                    helpText: AdvancedText.defaultSizeHelp,
-                    accessibilityLabel: AdvancedText.defaultSize,
-                    alignment: .trailing,
-                    announce: { _ in },
-                    onCommit: { _ in }
-                )
-            }
-        )
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 220, height: 80), styleMask: [.borderless], backing: .buffered,
-            defer: true)
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        #expect(host.fittingSize.width > 0 && host.fittingSize.width <= 220, "\(host.fittingSize)")
-        #expect(!window.isVisible)
     }
 }

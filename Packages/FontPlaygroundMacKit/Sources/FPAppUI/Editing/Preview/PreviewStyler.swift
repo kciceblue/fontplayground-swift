@@ -5,6 +5,10 @@ import FPMacServices
 import os
 
 @MainActor final class PreviewStyler: NSObject, NSTextStorageDelegate {
+    private struct ParagraphRuns {
+        var length: Int
+        var runs: [(range: NSRange, source: Int?)]
+    }
     private weak var textView: PreviewTextView?
     private let renderer: any FontRendering
     private(set) var configuration: PreviewConfiguration
@@ -13,23 +17,50 @@ import os
     private var sources: [UInt32: Int] = [:]
     private var attributes: [[NSAttributedString.Key: Any]] = []
     private var missing: [NSAttributedString.Key: Any] = [:]
+    private var cachedParagraphs: [ParagraphRuns]?
+    private var cachedLength = 0
     private var failedPaths = Set<String>()
     private(set) var restyledRanges: [NSRange] = []
+    private(set) var fontRebuildCount = 0
+    private(set) var sourceLookupCount = 0
+    private(set) var sourceCacheClearCount = 0
+    private(set) var runComputeCount = 0
     private let signposter = OSSignposter(subsystem: AppLog.subsystem, category: "Preview")
     init(
         textView: PreviewTextView, renderer: any FontRendering, configuration: PreviewConfiguration,
         recordsHistory: Bool = false
     ) {
-        self.textView = textView; self.renderer = renderer; self.configuration = configuration;
+        self.textView = textView
+        self.renderer = renderer
+        self.configuration = configuration
         self.recordsHistory = recordsHistory
-        super.init(); rebuildFonts(); textView.textStorage?.delegate = self; restyleAll()
+        super.init()
+        rebuildFonts()
+        textView.textStorage?.delegate = self
+        restyleAll()
     }
     func resetRestyleLog() { restyledRanges = [] }
     func apply(_ configuration: PreviewConfiguration) {
-        guard self.configuration != configuration else { return }
-        let interval = signposter.beginInterval("PreviewModeChange");
+        let previous = self.configuration
+        guard previous != configuration else { return }
+        let interval = signposter.beginInterval("PreviewModeChange")
         defer { signposter.endInterval("PreviewModeChange", interval) }
-        self.configuration = configuration; sources = [:]; rebuildFonts(); restyleAll()
+        self.configuration = configuration
+        if previous.mode != configuration.mode {
+            sources = [:]
+            sourceCacheClearCount += 1
+            cachedParagraphs = nil
+            cachedLength = 0
+            rebuildFonts()
+            restyleAll()
+            return
+        }
+        // Colour by Font only colours a mix; in .empty and .built a colour-only change draws nothing new.
+        if previous.pointSize == configuration.pointSize, configuration.mix == nil { return }
+        // Sources and runs depend on the mode alone, so a size or colour change keeps them. Fonts still come from
+        // the renderer: its file-stamp check picks up a material file replaced or removed since the last change.
+        rebuildFonts()
+        reapplyAttributes()
     }
     nonisolated func textStorage(
         _ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
@@ -41,18 +72,25 @@ import os
             else {
                 return
             }
-            let interval = signposter.beginInterval("PreviewRestyle");
+            let interval = signposter.beginInterval("PreviewRestyle")
             defer { signposter.endInterval("PreviewRestyle", interval) }
-            let range = (textStorage.string as NSString).paragraphRange(
-                for: NSIntersectionRange(editedRange, NSRange(location: 0, length: textStorage.length)))
-            restyle(range)
+            // Clamp location and length separately: NSIntersectionRange turns an empty range at the very end into
+            // {0, 0}, so deleting the last characters would restyle and re-cache the first paragraph instead.
+            let length = textStorage.length, location = min(editedRange.location, length)
+            let edited = NSRange(location: location, length: min(editedRange.length, length - location))
+            let range = (textStorage.string as NSString).paragraphRange(for: edited)
+            restyle(range, delta: editedMask.contains(.editedCharacters) ? delta : 0)
         }
     }
     private func source(_ scalar: Unicode.Scalar) -> Int? {
         if let cached = sources[scalar.value] { return cached < 0 ? nil : cached }
-        let value = configuration.source(of: scalar); sources[scalar.value] = value ?? -1; return value
+        sourceLookupCount += 1
+        let value = configuration.source(of: scalar)
+        sources[scalar.value] = value ?? -1
+        return value
     }
     private func rebuildFonts() {
+        fontRebuildCount += 1
         let size = CGFloat(configuration.pointSize)
         let fonts: [CTFont]
         let baseIndex: Int
@@ -86,7 +124,7 @@ import os
         attributes = fonts.enumerated().map { index, font in
             let colour: NSColor
             if configuration.mode == .empty {
-                colour = .tertiaryLabelColor
+                colour = MixPalette.placeholderText
             } else if configuration.mix != nil && configuration.colourByFont {
                 colour = MixPalette.colour(forMaterialAt: index)
             } else {
@@ -122,28 +160,114 @@ import os
     }
     private func restyleAll() {
         guard let view = textView, let storage = view.textStorage else { return }
-        restyle(NSRange(location: 0, length: storage.length)); view.typingAttributes = attributes[0]
+        restyle(NSRange(location: 0, length: storage.length))
+        view.typingAttributes = attributes[0]
     }
-    private func restyle(_ range: NSRange) {
+    private func restyle(_ range: NSRange, delta: Int? = nil) {
         guard let view = textView, let storage = view.textStorage, !isRestyling else { return }
-        isRestyling = true; defer { isRestyling = false }
+        isRestyling = true
+        defer { isRestyling = false }
         if recordsHistory { restyledRanges.append(range) }
-        let undo = view.undoManager, registration = undo?.isUndoRegistrationEnabled == true
+        let undo = view.undoManager
+        let registration = undo?.isUndoRegistrationEnabled == true
         if registration { undo?.disableUndoRegistration() }
         defer { if registration { undo?.enableUndoRegistration() } }
         storage.beginEditing()
         let string = storage.string as NSString
+        var newParagraphs: [ParagraphRuns] = []
         var start = range.location
         while start < NSMaxRange(range) {
             let paragraphRange = string.paragraphRange(for: NSRange(location: start, length: 0))
             let text = string.substring(with: paragraphRange)
-            for run in PreviewRuns.runs(text[...], source: source) {
+            let runs = PreviewRuns.runs(text[...], source: source)
+            runComputeCount += 1
+            for run in runs {
                 let attrs = run.source.flatMap { attributes.indices.contains($0) ? attributes[$0] : nil } ?? missing
                 storage.setAttributes(
                     attrs, range: NSRange(location: start + run.range.location, length: run.range.length))
             }
+            newParagraphs.append(ParagraphRuns(length: paragraphRange.length, runs: runs))
             start = NSMaxRange(paragraphRange)
         }
-        storage.endEditing(); view.typingAttributes = attributes[0]
+        storage.endEditing()
+        view.typingAttributes = attributes[0]
+        if let delta {
+            updateCachedParagraphs(restyled: range, delta: delta, in: string, with: newParagraphs)
+        } else {
+            cachedParagraphs = newParagraphs
+            cachedLength = storage.length
+        }
+    }
+    private func reapplyAttributes() {
+        guard let view = textView, let storage = view.textStorage, !isRestyling else { return }
+        guard let paragraphs = cachedParagraphs, cachedLength == storage.length else {
+            restyleAll()
+            return
+        }
+        isRestyling = true
+        defer { isRestyling = false }
+        if recordsHistory { restyledRanges.append(NSRange(location: 0, length: storage.length)) }
+        let undo = view.undoManager
+        let registration = undo?.isUndoRegistrationEnabled == true
+        if registration { undo?.disableUndoRegistration() }
+        defer { if registration { undo?.enableUndoRegistration() } }
+        storage.beginEditing()
+        var offset = 0
+        for paragraph in paragraphs {
+            for run in paragraph.runs {
+                let attrs = run.source.flatMap { attributes.indices.contains($0) ? attributes[$0] : nil } ?? missing
+                storage.setAttributes(
+                    attrs, range: NSRange(location: offset + run.range.location, length: run.range.length))
+            }
+            offset += paragraph.length
+        }
+        storage.endEditing()
+        view.typingAttributes = attributes[0]
+    }
+    /// Keeps the cached runs equal to what a full restyle would compute after an edit that changed the length by
+    /// `delta` and restyled the paragraphs in `range` (current coordinates). Text outside `range` is unchanged.
+    /// When the cache can't follow the edit it is dropped, and the next size or colour change restyles everything.
+    private func updateCachedParagraphs(
+        restyled range: NSRange, delta: Int, in string: NSString, with restyledRuns: [ParagraphRuns]
+    ) {
+        guard var paragraphs = cachedParagraphs, cachedLength + delta == string.length else {
+            cachedParagraphs = nil
+            return
+        }
+        // Release the stored reference so the splice below mutates the buffer instead of copying every paragraph.
+        cachedParagraphs = nil
+        let oldStart = range.location
+        let oldEnd = NSMaxRange(range) - delta
+        var index = 0
+        var offset = 0
+        while index < paragraphs.count, offset < oldStart {
+            offset += paragraphs[index].length
+            index += 1
+        }
+        // A CR LF pair split or joined at the edit moves a paragraph start; that is rare, so just drop the cache.
+        guard offset == oldStart else { return }
+        let first = index
+        while index < paragraphs.count, offset < oldEnd {
+            offset += paragraphs[index].length
+            index += 1
+        }
+        guard offset >= oldEnd else { return }
+        // A line break typed inside a paragraph ends the restyled range part-way through an old paragraph. The rest
+        // of that paragraph is unchanged text that now forms paragraphs of its own, so cache their runs as well.
+        var replacement = restyledRuns
+        var start = NSMaxRange(range)
+        let end = offset + delta
+        while start < end {
+            let paragraphRange = string.paragraphRange(for: NSRange(location: start, length: 0))
+            let text = string.substring(with: paragraphRange)
+            replacement.append(
+                ParagraphRuns(length: paragraphRange.length, runs: PreviewRuns.runs(text[...], source: source)))
+            runComputeCount += 1
+            start = NSMaxRange(paragraphRange)
+        }
+        guard start == end else { return }
+        paragraphs.replaceSubrange(first..<index, with: replacement)
+        cachedParagraphs = paragraphs
+        cachedLength = string.length
     }
 }
