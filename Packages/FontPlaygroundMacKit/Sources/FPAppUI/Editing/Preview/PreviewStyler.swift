@@ -11,7 +11,11 @@ import os
     }
     private weak var textView: PreviewTextView?
     private let renderer: any FontRendering
-    private(set) var configuration: PreviewConfiguration
+    private(set) var configuration: PreviewConfiguration {
+        // Set on every apply(_:), including its colour-only early return in .empty and .built, so the text view's
+        // VoiceOver attribution never describes a configuration other than the one drawn.
+        didSet { textView?.attributionConfiguration = configuration }
+    }
     private let recordsHistory: Bool
     private var isRestyling = false
     private var sources: [UInt32: Int] = [:]
@@ -35,6 +39,7 @@ import os
         self.configuration = configuration
         self.recordsHistory = recordsHistory
         super.init()
+        textView.attributionConfiguration = configuration
         rebuildFonts()
         textView.textStorage?.delegate = self
         restyleAll()
@@ -141,6 +146,13 @@ import os
                     result[.strokeWidth] = -(d * 0.02); result[.strokeColor] = colour
                     result[.kern] = d / 1000 * 0.2 * CTFontGetSize(font)
                 }
+                if configuration.colourByFont {
+                    // A thin pattern per font (WCAG 1.4.1). Missing runs never get one: they keep `missing` below.
+                    let token = MixPalette.attributionToken(forMaterialAt: index)
+                    result[.underlineStyle] = token.underlineStyle.rawValue
+                    result[.underlineColor] = colour
+                    result[.toolTip] = PreviewText.runToolTip(token: token, face: material.face)
+                }
             }
             return result
         }
@@ -152,6 +164,9 @@ import os
             .underlineStyle: NSUnderlineStyle([.thick, .patternDash]).rawValue,
             .underlineColor: MixPalette.missingUnderline, .paragraphStyle: paragraph,
         ]
+        if configuration.mix != nil && configuration.colourByFont {
+            missing[.toolTip] = PreviewText.missingRunToolTip
+        }
         textView?.typingAttributes = attributes[0]
     }
     private func missingFont(size: CGFloat, path: String, error: any Error) -> CTFont {

@@ -91,12 +91,27 @@ import SwiftUI
         )
         .accessibilityValue(state.draws)
     }
-    private var dot: some View {
-        AccessibleStatusDot(
-            color: Color(nsColor: MixPalette.colour(forMaterialAt: state.dotColourIndex)),
-            strokeColor: Color(nsColor: MixPalette.cardStroke),
-            isActive: colourByFont,
-            accessibilityLabel: RecipeText.dotAccessibilityLabel(index: state.dotColourIndex))
+    @ViewBuilder private var dot: some View {
+        if colourByFont {
+            // D27: filled while Colour by Font is on, in every mode. The pill shows the font number that the caret
+            // readout and the preview underlines refer to, so VoiceOver hears it as well.
+            MixAttributionBadge(
+                token: MixPalette.attributionToken(forMaterialAt: state.dotColourIndex), showsColour: true
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(
+                RecipeText.dotAccessibilityLabel(
+                    index: state.dotColourIndex, family: state.face.family, style: state.face.style)
+            )
+            .accessibilityAddTraits(.isImage)
+        } else {
+            // Off, the dot is an empty outline with no number: purely decorative, so AccessibleStatusDot hides it.
+            AccessibleStatusDot(
+                color: Color(nsColor: MixPalette.colour(forMaterialAt: state.dotColourIndex)),
+                strokeColor: Color(nsColor: MixPalette.cardStroke),
+                isActive: false,
+                accessibilityLabel: RecipeText.dotAccessibilityLabel(index: state.dotColourIndex))
+        }
     }
     @ViewBuilder private var actions: some View {
         if state.canMakeMain { Button(RecipeText.makeMain) { onAction(.makeMain(state.id)) } }

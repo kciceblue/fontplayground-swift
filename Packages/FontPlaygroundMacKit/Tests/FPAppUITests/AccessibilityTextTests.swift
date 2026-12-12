@@ -8,7 +8,13 @@ import Testing
     @Test("UI-13: custom controls expose meaningful labels") func ui13LabelsForCustomControls() throws {
         #expect(RecipeText.moreActionsAccessibilityLabel(family: "PingFang SC") == "More actions for PingFang SC")
         #expect(
-            RecipeText.dotAccessibilityLabel(index: 1, locale: Locale(identifier: "en")) == "Colour 2 in Colour by Font"
+            RecipeText.dotAccessibilityLabel(index: 1, locale: Locale(identifier: "en"))
+                == "Font #2, double underline in Colour by Font"
+        )
+        #expect(
+            RecipeText.dotAccessibilityLabel(
+                index: 1, family: "PingFang SC", style: "Regular", locale: Locale(identifier: "en"))
+                == "Font #2, double underline — PingFang SC Regular"
         )
         #expect(
             RecipeText.cardAccessibilityLabel(role: "MAIN FONT", family: "Helvetica", style: "Regular")

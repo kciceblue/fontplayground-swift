@@ -23,9 +23,10 @@ import Testing
                 let background: UInt32 = dark ? 0x1e1e1e : 0xffffff
                 let groupedBackground: UInt32 = dark ? 0x2a2a2a : 0xf4f4f4
                 for index in 0..<4 {
-                    #expect(
-                        ratio(MixPalette.hex(forMaterialAt: index, dark: dark, increasedContrast: contrast), background)
-                            >= (contrast ? 7 : 4.5))
+                    let material = MixPalette.hex(forMaterialAt: index, dark: dark, increasedContrast: contrast)
+                    #expect(ratio(material, background) >= (contrast ? 7 : 4.5))
+                    let badgeText = MixPalette.badgeForegroundHex(dark: dark, increasedContrast: contrast)
+                    #expect(ratio(badgeText, material) >= (contrast ? 7 : 4.5))
                 }
                 let semantic = [
                     MixPalette.warningHex(dark: dark, increasedContrast: contrast),
@@ -77,6 +78,7 @@ import Testing
                 (MixPalette.successText, MixPalette.successHex(dark: dark, increasedContrast: contrast)),
                 (MixPalette.errorText, MixPalette.errorHex(dark: dark, increasedContrast: contrast)),
                 (MixPalette.placeholderText, MixPalette.placeholderHex(dark: dark, increasedContrast: contrast)),
+                (MixPalette.badgeForeground, MixPalette.badgeForegroundHex(dark: dark, increasedContrast: contrast)),
             ]
             for (colour, expected) in pairs {
                 var channels: [CGFloat] = []

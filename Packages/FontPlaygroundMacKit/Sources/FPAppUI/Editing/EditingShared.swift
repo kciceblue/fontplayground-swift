@@ -44,6 +44,58 @@ public struct BuiltFontPreview: Equatable {
     public func isStale(for recipe: Recipe) -> Bool { recipe.forgeSpec() != spec }
 }
 
+/// Distinct underline patterns paired with `MixPalette` colours so font attribution never relies on hue alone.
+/// All are thin, so none reads as the thick dashed underline that marks a missing character (ui-shell.md §S9).
+public enum MixUnderlinePattern: Int, CaseIterable, Equatable, Sendable {
+    case single = 0
+    case double = 1
+    case dotted = 2
+    case dashed = 3
+    case dashDot = 4
+
+    public var underlineStyle: NSUnderlineStyle {
+        switch self {
+        case .single: .single
+        case .double: .double
+        case .dotted: [.single, .patternDot]
+        case .dashed: [.single, .patternDash]
+        case .dashDot: [.single, .patternDashDot]
+        }
+    }
+
+    public var localizedName: String {
+        switch self {
+        case .single:
+            String(localized: "solid underline", bundle: .module, comment: "attribution.pattern.single")
+        case .double:
+            String(localized: "double underline", bundle: .module, comment: "attribution.pattern.double")
+        case .dotted:
+            String(localized: "dotted underline", bundle: .module, comment: "attribution.pattern.dotted")
+        case .dashed:
+            String(localized: "dashed underline", bundle: .module, comment: "attribution.pattern.dashed")
+        case .dashDot:
+            String(localized: "dash-dot underline", bundle: .module, comment: "attribution.pattern.dashDot")
+        }
+    }
+}
+
+/// Shared non-colour + colour attribution token linking a font card to its preview runs.
+public struct MixAttributionToken: Equatable, Sendable {
+    public let materialIndex: Int
+    public var badgeNumber: Int { materialIndex + 1 }
+    public let pattern: MixUnderlinePattern
+
+    public init(materialIndex: Int) {
+        let normalized = max(0, materialIndex)
+        self.materialIndex = normalized
+        let patterns = MixUnderlinePattern.allCases
+        self.pattern = patterns[normalized % patterns.count]
+    }
+
+    public var underlineStyle: NSUnderlineStyle { pattern.underlineStyle }
+    @MainActor public var colour: NSColor { MixPalette.colour(forMaterialAt: materialIndex) }
+}
+
 /// UI-M4: text colours and boundaries remain legible in every system appearance.
 @MainActor public enum MixPalette {
     private static let colours = (0..<4).map { index in
@@ -52,6 +104,10 @@ public struct BuiltFontPreview: Equatable {
         }
     }
     public static func colour(forMaterialAt index: Int) -> NSColor { colours[((index % 4) + 4) % 4] }
+    nonisolated public static func attributionToken(forMaterialAt index: Int) -> MixAttributionToken {
+        MixAttributionToken(materialIndex: index)
+    }
+    public static let badgeForeground = dynamic(name: "FPBadgeForeground", value: badgeForegroundHex)
     public static let missingBackground = dynamic(name: "FPMissingBackground", value: missingHex)
     public static let missingUnderline = dynamic(name: "FPMissingUnderline", value: missingUnderlineHex)
     public static let cardStroke = dynamic(name: "FPCardStroke", value: cardStrokeHex)
@@ -67,6 +123,9 @@ public struct BuiltFontPreview: Equatable {
             [0xa8c8ff, 0xffc58f, 0x8fe3a8, 0xdcc6ff],
         ]
         return table[column(dark: dark, contrast: increasedContrast)][((index % 4) + 4) % 4]
+    }
+    nonisolated public static func badgeForegroundHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
+        dark ? 0x000000 : 0xffffff
     }
     nonisolated public static func missingHex(dark: Bool, increasedContrast: Bool) -> UInt32 {
         [0xffb3b3, 0x7a2e2e, 0xff8a8a, 0xa32b2b][column(dark: dark, contrast: increasedContrast)]

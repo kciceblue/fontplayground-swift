@@ -57,6 +57,7 @@ struct PreviewTextEditor: NSViewRepresentable {
             model?.previewPointSize = size; view?.pointSize = size
         }
         model.previewController.textView = view
+        coordinator.updateCaretAttribution(announce: false)
         return (scroll, view)
     }
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
@@ -75,7 +76,13 @@ struct PreviewTextEditor: NSViewRepresentable {
                 NotificationCenter.default.addObserver(
                     self, selector: #selector(undoDidFinish(_:)), name: name, object: undo)
             }
+            // Undo edits the storage without shouldChangeText, so mark it here to keep its caret move silent.
+            for name in [Notification.Name.NSUndoManagerWillUndoChange, Notification.Name.NSUndoManagerWillRedoChange] {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(undoWillStart(_:)), name: name, object: undo)
+            }
         }
+        @objc private func undoWillStart(_ notification: Notification) { textView?.noteTextEdit() }
         @objc private func undoDidFinish(_ notification: Notification) { textDidChange(notification) }
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
         func textDidChange(_ notification: Notification) {
@@ -84,17 +91,40 @@ struct PreviewTextEditor: NSViewRepresentable {
             else { return }
             model.recipe.setSampleText(view.string)
             if recordsHistory { recipeUpdates.append(view.string) }
+            updateCaretAttribution(announce: false)
+        }
+        func textViewDidChangeSelection(_ notification: Notification) {
+            // Only navigation speaks. Caret moves caused by typing, deleting, an IME composition or a model update
+            // are echoed by VoiceOver already; announcing the font on each keystroke would talk over that echo.
+            guard let view = textView else { return }
+            let isNavigation = !view.isEditingText && !view.hasMarkedText() && !isApplyingModelText
+            if !isNavigation { view.cancelAttributionAnnouncement() }
+            updateCaretAttribution(announce: isNavigation)
+        }
+        func updateCaretAttribution(announce: Bool) {
+            // The styler's configuration is what is drawn, and reading it skips the built font's staleness check.
+            guard let view = textView, let configuration = styler?.configuration else { return }
+            let next = PreviewAttribution.caretAttribution(
+                in: view.string, selectedRange: view.selectedRange(), configuration: configuration)
+            if model.previewCaretAttribution != next {
+                model.previewCaretAttribution = next
+            }
+            if announce, view.window?.firstResponder === view {
+                view.scheduleAttributionAnnouncement(for: next)
+            }
         }
         func refresh() {
             guard let view = textView else { return }
             if !view.hasMarkedText(), view.string != model.recipe.sampleText {
                 isApplyingModelText = true
+                view.noteTextEdit()
                 undo.disableUndoRegistration()
                 view.textStorage?.replaceCharacters(
                     in: NSRange(location: 0, length: (view.string as NSString).length), with: model.recipe.sampleText)
                 undo.enableUndoRegistration(); undo.removeAllActions(); isApplyingModelText = false
             }
             styler.apply(model.previewConfiguration); view.pointSize = model.previewPointSize
+            updateCaretAttribution(announce: false)
         }
     }
 }

@@ -92,11 +92,17 @@ import Testing
         #expect(
             v.textStorage!.attribute(.underlineColor, at: 2, effectiveRange: nil) as? NSColor
                 == MixPalette.missingUnderline)
-        #expect(
-            [0, 1].allSatisfy {
-                v.textStorage!.attribute(.underlineStyle, at: $0, effectiveRange: nil) == nil
-                    && v.textStorage!.attribute(.underlineColor, at: $0, effectiveRange: nil) == nil
-            })
+        // Covered runs carry their font's thin attribution underline in its colour (#1 solid, #2 double); the missing
+        // run keeps the thick dashed missing underline instead (missing wins).
+        for index in [0, 1] {
+            let token = MixPalette.attributionToken(forMaterialAt: index)
+            #expect(
+                v.textStorage!.attribute(.underlineStyle, at: index, effectiveRange: nil) as? Int
+                    == token.underlineStyle.rawValue)
+            #expect(
+                v.textStorage!.attribute(.underlineColor, at: index, effectiveRange: nil) as? NSColor
+                    == MixPalette.colour(forMaterialAt: index))
+        }
         m.colourByFont = false; e.coordinator.refresh()
         #expect(
             (0..<3).allSatisfy {
@@ -122,25 +128,37 @@ import Testing
     @Test func missingUnderlineReachesEveryStylingPath() throws {
         // Every path that writes run attributes must carry the thick dashed missing underline: the first full
         // restyle, an edit, the size-only and colour-only reapply fast paths, mode changes, and built mode's
-        // size-only path. Covered runs and the typing attributes never get underline keys.
+        // size-only path. Covered runs never get it: they have no underline, or their font's thin attribution
+        // pattern while Colour by Font colours a mix. The typing attributes (font #1's) never get it either.
         let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "a한\nb漢"),
             e = PreviewTextEditor.makeEditor(model: m), v = e.textView, styler = try #require(e.coordinator.styler),
             thickDashed = NSUnderlineStyle([.thick, .patternDash]).rawValue
         func expectMissing(at missing: Set<Int>, _ path: String) {
             let storage = v.textStorage!
+            let attributedFonts = styler.configuration.colourByFont ? styler.configuration.mix?.fonts.count ?? 0 : 0
             for index in 0..<storage.length {
                 let style = storage.attribute(.underlineStyle, at: index, effectiveRange: nil) as? Int,
                     colour = storage.attribute(.underlineColor, at: index, effectiveRange: nil) as? NSColor,
-                    fill = storage.attribute(.backgroundColor, at: index, effectiveRange: nil) as? NSColor
+                    fill = storage.attribute(.backgroundColor, at: index, effectiveRange: nil) as? NSColor,
+                    foreground = storage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor
                 if missing.contains(index) {
                     #expect(style == thickDashed, "\(path), index \(index)")
                     #expect(colour == MixPalette.missingUnderline, "\(path), index \(index)")
                     #expect(fill == MixPalette.missingBackground, "\(path), index \(index)")
+                } else if let font = (0..<attributedFonts).first(where: {
+                    MixPalette.colour(forMaterialAt: $0) == foreground
+                }) {
+                    let token = MixPalette.attributionToken(forMaterialAt: font)
+                    #expect(style == token.underlineStyle.rawValue && style != thickDashed, "\(path), index \(index)")
+                    #expect(colour == foreground && fill == nil, "\(path), index \(index)")
                 } else {
                     #expect(style == nil && colour == nil && fill == nil, "\(path), index \(index)")
                 }
             }
-            #expect(v.typingAttributes[.underlineStyle] == nil && v.typingAttributes[.underlineColor] == nil, "\(path)")
+            let typing = v.typingAttributes[.underlineStyle] as? Int
+            #expect(typing != thickDashed, "\(path)")
+            let firstPattern = MixPalette.attributionToken(forMaterialAt: 0).underlineStyle.rawValue
+            #expect(typing == (attributedFonts > 0 ? firstPattern : nil), "\(path)")
         }
         expectMissing(at: [1], "full restyle")
         v.insertText("한", replacementRange: NSRange(location: 3, length: 0))  // "a한\n한b漢"

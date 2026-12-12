@@ -65,6 +65,7 @@ private struct MissingNoteCacheKey: Equatable {
     public var builtFont: BuiltFontPreview?
     public var previewPointSize: Int { didSet { if oldValue != previewPointSize { schedulePreferenceSave() } } }
     public var colourByFont: Bool { didSet { if oldValue != colourByFont { schedulePreferenceSave() } } }
+    public internal(set) var previewCaretAttribution: PreviewCaretAttribution?
     public private(set) var launchPhase: LaunchPhase = .starting
     public private(set) var engineStatus: EngineStatus = .unknown
     public private(set) var increaseContrast: Bool
