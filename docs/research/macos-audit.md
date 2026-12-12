@@ -1867,7 +1867,7 @@ Docs: https://developer.apple.com/documentation/bundleresources/information-prop
 - **Evidence:** work/critic/b_migrate/m.py (offscreen). The catalog holds Georgia, Arial and Songti from this Mac, and the forge_last.json is the Windows-shaped file the app itself writes (materials georgia.ttf + simsun.ttc, names_edited.output=True). Output:
   rows after restore: []
   Georgia on this Mac: [('/System/Library/Fonts/Supplemental/Georgia.ttf', 0)]
-  output: 'C:\\Users\\kcice\\Documents\\Georgia SimSun-Regular.ttf' | Path.is_absolute: False | parent: '.'
+  output: 'C:\\Users\\<user>\\Documents\\Georgia SimSun-Regular.ttf' | Path.is_absolute: False | parent: '.'
   family: Forged
   extra_dir D:/Fonts -> is_absolute False is_dir False resolves to <cwd>/D:/Fonts
 - **Recommendation:** Tell the user not to copy the Windows config folder: catalog.json and settings.json are worthless on a Mac, and only the last recipe has value. In code: (a) store a portable identity next to the path, {path, index, postscript_name, family, style, glyph_count or cmap hash}. On restore, fall back to that identity when the path is missing, and report 'N fonts could not be found: …' instead of dropping them silently. This also fixes CATALOG-7 and ENGINE-8. (b) Validate on load: reset output_path and drop extra_dirs that are not absolute on this OS or that contain a drive letter or backslashes. (c) Add Export/Import Recipe… with a small JSON document type (e.g. .fontrecipe). It gives the Mac a native document for Open Recent, and the same recipe works on both Windows and macOS.
