@@ -1346,6 +1346,49 @@ struct CatalogStoreTests {
         #expect(result.issues.contains(FontDiscovery.discoveryFailure(b.path, status: -1, errno: ENOENT)))
     }
 
+    @Test func recoveryDoesNotProbeEveryUnrelatedFontForEachSurvivor() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let unrelated = try f.stub("Unrelated.ttf")
+        let originals = try (0..<8).map { try f.stub("File\($0).ttf") }
+        let links = originals.map { f.root.appendingPathComponent($0.lastPathComponent) }
+        for (link, file) in zip(links, originals) {
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        }
+        f.registry.files = links.map { .init(path: $0.path, postscriptNames: []) }
+        let store = await f.store()
+        let counter = StoreStatCounter()
+        await store.setStatPath { counter.stat($0) }
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        let before = counter.count(for: unrelated.path)
+        for link in links { try FileManager.default.removeItem(at: link) }
+        await f.engine.release()
+        let result = try await pending.value
+        #expect(Set(result.faces.map(\.path)) == Set((originals + [unrelated]).map(\.path)))
+        #expect(counter.count(for: unrelated.path) - before <= 2)
+    }
+
+    @Test func retargetedWalkedWinnerRemainsTrackedUnderItsNewIdentity() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let original = try f.stub("Original.ttf", in: f.root), b = try f.stub("B.ttf")
+        let link = f.fonts.appendingPathComponent("A.ttf")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.first?.contains(link.path) == true }
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: b)
+        await f.engine.release()
+        let result = try await pending.value
+        #expect(result.faces.map(\.path) == [b.path] && result.issues.isEmpty)
+        try FileManager.default.removeItem(at: link)
+        let other = try f.stub("Other.ttf")
+        let current = try await store.noteInstalled(other)
+        #expect(current.issues == [FontDiscovery.discoveryFailure(link.path, status: -1, errno: ENOENT)])
+    }
+
     @Test func recoveredWalkedAliasIsCheckedAgainAfterTheIssueClears() async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let a = try f.stub("A.ttf"), b = f.fonts.appendingPathComponent("B.ttf")
@@ -1356,6 +1399,10 @@ struct CatalogStoreTests {
         let missing = FontDiscovery.discoveryFailure(b.path, status: -1, errno: ENOENT)
         try FileManager.default.removeItem(at: b)
         #expect(try await store.noteInstalled(other).issues == [missing])
+        _ = try f.stub("B.ttf")
+        let changed = try await store.noteInstalled(other)
+        #expect(changed.issues == [FontDiscovery.discoveryFailure(b.path, status: -1, errno: EAGAIN)])
+        try FileManager.default.removeItem(at: b)
         try FileManager.default.linkItem(at: a, to: b)
         #expect(try await store.noteInstalled(other).issues.isEmpty)
         try FileManager.default.removeItem(at: b)

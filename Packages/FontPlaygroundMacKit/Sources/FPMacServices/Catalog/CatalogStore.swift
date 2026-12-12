@@ -153,10 +153,17 @@ public actor CatalogStore: FontCataloging {
                 for key in transientIssues.keys where pathRanks[key] != nil && !failedReads.contains(key) {
                     guard !seen.contains(key) else { continue }
                     let path = String(decoding: key, as: UTF8.self)
-                    if registryIdentities[path] == nil, case .regular(let live) = probes.stat(path),
-                        represented.contains(live)
-                    {
+                    guard registryIdentities[path] == nil else { continue }
+                    let outcome = probes.stat(path)
+                    if case .regular(let live) = outcome, represented.contains(live) {
                         aliases[live, default: []].append(path)
+                    } else if case .regular = outcome,
+                        transientIssues[key] == FontDiscovery.discoveryFailure(path, status: -1, errno: EEXIST)
+                    {
+                        // A successful stat cannot resolve a conflicting spelling.
+                        continue
+                    } else {
+                        reportChange(path, outcome: outcome)
                     }
                 }
                 for index in files.indices {
@@ -759,7 +766,6 @@ public actor CatalogStore: FontCataloging {
         let ranked = working.pathRanks.sorted(by: { $0.value < $1.value })
         func currentGroups() -> [DiscoveredFileStamp.Identity: [String]] {
             var groups: [DiscoveredFileStamp.Identity: [String]] = [:]
-            let represented = Set(working.records.map(\.stamp.identity))
             for (key, _) in ranked {
                 let candidate = String(decoding: key, as: UTF8.self)
                 if path?.utf8.elementsEqual(candidate.utf8) == true { continue }
@@ -769,9 +775,9 @@ public actor CatalogStore: FontCataloging {
                     continue
                 }
                 guard stamp.identity == identity || affected.contains(stamp.identity) else {
-                    if known.contains(key) && !represented.contains(stamp.identity) {
-                        working.reportChange(candidate, outcome: outcome)
-                    }
+                    // Keep a retargeted winner in reconciliation even when
+                    // the destination is already represented by another file.
+                    if known.contains(key) { working.reportChange(candidate, outcome: outcome) }
                     continue
                 }
                 groups[stamp.identity, default: []].append(candidate)
@@ -779,15 +785,24 @@ public actor CatalogStore: FontCataloging {
             return groups
         }
         var groups = currentGroups()
+        var groupsMayHaveChanged = false
         var reserved = Set(working.files.map(\.path)).subtracting(paths)
         if identity != nil, let path { reserved.insert(path) }
         var result = BatchResult(files: [])
         var unsupported: [DiscoveredFile] = []
         recovery: for old in removed where old.stamp.identity != identity {
             var tried = Set<Data>()
-            while let choices = groups[old.stamp.identity],
-                let spelling = choices.first(where: { !tried.contains(Data($0.utf8)) })
-            {
+            while true {
+                guard let choices = groups[old.stamp.identity],
+                    let spelling = choices.first(where: { !tried.contains(Data($0.utf8)) })
+                else {
+                    // A later survivor can move during a helper call. Look
+                    // for a new spelling only if its known paths ran out.
+                    guard groupsMayHaveChanged else { break }
+                    groups = currentGroups()
+                    groupsMayHaveChanged = false
+                    continue
+                }
                 tried.insert(Data(spelling.utf8))
                 let outcome = probes.stat(spelling)
                 guard case .regular(let stamp) = outcome, stamp.identity == old.stamp.identity else {
@@ -834,9 +849,9 @@ public actor CatalogStore: FontCataloging {
                 let scanned = try await scan(survivor)
                 guard !Task.isCancelled else { return Recovery() }
                 probes.invalidate()
-                // A later survivor can move to a different known spelling
-                // while the helper runs. Keep the order but refresh membership.
-                groups = currentGroups()
+                // Revalidate the next choice on demand. A successful scan
+                // need not stat every unrelated file in the catalog.
+                groupsMayHaveChanged = true
                 let live = probes.stat(spelling)
                 guard case .regular(let current) = live, current == stamp else {
                     // The helper read an unstable target. Try the next link, never cache
@@ -875,6 +890,7 @@ public actor CatalogStore: FontCataloging {
         for file in unsupported { working.skipUnsupported(file) }
         working.files.append(contentsOf: result.files)
         merge(result)
+        if groupsMayHaveChanged && identity != nil { groups = currentGroups() }
         recoveryResult.spellings = identity.flatMap { groups[$0] } ?? []
         return recoveryResult
     }
