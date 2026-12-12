@@ -3,9 +3,9 @@ import FPEngineClient
 import Foundation
 
 extension FontCataloging {
-    public func noteInstalled(_ fileURL: URL, replacing previous: URL?) async throws -> CatalogSnapshot {
-        if let previous, !previous.path.utf8.elementsEqual(fileURL.path.utf8) {
-            _ = await noteRemoved(previous)
+    public func noteInstalled(_ fileURL: URL, replacing previous: [URL]) async throws -> CatalogSnapshot {
+        for old in previous where !old.path.utf8.elementsEqual(fileURL.path.utf8) {
+            _ = await noteRemoved(old)
         }
         return try await noteInstalled(fileURL)
     }
@@ -709,7 +709,11 @@ public actor CatalogStore: FontCataloging {
                 switch FontDiscovery.probeFormat(spelling) {
                 case .sfnt: break
                 case .other:
-                    unsupported.append(survivor)
+                    if path == nil {
+                        working.skipUnsupported(survivor)
+                    } else {
+                        unsupported.append(survivor)
+                    }
                     continue recovery
                 case .unreadable(let code):
                     working.reportChange(spelling, outcome: .failed(status: -1, errno: code))
@@ -791,9 +795,9 @@ public actor CatalogStore: FontCataloging {
         if activeNoteID == id { active?.cancel() }
     }
     public func noteInstalled(_ fileURL: URL) async throws -> CatalogSnapshot {
-        try await noteInstalled(fileURL, replacing: nil)
+        try await noteInstalled(fileURL, replacing: [])
     }
-    public func noteInstalled(_ fileURL: URL, replacing previous: URL?) async throws -> CatalogSnapshot {
+    public func noteInstalled(_ fileURL: URL, replacing previous: [URL]) async throws -> CatalogSnapshot {
         let result: Result<CatalogSnapshot, any Error>? = await serializedNote { store in
             do { return .success(try await store.applyInstall(fileURL, replacing: previous)) } catch {
                 return .failure(error)
@@ -813,7 +817,46 @@ public actor CatalogStore: FontCataloging {
                 files: [file], errors: [file.path: .init(code: "helper_failed", message: String(describing: error))])
         }
     }
-    private func applyInstall(_ fileURL: URL, replacing previous: URL?) async throws -> CatalogSnapshot {
+    // F13: CoreText and the installer can spell a directory differently.
+    // Retire only names for the same directory entry, never unrelated hard links.
+    private func retiredSpellings(_ urls: [URL], using probes: PathStatCache) -> Set<Data> {
+        guard !urls.isEmpty else { return [] }
+        var known: [Data: DiscoveredFileStamp.Identity] = [:]
+        for file in working.records {
+            for spelling in file.orderedPaths { known[Data(spelling.utf8)] = file.stamp.identity }
+        }
+        var result: Set<Data> = []
+        for url in urls {
+            let path = url.standardized.path(percentEncoded: false)
+            let key = Data(path.utf8)
+            result.insert(key)
+            let name = (path as NSString).lastPathComponent
+            guard case .directory(let parent) = probes.stat((path as NSString).deletingLastPathComponent) else {
+                continue
+            }
+            let oldID = working.registryIdentities[path]?.identity ?? known[key]
+            for (candidate, identity) in known where candidate != key {
+                if let oldID, oldID != identity { continue }
+                let alias = String(decoding: candidate, as: UTF8.self) as NSString
+                guard alias.lastPathComponent == name,
+                    case .directory(let folder) = probes.stat(alias.deletingLastPathComponent),
+                    folder.identity == parent.identity
+                else { continue }
+                result.insert(candidate)
+            }
+        }
+        return result
+    }
+    private func clearRetiredIssues(_ keys: Set<Data>, using probes: PathStatCache) {
+        for key in keys {
+            let path = String(decoding: key, as: UTF8.self)
+            guard case .failed(_, ENOENT) = probes.stat(path) else { continue }
+            working.transientIssues.removeValue(forKey: key)
+            working.registryIssues.removeValue(forKey: key)
+            working.clearUnsupported(path)
+        }
+    }
+    private func applyInstall(_ fileURL: URL, replacing previous: [URL]) async throws -> CatalogSnapshot {
         let path = fileURL.standardized.path(percentEncoded: false)
         let probes = PathStatCache(statPath: statPath)
         if cache == nil {
@@ -844,6 +887,7 @@ public actor CatalogStore: FontCataloging {
         }
         // Discovery may retain a registry symlink instead of this path. Follow it again: a
         // symlink follows a replacement, whereas a hard link can still name the old file.
+        let retired = retiredSpellings(previous, using: probes)
         let replaced = working.records.filter { old in
             old.stamp.identity == stamp.identity || old.path == path || probes.stat(old.path).stamp != old.stamp
         }
@@ -866,19 +910,9 @@ public actor CatalogStore: FontCataloging {
         }
         await revalidateWinners(using: probes, scan: scanForNote)
         try Task.checkCancellation()
-        // Only the installer knows which missing path was deliberately trashed.
-        // Never suppress an access failure or an unrelated missing file.
-        let retired = (previous?.standardized.path(percentEncoded: false)).flatMap { old -> String? in
-            guard !old.utf8.elementsEqual(path.utf8), case .failed(_, ENOENT) = probes.stat(old) else { return nil }
-            return old
-        }
-        working.refreshIdentities(using: probes.stat, removing: retired)
+        working.refreshIdentities(using: probes.stat)
         working.reconcileRegistrations(using: probes)
-        if let retired {
-            working.transientIssues.removeValue(forKey: Data(retired.utf8))
-            working.registryIssues.removeValue(forKey: Data(retired.utf8))
-            working.clearUnsupported(retired)
-        }
+        clearRetiredIssues(retired, using: probes)
         publish(buildSnapshot(complete: true, activity: .idle))
         if cache?.isDirty == true { saveCache() }
         return snapshot
@@ -888,6 +922,7 @@ public actor CatalogStore: FontCataloging {
     }
     private func applyRemoval(_ fileURL: URL) async -> CatalogSnapshot {
         let probes = PathStatCache(statPath: statPath)
+        let retired = retiredSpellings([fileURL], using: probes)
         let path = fileURL.standardized.path(percentEncoded: false), identity = probes.stat(path).stamp?.identity
         // A rename can displace another winner at the same time. Recover all
         // affected identities together so a stale path never reserves a live one.
@@ -909,6 +944,7 @@ public actor CatalogStore: FontCataloging {
         guard !shuttingDown, !Task.isCancelled else { return snapshot }
         working.refreshIdentities(using: probes.stat, removing: path)
         working.reconcileRegistrations(using: probes)
+        clearRetiredIssues(retired, using: probes)
         publish(buildSnapshot(complete: snapshot.isComplete, activity: .idle))
         if cache?.isDirty == true { saveCache() }
         return snapshot

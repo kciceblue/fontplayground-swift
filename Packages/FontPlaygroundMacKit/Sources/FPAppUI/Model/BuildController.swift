@@ -134,17 +134,19 @@ import Observation
         guard current(id), let result, let app else { return }
         enter(.installing)
         let report = result.report
+        var retired: [URL] = []
         do {
-            let font = try await app.services.installer.install(
+            let change = try await app.services.installer.installForCatalog(
                 result.url,
                 expecting: .init(
                     family: report.familyName, style: report.styleName,
                     postscriptName: report.postscriptName, fullName: report.fullName), confirmed: confirmed)
             guard current(id) else { return }
+            retired = change.retired
+            if let failure = change.removalFailure { throw failure }
+            let font = change.font
             let previous = installed
             installed = .init(font: font, resultID: result.id)
-            var retired: URL?
-            if case .replaceOurs(let old) = confirmed { retired = old.fileURL }
             await noteInstalled(font, id: id, replacing: retired)
             guard current(id) else { return }
             if let previous, previous.font.fullName.caseInsensitiveCompare(font.fullName) != .orderedSame {
@@ -159,11 +161,11 @@ import Observation
         } catch InstallError.previousCopyNotRemoved(let new, let old, let message) {
             guard current(id) else { return }
             installed = .init(font: new, resultID: result.id); pendingRemoval = old
-            await noteInstalled(new, id: id)
+            await noteInstalled(new, id: id, replacing: retired)
             if current(id) { fail(BuildText.replaceError(new.fullName, old.fullName, message)) }
         } catch { if current(id) { fail(BuildText.installError(error.localizedDescription)) } }
     }
-    private func noteInstalled(_ font: InstalledFont, id: UUID, replacing previous: URL? = nil) async {
+    private func noteInstalled(_ font: InstalledFont, id: UUID, replacing previous: [URL]) async {
         guard let app else { return }
         do { _ = try await app.services.catalog.noteInstalled(font.fileURL, replacing: previous) } catch {
             // Installation succeeded; expose the incremental scan failure without pretending the copy failed.

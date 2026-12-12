@@ -673,11 +673,47 @@ struct CatalogStoreTests {
         _ = try await store.refresh(.full)
         let new = try f.stub("New.ttf")
         for url in [a, other] { try FileManager.default.removeItem(at: url) }
-        let updated = try await store.noteInstalled(new, replacing: a)
+        let updated = try await store.noteInstalled(new, replacing: [a])
         #expect(updated.faces.map(\.path) == [new.path])
         #expect(updated.issues == [FontDiscovery.discoveryFailure(other.path, status: -1, errno: ENOENT)])
         let repeated = try await store.noteInstalled(new)
         #expect(repeated.issues == updated.issues)
+    }
+
+    @Test func installationRetiresEveryConfirmedCopyAndItsDirectoryAliases() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        let folder = f.root.appendingPathComponent("Linked")
+        try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: f.fonts)
+        f.registry.files = [a, b].map {
+            .init(path: folder.appendingPathComponent($0.lastPathComponent).path, postscriptNames: [])
+        }
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        let new = try f.stub("New.ttf")
+        for file in [a, b] { try FileManager.default.removeItem(at: file) }
+        let snapshot = try await store.noteInstalled(new, replacing: [a, b])
+        #expect(snapshot.faces.map(\.path) == [new.path] && snapshot.issues.isEmpty)
+        #expect(try await store.noteInstalled(new).issues.isEmpty)
+    }
+
+    @Test func cancelledRecoveryPreservesAConfirmedFormatSkip() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = try f.stub("B.ttf")
+        f.registry.files = [a, b].map { .init(path: $0.path, postscriptNames: []) }
+        let store = await f.store()
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.full) }
+        try await eventually { await f.engine.calls.count == 1 }
+        try Data("unsupported".utf8).write(to: a)
+        try Data([0, 1, 0, 0, 3]).write(to: b)
+        await f.engine.blockScan(1)
+        try await eventually { await f.engine.calls.last == [b.path] }
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        let snapshot = await store.currentSnapshot()
+        #expect(snapshot.issues.contains(.skipped(path: a.path, reason: .unsupportedFormat)))
+        #expect(snapshot.counts.skippedFiles == 1)
     }
 
     @Test func cancellationRetiresSecondaryLinksFromDeselectedFolders() async throws {

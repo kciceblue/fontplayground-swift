@@ -128,8 +128,28 @@ public protocol FontInstalling: Sendable {
         -> InstalledFont
     func uninstall(_ font: InstalledFont) async throws -> UninstallOutcome
     func installedFonts() async throws -> [InstalledFont]
+    func installForCatalog(_ source: URL, expecting query: InstallQuery, confirmed: InstallConflict?) async throws
+        -> FontInstallation
+}
+public struct FontInstallation: Sendable {
+    public let font: InstalledFont
+    public let retired: [URL]
+    public let removalFailure: InstallError?
+    public init(font: InstalledFont, retired: [URL], removalFailure: InstallError? = nil) {
+        self.font = font; self.retired = retired; self.removalFailure = removalFailure
+    }
 }
 extension FontInstalling {
+    public func installForCatalog(_ source: URL, expecting query: InstallQuery, confirmed: InstallConflict?)
+        async throws
+        -> FontInstallation
+    {
+        let font = try await install(source, expecting: query, confirmed: confirmed)
+        if case .replaceOurs(let old) = confirmed, !old.fileURL.path.utf8.elementsEqual(font.fileURL.path.utf8) {
+            return .init(font: font, retired: [old.fileURL])
+        }
+        return .init(font: font, retired: [])
+    }
     public func install(_ source: URL, expecting query: InstallQuery) async throws -> InstalledFont {
         try await install(source, expecting: query, confirmed: nil)
     }

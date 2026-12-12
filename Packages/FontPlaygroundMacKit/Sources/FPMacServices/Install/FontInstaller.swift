@@ -118,6 +118,13 @@ public actor FontInstaller: FontInstalling {
     public func install(_ source: URL, expecting query: InstallQuery, confirmed: InstallConflict?) throws
         -> InstalledFont
     {
+        let change = try installForCatalog(source, expecting: query, confirmed: confirmed)
+        if let failure = change.removalFailure { throw failure }
+        return change.font
+    }
+    public func installForCatalog(_ source: URL, expecting query: InstallQuery, confirmed: InstallConflict?) throws
+        -> FontInstallation
+    {
         var manifest = try readManifest()
         try validateQuery(query)
         do { try sweepStaging() } catch { throw mapped(error, operation: "stage") }
@@ -126,7 +133,7 @@ public actor FontInstaller: FontInstalling {
             current.style == query.style, current.fullName == query.fullName,
             current.postscriptName == query.postscriptName
         {
-            return current
+            return FontInstallation(font: current, retired: [])
         }
         let conflict = try conflict(for: query, manifest: manifest)
         switch conflict {
@@ -174,13 +181,17 @@ public actor FontInstaller: FontInstalling {
             throw error
         }
         var firstFailure: (InstalledFont, String)?
+        var retired: [URL] = []
         if case .replaceOurs = conflict {
             for entry in manifest.fonts where entry.fileName != placed.lastPathComponent {
                 guard let previous = entry.font(in: fontsFolder),
                     SystemFontNameSource.fold(previous.fullName) == SystemFontNameSource.fold(query.fullName),
                     ours(previous.fileURL.path, manifest: manifest) != nil
                 else { continue }
-                do { _ = try trash.moveToTrash(previous.fileURL) } catch {
+                do {
+                    _ = try trash.moveToTrash(previous.fileURL)
+                    retired.append(previous.fileURL)
+                } catch {
                     if firstFailure == nil { firstFailure = (previous, error.localizedDescription) }
                 }
             }
@@ -193,10 +204,11 @@ public actor FontInstaller: FontInstalling {
             logger.error("Could not prune the installed-font manifest: \(error.localizedDescription, privacy: .public)")
         }
         index.invalidate()
-        if let failure = firstFailure {
-            throw InstallError.previousCopyNotRemoved(installed: font, previous: failure.0, message: failure.1)
-        }
-        return font
+        return FontInstallation(
+            font: font, retired: retired,
+            removalFailure: firstFailure.map {
+                .previousCopyNotRemoved(installed: font, previous: $0.0, message: $0.1)
+            })
     }
     public func uninstall(_ font: InstalledFont) throws -> UninstallOutcome {
         var manifest = try readManifest()
