@@ -337,17 +337,24 @@ def sync_bounds_from_headers(font: TTFont) -> None:
 def _raw_simple_glyph_bounds(data: bytes, n_contours: int) -> tuple[int, int, int, int, int]:
     """Decode raw simple-glyph deltas to compute exact (xMin, yMin, xMax, yMax, nPoints) without expanding."""
     end_pts_end = 10 + 2 * n_contours
+    if len(data) < end_pts_end + 2:
+        raise TTLibError("truncated glyph contour data")
     n_points = _UINT16_BE.unpack_from(data, end_pts_end - 2)[0] + 1
     instr_len = _UINT16_BE.unpack_from(data, end_pts_end)[0]
     pos = end_pts_end + 2 + instr_len
 
     runs: list[tuple[int, int]] = []
     x_data_len = 0
+    y_data_len = 0
     j = 0
     while j < n_points:
+        if pos >= len(data):
+            raise TTLibError("truncated glyph flags")
         flag = data[pos]
         pos += 1
         if flag & flagRepeat:
+            if pos >= len(data):
+                raise TTLibError("truncated glyph flag repeat")
             repeat = data[pos] + 1
             pos += 1
         else:
@@ -356,9 +363,17 @@ def _raw_simple_glyph_bounds(data: bytes, n_contours: int) -> tuple[int, int, in
             x_data_len += repeat
         elif not (flag & flagXsame):
             x_data_len += 2 * repeat
+        if flag & flagYShort:
+            y_data_len += repeat
+        elif not (flag & flagYsame):
+            y_data_len += 2 * repeat
         runs.append((flag, repeat))
         j += repeat
-    assert j == n_points, "bad glyph flags"
+    if j != n_points:
+        raise TTLibError("bad glyph flags")
+    # A short slice silently produces a smaller sum for repeated deltas.
+    if pos + x_data_len + y_data_len > len(data):
+        raise TTLibError("truncated glyph coordinate data")
 
     unpack_h = _INT16_BE.unpack_from
     x_pos = pos
@@ -581,9 +596,7 @@ def _temporary_glyph_coordinates(
     finally:
         visiting.remove(name)
 
-    result = (all_coords, False)
-    coords_cache[name] = result
-    return result
+    return all_coords, False
 
 
 def repair_bounds_and_maxp(font: TTFont) -> None:
@@ -608,7 +621,6 @@ def repair_bounds_and_maxp(font: TTFont) -> None:
     # where kind is 0 (empty), 1 (simple), or -1 (composite).
     resolved: dict[str, tuple[int, tuple[int, int, int, int] | None, int, int, int, int]] = {}
     components_by_name: dict[str, list[GlyphComponent]] = {}
-    coords_cache: dict[str, tuple[GlyphCoordinates, bool]] = {}
     visiting: set[str] = set()
 
     def resolve(name: str) -> tuple[int, tuple[int, int, int, int] | None, int, int, int, int]:
@@ -622,6 +634,8 @@ def repair_bounds_and_maxp(font: TTFont) -> None:
         data = getattr(g, "data", None)
         if data is not None:
             if len(data) < 10:
+                if data:
+                    raise TTLibError(f"truncated glyph header for '{name}'")
                 info = (0, None, 0, 0, 0, 0)
                 resolved[name] = info
                 return info
@@ -669,6 +683,8 @@ def repair_bounds_and_maxp(font: TTFont) -> None:
                     continue
                 comp_points += c_pts
                 comp_contours += c_cnts
+                if comp_points > _MAX_COMPOSITE_POINTS or comp_contours > 65535:
+                    raise TTLibError(f"composite glyph '{name}' exceeds maxp limits")
                 if c_kind < 0:
                     depth = 1 + c_depth
                     if depth > comp_depth:
@@ -702,13 +718,9 @@ def repair_bounds_and_maxp(font: TTFont) -> None:
                 if not has_comp_bounds:
                     gx_min = gy_min = gx_max = gy_max = 0
             else:
-                # Re-enter via _temporary_glyph_coordinates with visiting excluding `name` so it doesn't trip
-                # its own cycle guard while still guarding recursive component references.
-                visiting.remove(name)
-                try:
-                    coords, _ = _temporary_glyph_coordinates(name, glyf, components_by_name, coords_cache, visiting)
-                finally:
-                    visiting.add(name)
+                # Cache simple components only for this outline. Flattened coordinates can dwarf
+                # the original font when many transformed glyphs share the same base.
+                coords, _ = _temporary_glyph_coordinates(name, glyf, components_by_name, {}, set())
                 gx_min, gy_min, gx_max, gy_max = coords.calcIntBounds()
         finally:
             visiting.remove(name)

@@ -631,6 +631,41 @@ def test_repair_bounds_and_maxp_transformed_point_matched_nested_and_empty_compo
     assert _maxp_snapshot(out)["maxComponentDepth"] == 2
 
 
+def test_repair_rejects_truncated_repeated_deltas(tmp_path: Path) -> None:
+    import struct
+
+    source = build_font(tmp_path / "truncated.ttf", "Truncated", "Regular", cps("a"))
+    with TTFont(source, recalcBBoxes=False) as font:
+        glyph = font["glyf"].glyphs[glyph_name(ord("a"))]
+        # Four points, repeated short positive y deltas. Only two of the four bytes are present.
+        glyph.data = struct.pack(">hhhhhHH", 1, 0, 0, 0, 4, 3, 0) + bytes([0x3D, 3, 1, 1])
+        with pytest.raises(TTLibError, match="truncated glyph coordinate"):
+            repair_bounds_and_maxp(font)
+
+
+def test_repair_scopes_temporary_coordinates_to_one_outline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fpengine import prepare as preparation
+
+    source = build_font(
+        tmp_path / "shared.ttf", "Shared", "Regular", cps("a"), composites={i: 97 for i in range(98, 198)}
+    )
+    original = preparation._temporary_glyph_coordinates
+    roots = []
+
+    def observe(name, glyf, components, cache, visiting):
+        if not visiting:
+            roots.append(name)
+            assert not cache
+        return original(name, glyf, components, cache, visiting)
+
+    monkeypatch.setattr(preparation, "_temporary_glyph_coordinates", observe)
+    with TTFont(source, recalcBBoxes=False) as font:
+        for cp in range(98, 198):
+            font["glyf"][glyph_name(cp)].components[0].transform = ((0.5, 0), (0, 0.5))
+        repair_bounds_and_maxp(font)
+        assert len(roots) == 100
+
+
 def test_repair_bounds_and_maxp_guards_recursive_component_cycle(tmp_path: Path) -> None:
     source = build_font(
         tmp_path / "cycle.ttf",
