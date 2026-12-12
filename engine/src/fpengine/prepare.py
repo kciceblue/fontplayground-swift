@@ -352,7 +352,9 @@ def subset_font(font: TTFont, codepoints, *, layout_features: Sequence[str] | No
     if cff is not None:
         cff.prune_post_subset = _desubroutinize_cff_only
     name = font["name"] if "name" in font else None
-    if name is not None:
+    # The normal visitor drops unreferenced custom records, which can otherwise overflow the
+    # prepared part's 16-bit name offsets when overlapping source strings are serialized.
+    if name is not None and all(record.nameID < 256 for record in name.names):
         name.prune_post_subset = _keep_name_table
     try:
         s.subset(font)

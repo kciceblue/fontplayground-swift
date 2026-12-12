@@ -503,6 +503,30 @@ def test_drop_duplicate_notdefs_preserves_referenced_notdefs(tmp_path: Path) -> 
         font.save(str(tmp_path / "ref_notdefs_out.ttf"))
 
 
+def test_pruning_keeps_substitution_outputs_and_removes_orphan_outlines(tmp_path: Path) -> None:
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+
+    order = [".notdef", "uni0061", ".notdef.alt", "missing", "orphan"]
+    path = _build_custom_rect_font(
+        tmp_path / "reachable.ttf",
+        "Reachable",
+        dict.fromkeys(order, (50, 0, 150, 700)),
+        {ord("a"): "uni0061"},
+        {g: (5000 if g == "orphan" else 200, 50) for g in order},
+    )
+    with TTFont(path) as font:
+        addOpenTypeFeaturesFromString(font, "feature liga { sub uni0061 by .notdef.alt; } liga;")
+        M.drop_duplicate_notdefs(font)
+        assert font.getGlyphOrder() == order[:3]
+        assert font["GSUB"].table.LookupList.Lookup[0].SubTable[0].mapping == {"uni0061": ".notdef.alt"}
+    with TTFont(path) as font:
+        M.drop_duplicate_notdefs(font)
+        assert font.getGlyphOrder() == order[:2]
+        assert set(font["hmtx"].metrics) == set(order[:2])
+        sync_bounds_from_headers(font)
+        assert font["hhea"].advanceWidthMax == 200
+
+
 def test_finish_falls_back_to_final_subset_on_narrower_codepoints(tmp_path: Path) -> None:
     src = build_font(tmp_path / "narrow.ttf", "Narrow", "Regular", cps("ab"))
     (face,) = read_faces(src)

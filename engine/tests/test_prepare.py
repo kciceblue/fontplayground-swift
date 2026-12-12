@@ -991,6 +991,16 @@ def test_scale_font_avoids_visitor_and_coord_getitem_on_prepared_ttf(tmp_path, m
         assert list(font["glyf"]["uni0061"].coordinates.array) == [24.0, 0.0, 122.0, 0.0, 122.0, 342.0, 24.0, 342.0]
 
 
+def test_subset_discards_oversized_unreferenced_custom_names(tmp_path):
+    src = build_font(tmp_path / "names.ttf", "Names", "Regular", cps("ab"))
+    with TTFont(src) as font:
+        for name_id in range(256, 260):
+            font["name"].setName(str(name_id) + "x" * 12000, name_id, 3, 1, 0x409)
+        subset_font(font, cps("a"))
+        assert all(record.nameID < 256 for record in font["name"].names)
+        font.save(tmp_path / "part.ttf")
+
+
 def test_subset_font_and_final_subset_bypass_name_record_visitor(tmp_path, monkeypatch):
     from fontTools.subset import NameRecordVisitor
 

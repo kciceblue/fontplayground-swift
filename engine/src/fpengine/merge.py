@@ -47,40 +47,33 @@ def final_subset(font: TTFont, codepoints) -> None:
 
 
 def drop_duplicate_notdefs(font: TTFont) -> None:
-    """Drop unreferenced secondary .notdef.* glyphs without running a full post-merge Subsetter pass."""
+    """Prune by reachability, since a material's GID zero can have any name."""
+    if "glyf" not in font or any(tag in font for tag in ("GSUB", "GPOS", "kern")):
+        # Substitutions can produce unmapped glyphs, including a secondary missing glyph.
+        final_subset(font, set(font.getBestCmap() or {}))
+        return
+
     order = font.getGlyphOrder()
-    candidates = {g for g in order[1:] if g.startswith(".notdef.")}
-    if not candidates:
+    reachable = {order[0]}
+    for table in font["cmap"].tables:
+        if table.format == 14:
+            for entries in table.uvsDict.values():
+                reachable.update(name for _, name in entries if name is not None)
+        else:
+            reachable.update(table.cmap.values())
+
+    # An emboldened composite can lose its last reference to a component after preparation.
+    glyf = font["glyf"]
+    pending = list(reachable)
+    while pending:
+        for component in glyf.glyphs[pending.pop()].getComponentNames(glyf):
+            if component not in reachable:
+                reachable.add(component)
+                pending.append(component)
+    drop = set(order) - reachable
+    if not drop:
         return
 
-    if "cmap" in font:
-        for table in font["cmap"].tables:
-            if table.format == 14:
-                for entries in table.uvsDict.values():
-                    for _, glyph_name in entries:
-                        if glyph_name is not None:
-                            candidates.discard(glyph_name)
-            else:
-                candidates.difference_update(table.cmap.values())
-    if not candidates:
-        return
-
-    if "glyf" in font:
-        glyf = font["glyf"]
-        changed = True
-        while changed and candidates:
-            changed = False
-            for name, glyph in glyf.glyphs.items():
-                if name in candidates:
-                    continue
-                for comp in glyph.getComponentNames(glyf):
-                    if comp in candidates:
-                        candidates.remove(comp)
-                        changed = True
-    if not candidates:
-        return
-
-    drop = candidates
     new_order = [g for g in order if g not in drop]
     surviving = set(new_order)
 
@@ -111,16 +104,12 @@ def drop_duplicate_notdefs(font: TTFont) -> None:
         if hasattr(post, "extraNames") and post.extraNames is not None:
             post.extraNames = [g for g in post.extraNames if g not in drop]
 
-    layout_tags = [tag for tag in ("GDEF", "GSUB", "GPOS", "kern") if tag in font]
-    if layout_tags:
+    if "GDEF" in font:
         s = Subsetter(subset_options())
-        s.glyphs_gsubed = surviving
-        s.glyphs_retained = surviving
+        s.glyphs_gsubed = s.glyphs_retained = s.glyphs = surviving
         s.used_mark_sets = []
-        for tag in layout_tags:
-            s.glyphs = surviving
-            if not font[tag].subset_glyphs(s):
-                del font[tag]
+        if not font["GDEF"].subset_glyphs(s):
+            del font["GDEF"]
 
     font.setGlyphOrder(new_order)
     if "maxp" in font:
