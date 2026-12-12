@@ -1,9 +1,13 @@
+import Dispatch
 import Foundation
 
 /// Pipe owners run on dedicated threads; all shared lifecycle state is under one lock.
 final class HelperRun: @unchecked Sendable {
+    private static let timerQueue = DispatchQueue(label: "fpengine.timers", qos: .userInitiated)
+    private static let cleanupQueue = DispatchQueue(
+        label: "fpengine.cleanup", qos: .userInitiated, attributes: .concurrent)
+
     private let lock = NSLock()
-    private let finished = DispatchGroup()
     private let configuration: EngineConfiguration
     private let command: String
     private let request: Data
@@ -11,7 +15,7 @@ final class HelperRun: @unchecked Sendable {
     private let extraEnvironment: [String: String]
     private let onEvent: @Sendable (DecodedEvent) -> Void
     private let onSkippedEvent: @Sendable () -> Void
-    private let onFinish: @Sendable (Result<EngineHello?, EngineError>, Int) -> Void
+    private let onFinish: @Sendable (Result<EngineHello?, EngineError>, Int, Int) -> Void
     private var process: Process?
     private var started = false
     private var exited = false
@@ -21,6 +25,8 @@ final class HelperRun: @unchecked Sendable {
     private var stderrEOF = false
     private var partialLine = false
     private var completed = false
+    private var finished = false
+    private var finishWaiters: [CheckedContinuation<Void, Never>] = []
     private var terminal = false
     private var hello: EngineHello?
     private var failure: EngineError?
@@ -28,15 +34,17 @@ final class HelperRun: @unchecked Sendable {
     private var timedOut: Duration?
     private var terminating = false
     private var stderr: StderrRing
-    private var deadline: Task<Void, Never>?
-    private var timers: [Task<Void, Never>] = []
+    private var lastActivity: ContinuousClock.Instant = .now
+    private var deadlineTimer: (any DispatchSourceTimer)?
+    private var deadlineTimerCount = 0
+    private var timers: [any DispatchSourceTimer] = []
 
     init(
         configuration: EngineConfiguration, command: String, request: Data, outputDirectory: URL? = nil,
         extraEnvironment: [String: String] = [:],
         onEvent: @escaping @Sendable (DecodedEvent) -> Void,
         onSkippedEvent: @escaping @Sendable () -> Void = {},
-        onFinish: @escaping @Sendable (Result<EngineHello?, EngineError>, Int) -> Void
+        onFinish: @escaping @Sendable (Result<EngineHello?, EngineError>, Int, Int) -> Void
     ) {
         self.configuration = configuration
         self.command = command
@@ -47,7 +55,6 @@ final class HelperRun: @unchecked Sendable {
         self.onSkippedEvent = onSkippedEvent
         self.onFinish = onFinish
         stderr = StderrRing(capacity: configuration.stderrCapacity)
-        finished.enter()
     }
 
     func start() {
@@ -76,7 +83,8 @@ final class HelperRun: @unchecked Sendable {
             process = child
             try child.run()
             configuration.processObserver?(.launched(pid: child.processIdentifier, command: command))
-            resetDeadlineLocked()
+            lastActivity = .now
+            startDeadlineLocked()
             lock.unlock()
         } catch {
             failure = .launchFailed(String(describing: error))
@@ -104,8 +112,17 @@ final class HelperRun: @unchecked Sendable {
             terminateLocked()
         }
         finishIfReady()
-        // NATIVE-7: onTermination must not release the caller before the child and leftovers are gone.
-        finished.wait()
+    }
+
+    func waitUntilFinished() async {
+        await withCheckedContinuation { continuation in
+            let alreadyFinished = lock.withLock {
+                if finished { return true }
+                finishWaiters.append(continuation)
+                return false
+            }
+            if alreadyFinished { continuation.resume() }
+        }
     }
 
     private func thread(_ name: String, _ work: @escaping @Sendable () -> Void) {
@@ -169,7 +186,7 @@ final class HelperRun: @unchecked Sendable {
     private func receive(_ line: Data, decoder: EventDecoder) {
         let ignore = lock.withLock {
             if completed || terminal || cancelled || failure != nil || timedOut != nil { return true }
-            if command == "scan" { resetDeadlineLocked() }
+            if command == "scan" { lastActivity = .now }
             return false
         }
         if ignore { return }
@@ -187,9 +204,10 @@ final class HelperRun: @unchecked Sendable {
                     terminal = true
                     partialLine = false
                     if case .error(let value) = event { failure = .helperFailed(value) }
-                    deadline?.cancel()
+                    deadlineTimer?.cancel()
+                    deadlineTimer = nil
                     timers.append(
-                        after(configuration.timeouts.terminationGrace) { [weak self] in
+                        scheduleTimerLocked(after: configuration.timeouts.terminationGrace) { [weak self] in
                             self?.lock.withLock { self?.terminateLocked() }
                         })
                 default: break
@@ -218,24 +236,48 @@ final class HelperRun: @unchecked Sendable {
             }
             configuration.processObserver?(.exited(pid: child.processIdentifier, exitCode: exitCode, signal: signal))
             exited = true
-            timers.append(after(.seconds(1)) { [weak self] in self?.finishIfReady(force: true) })
+            timers.append(
+                scheduleTimerLocked(after: .seconds(1)) { [weak self] in
+                    self?.finishIfReady(force: true)
+                })
         }
         finishIfReady()
     }
 
-    private func resetDeadlineLocked() {
-        deadline?.cancel()
+    private func startDeadlineLocked() {
+        deadlineTimer?.cancel()
         let duration =
             command == "scan"
             ? configuration.timeouts.scanIdle
             : command == "hello" ? configuration.timeouts.hello : configuration.timeouts.forge
-        deadline = after(duration) { [weak self] in
-            guard let self else { return }
-            lock.withLock {
-                guard !completed, !terminal, !cancelled else { return }
-                timedOut = duration
-                terminateLocked()
+        deadlineTimerCount += 1
+        let timer = DispatchSource.makeTimerSource(queue: Self.timerQueue)
+        timer.setEventHandler { [weak self] in
+            self?.handleDeadlineFired(duration: duration)
+        }
+        timer.schedule(deadline: .now() + Self.dispatchInterval(duration), leeway: .milliseconds(5))
+        timer.resume()
+        deadlineTimer = timer
+    }
+
+    private func handleDeadlineFired(duration: Duration) {
+        lock.withLock {
+            guard !completed, !terminal, !cancelled, deadlineTimer != nil else { return }
+            if command == "scan" {
+                let elapsed = lastActivity.duration(to: .now)
+                if elapsed < duration {
+                    let remaining = duration - elapsed
+                    deadlineTimer?.schedule(
+                        deadline: .now() + Self.dispatchInterval(remaining),
+                        leeway: .milliseconds(5)
+                    )
+                    return
+                }
             }
+            timedOut = duration
+            deadlineTimer?.cancel()
+            deadlineTimer = nil
+            terminateLocked()
         }
     }
 
@@ -244,7 +286,7 @@ final class HelperRun: @unchecked Sendable {
         terminating = true
         Signals.send(Signals.terminate, to: process.processIdentifier)
         timers.append(
-            after(configuration.timeouts.terminationGrace) { [weak self] in
+            scheduleTimerLocked(after: configuration.timeouts.terminationGrace) { [weak self] in
                 guard let self else { return }
                 lock.withLock {
                     if !exited, let process = self.process {
@@ -254,20 +296,39 @@ final class HelperRun: @unchecked Sendable {
             })
     }
 
-    private func after(_ duration: Duration, _ work: @escaping @Sendable () -> Void) -> Task<Void, Never> {
-        Task {
-            do { try await Task.sleep(for: duration) } catch { return }
-            work()
+    private func scheduleTimerLocked(
+        after duration: Duration, _ work: @escaping @Sendable () -> Void
+    ) -> any DispatchSourceTimer {
+        let timer = DispatchSource.makeTimerSource(queue: Self.timerQueue)
+        timer.setEventHandler(handler: work)
+        timer.schedule(deadline: .now() + Self.dispatchInterval(duration), leeway: .milliseconds(5))
+        timer.resume()
+        return timer
+    }
+
+    private static func dispatchInterval(_ duration: Duration) -> DispatchTimeInterval {
+        let (seconds, attoseconds) = duration.components
+        if seconds < 0 || (seconds == 0 && attoseconds <= 0) { return .nanoseconds(0) }
+        let nanosFromAtto = attoseconds / 1_000_000_000
+        let (secNanos, mulOverflow) = seconds.multipliedReportingOverflow(by: 1_000_000_000)
+        if !mulOverflow {
+            let (totalNanos, addOverflow) = secNanos.addingReportingOverflow(nanosFromAtto)
+            if !addOverflow, totalNanos <= Int64(Int.max) {
+                return .nanoseconds(Int(totalNanos))
+            }
         }
+        return .seconds(Int(min(seconds, Int64(Int.max))))
     }
 
     private func finishIfReady(force: Bool = false) {
         lock.lock()
         guard !completed, exited, force || (stdoutEOF && stderrEOF) else { lock.unlock(); return }
         completed = true
-        deadline?.cancel()
+        deadlineTimer?.cancel()
+        deadlineTimer = nil
         timers.forEach { $0.cancel() }
-        let tail = stderr.tail, byteCount = stderr.byteCount
+        timers.removeAll()
+        let tail = stderr.tail, byteCount = stderr.byteCount, timerCount = deadlineTimerCount
         var error: EngineError?
         if terminal {
             error = failure
@@ -292,18 +353,25 @@ final class HelperRun: @unchecked Sendable {
         let shouldClean = !terminal
         let mismatch = terminal && (signal != nil || (exitCode != 0 && failure == nil))
         lock.unlock()
-        if shouldClean, let pid {
-            _ = Leftovers.remove(
-                temporaryDirectory: configuration.temporaryDirectory,
-                outputDirectories: outputDirectory.map { [$0] } ?? [],
-                pid: pid, log: configuration.logHandler
-            )
+        // NATIVE-7: run filesystem cleanup off cooperative threads before signalling completion.
+        Self.cleanupQueue.async { [self] in
+            if shouldClean, let pid {
+                _ = Leftovers.remove(
+                    temporaryDirectory: configuration.temporaryDirectory,
+                    outputDirectories: outputDirectory.map { [$0] } ?? [],
+                    pid: pid, log: configuration.logHandler
+                )
+            }
+            if mismatch { log("terminal event takes precedence over helper exit status") }
+            let waiters = lock.withLock {
+                finished = true
+                let pending = finishWaiters
+                finishWaiters.removeAll()
+                return pending
+            }
+            onFinish(result, byteCount, timerCount)
+            for waiter in waiters { waiter.resume() }
         }
-        if mismatch { log("terminal event takes precedence over helper exit status") }
-        // Cancellation owns the stream's task lock until its handler returns.
-        // Release cleanup waiters before finishing that same continuation.
-        finished.leave()
-        onFinish(result, byteCount)
     }
 
     private func log(_ message: String) { configuration.logHandler?("[EngineClient] \(message)") }

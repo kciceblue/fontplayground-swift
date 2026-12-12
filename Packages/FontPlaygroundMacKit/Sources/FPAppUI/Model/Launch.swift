@@ -18,12 +18,12 @@ extension AppModel {
         readRestore()
         setLaunchPhase(.loadingFonts)
         helloTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !terminated, !Task.isCancelled else { return }
             do {
-                let hello = try await services.engine.hello(); guard !Task.isCancelled else { return };
+                let hello = try await services.engine.hello(); guard !Task.isCancelled, !terminated else { return };
                 setEngineStatus(.available(hello))
             } catch {
-                guard !Task.isCancelled else { return }; let reason = EngineErrorText.reason(error);
+                guard !Task.isCancelled, !terminated else { return }; let reason = EngineErrorText.reason(error);
                 setEngineStatus(.unavailable(reason)); postLaunchEngineUnavailable(reason)
             }
         }
@@ -35,17 +35,17 @@ extension AppModel {
             }
         }
         launchTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, !terminated, !Task.isCancelled else { return }
             await services.catalog.setExtraFolders(settings.value.extraFolders.map { URL(fileURLWithPath: $0) })
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !terminated else { return }
             let snapshot: CatalogSnapshot
             var failed = false
             do { snapshot = try await services.catalog.refresh(.incremental) } catch {
-                guard !Task.isCancelled else { return }; failed = true;
+                guard !Task.isCancelled, !terminated else { return }; failed = true;
                 postLaunchEngineUnavailable(EngineErrorText.reason(error));
                 snapshot = await services.catalog.currentSnapshot()
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !terminated else { return }
             firstRefreshFinished(snapshot, refreshFailed: failed)
             await services.catalog.startObservingSystemChanges()
         }
@@ -277,11 +277,20 @@ extension AppModel {
     /// reply (QuitCoordinator); the unstructured call in `prepareForTermination` is only a fallback.
     public func stopCatalog() async {
         let catalog = services.catalog
-        await catalog.cancelRefresh(); await catalog.stopObservingSystemChanges()
+        // The launch probe owns a separate hello process. AppKit must not exit during its grace period.
+        let probe = helloTask, launch = launchTask
+        // Task.cancel invokes handlers synchronously. A launch handler can still be inside Process.run.
+        await Task.detached(priority: .userInitiated) {
+            launch?.cancel()
+            probe?.cancel()
+        }.value
+        await catalog.stopObservingSystemChanges()
+        await catalog.cancelRefresh()
+        await probe?.value
     }
     public func prepareForTermination() {
         terminated = true
-        observationTask?.cancel(); launchTask?.cancel(); helloTask?.cancel(); systemTask?.cancel()
+        observationTask?.cancel(); systemTask?.cancel()
         picker.cancel()
         flushAutosave(); flushPreferences(); build.discardResultFiles()
         // After result cleanup: clearing `builtFont` must not leave speech scheduled past teardown.

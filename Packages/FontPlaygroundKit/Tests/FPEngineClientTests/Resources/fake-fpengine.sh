@@ -106,6 +106,14 @@ case "$scenario" in
       i=$((i+1))
     done
     emit_scan_ok;;
+  idle_many_lines)
+    i=0
+    while [ "$i" -lt 400 ]; do
+      printf '{"protocol":1,"type":"future_thing"}\n'
+      i=$((i+1))
+      if [ $((i % 100)) -eq 0 ]; then sleep 0.15; fi
+    done
+    emit_scan_ok;;
   inherited_pipe)
     # The grandchild keeps stdout open but closes every other inherited descriptor, so only the stdout pipe
     # delays EOF after the helper exits.
