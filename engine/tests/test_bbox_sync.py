@@ -10,14 +10,19 @@ from pathlib import Path
 import pytest
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTFont, TTLibError
+from fontTools.ttLib.tables._g_l_y_f import (
+    SCALED_COMPONENT_OFFSET,
+    Glyph,
+    GlyphComponent,
+)
 
 from fpengine import merge as M
 from fpengine.face import read_faces
 from fpengine.forge import forge
 from fpengine.naming import ForgeStamp
 from fpengine.planner import plan
-from fpengine.prepare import prepare, sync_bounds_from_headers
+from fpengine.prepare import prepare, repair_bounds_and_maxp, sync_bounds_from_headers
 from fpengine.spec import ForgeSpec, MaterialSpec
 from fpengine.testing.make_fonts import make_fonts
 from tests.fixtures import build_font, cps, glyph_name
@@ -49,6 +54,30 @@ def _metrics_snapshot(path: Path) -> dict[str, object]:
             ),
             "num_glyphs": f["maxp"].numGlyphs,
         }
+
+
+def _maxp_snapshot(path: Path) -> dict[str, int]:
+    with TTFont(str(path)) as f:
+        maxp = f["maxp"]
+        return {
+            "numGlyphs": maxp.numGlyphs,
+            "maxPoints": maxp.maxPoints,
+            "maxContours": maxp.maxContours,
+            "maxCompositePoints": maxp.maxCompositePoints,
+            "maxCompositeContours": maxp.maxCompositeContours,
+            "maxComponentElements": maxp.maxComponentElements,
+            "maxComponentDepth": maxp.maxComponentDepth,
+        }
+
+
+def _glyph_bounds_snapshot(path: Path) -> dict[str, tuple[int, int, int, int] | None]:
+    with TTFont(str(path)) as f:
+        glyf = f["glyf"]
+        result: dict[str, tuple[int, int, int, int] | None] = {}
+        for name in f.getGlyphOrder():
+            g = glyf[name]
+            result[name] = None if g.numberOfContours == 0 else (g.xMin, g.yMin, g.xMax, g.yMax)
+        return result
 
 
 def _save_reference_with_recalc(src: Path, dst: Path) -> dict[str, object]:
@@ -384,3 +413,291 @@ def test_sync_bounds_from_headers_5699_glyph_fixture_speed_and_accuracy(tmp_path
     ref_snap = _save_reference_with_recalc(fast_out, tmp_path / "merged_ref.ttf")
     assert fast_snap["num_glyphs"] == 5699
     assert fast_snap == ref_snap
+
+
+def test_merge_and_final_forge_save_keep_recalc_disabled(
+    font_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = read_faces(font_dir / "A.ttf")[0]
+    c = read_faces(font_dir / "C.ttf")[0]
+    spec = ForgeSpec(materials=[MaterialSpec(a), MaterialSpec(c)], family_name="NoRecalcFinal")
+
+    observed: list[tuple[str, bool]] = []
+    orig_save = TTFont.save
+
+    def spy_save(self: TTFont, file, *args, **kwargs):
+        observed.append((str(file), self.recalcBBoxes))
+        return orig_save(self, file, *args, **kwargs)
+
+    monkeypatch.setattr(TTFont, "save", spy_save)
+    out = tmp_path / "forged.ttf"
+    forge(spec, out, stamp=FIXED_STAMP)
+
+    final_saves = [flag for path, flag in observed if Path(path) == out]
+    assert final_saves == [False]
+    assert _metrics_snapshot(out) == _save_reference_with_recalc(out, tmp_path / "ref.ttf")
+    assert _maxp_snapshot(out) == _maxp_snapshot(tmp_path / "ref.ttf")
+
+
+def test_repair_bounds_and_maxp_keeps_raw_glyphs_unexpanded_and_fixes_stale_maxp(tmp_path: Path) -> None:
+    source = build_font(
+        tmp_path / "source.ttf",
+        "RawRepair",
+        "Regular",
+        cps("ab"),
+        composites={ord("c"): ord("a")},
+    )
+    stale = tmp_path / "stale.ttf"
+    with TTFont(source, recalcBBoxes=False) as font:
+        glyf = font["glyf"]
+        # Corrupt both simple and composite headers and all maxp limits.
+        glyf[glyph_name(ord("a"))].xMin = -321
+        glyf[glyph_name(ord("b"))].yMax = 999
+        glyf[glyph_name(ord("c"))].yMax = 123
+        maxp = font["maxp"]
+        maxp.maxPoints = 999
+        maxp.maxContours = 99
+        maxp.maxCompositePoints = 888
+        maxp.maxCompositeContours = 88
+        maxp.maxComponentElements = 77
+        maxp.maxComponentDepth = 7
+        font.save(stale)
+
+    out = tmp_path / "repaired.ttf"
+    with TTFont(stale, recalcBBoxes=False) as font:
+        glyf = font["glyf"]
+        raw_before = {name for name, g in glyf.glyphs.items() if hasattr(g, "data")}
+        assert raw_before == set(font.getGlyphOrder())
+
+        repair_bounds_and_maxp(font)
+
+        raw_after = {name for name, g in glyf.glyphs.items() if hasattr(g, "data")}
+        assert raw_after == raw_before
+        font.save(out)
+
+    ref = tmp_path / "ref.ttf"
+    ref_snap = _save_reference_with_recalc(stale, ref)
+    assert _metrics_snapshot(out) == ref_snap
+    assert _maxp_snapshot(out) == _maxp_snapshot(ref)
+    assert _glyph_bounds_snapshot(out) == _glyph_bounds_snapshot(ref)
+
+
+def _make_composite(components: list[GlyphComponent]) -> Glyph:
+    glyph = Glyph()
+    glyph.numberOfContours = -1
+    glyph.components = components
+    return glyph
+
+
+def _component(
+    name: str,
+    *,
+    x: int | None = None,
+    y: int | None = None,
+    first_pt: int | None = None,
+    second_pt: int | None = None,
+    transform: tuple[tuple[float, float], tuple[float, float]] | None = None,
+    flags: int = 0,
+) -> GlyphComponent:
+    comp = GlyphComponent()
+    comp.glyphName = name
+    comp.flags = flags
+    if first_pt is not None and second_pt is not None:
+        comp.firstPt = first_pt
+        comp.secondPt = second_pt
+    else:
+        comp.x = 0 if x is None else x
+        comp.y = 0 if y is None else y
+    if transform is not None:
+        comp.transform = transform
+    return comp
+
+
+def test_repair_bounds_and_maxp_transformed_point_matched_nested_and_empty_composites(tmp_path: Path) -> None:
+    order = [
+        ".notdef",
+        "space",
+        "base",
+        "mark",
+        "comp_scale",
+        "comp_2x2_apple",
+        "comp_anchor",
+        "comp_nested",
+        "comp_empty",
+    ]
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap(
+        {
+            0x20: "space",
+            0x61: "base",
+            0x62: "mark",
+            0x63: "comp_scale",
+            0x64: "comp_2x2_apple",
+            0x65: "comp_anchor",
+            0x66: "comp_nested",
+            0x67: "comp_empty",
+        }
+    )
+
+    glyphs: dict[str, Glyph] = {}
+    for name, box in [
+        (".notdef", (50, 0, 150, 700)),
+        ("space", None),
+        ("base", (40, -10, 260, 620)),
+        ("mark", (10, 500, 90, 610)),
+    ]:
+        pen = TTGlyphPen(None)
+        if box is not None:
+            _rect(pen, *box)
+        glyphs[name] = pen.glyph()
+
+    # 1. Scaled/sheared 2x2 composite (MS unscaled offset default).
+    glyphs["comp_scale"] = _make_composite(
+        [
+            _component("base", x=25, y=-15, transform=((0.75, 0.25), (-0.125, 0.875))),
+            _component("mark", x=120, y=40),
+        ]
+    )
+    # 2. 2x2 composite with SCALED_COMPONENT_OFFSET (Apple offset scaling).
+    glyphs["comp_2x2_apple"] = _make_composite(
+        [
+            _component(
+                "base",
+                x=60,
+                y=30,
+                transform=((0.5, 0.25), (0.0, 1.25)),
+                flags=SCALED_COMPONENT_OFFSET,
+            )
+        ]
+    )
+    # 3. Point-matched composite (firstPt / secondPt) with transform on the attached component.
+    glyphs["comp_anchor"] = _make_composite(
+        [
+            _component("base", x=10, y=5),
+            _component("mark", first_pt=2, second_pt=0, transform=((1.0, 0.0), (0.0, 0.5))),
+        ]
+    )
+    # 4. Nested composite (depth 2) containing an integer-translated transformed composite.
+    glyphs["comp_nested"] = _make_composite(
+        [
+            _component("comp_scale", x=30, y=-20),
+            _component("space", x=500, y=500),
+        ]
+    )
+    # 5. Composite whose components are all empty.
+    glyphs["comp_empty"] = _make_composite([_component("space", x=100, y=200)])
+
+    fb.setupGlyf(glyphs)
+    fb.setupHorizontalMetrics({name: (500, 40) for name in order})
+    fb.setupHorizontalHeader(ascent=800, descent=-200)
+    fb.setupNameTable({"familyName": "CompCases", "styleName": "Regular"})
+    fb.setupOS2(sTypoAscender=800, sTypoDescender=-200, usWinAscent=800, usWinDescent=200)
+    fb.setupPost()
+
+    src = tmp_path / "comp_cases.ttf"
+    fb.save(str(src))
+
+    # Corrupt every composite header and maxp limit on disk so repair_bounds_and_maxp must fix them from raw data.
+    stale = tmp_path / "comp_cases_stale.ttf"
+    with TTFont(src, recalcBBoxes=False) as font:
+        glyf = font["glyf"]
+        for name in ("comp_scale", "comp_2x2_apple", "comp_anchor", "comp_nested", "comp_empty"):
+            glyf[name].xMin = -111
+            glyf[name].yMax = 777
+        font["maxp"].maxCompositePoints = 0
+        font["maxp"].maxCompositeContours = 0
+        font["maxp"].maxComponentElements = 0
+        font["maxp"].maxComponentDepth = 0
+        font.save(stale)
+
+    out = tmp_path / "comp_cases_repaired.ttf"
+    with TTFont(stale, recalcBBoxes=False) as font:
+        glyf = font["glyf"]
+        repair_bounds_and_maxp(font)
+        # Raw simple component glyphs must remain unexpanded even after transformed/anchor composite decoding.
+        assert hasattr(glyf.glyphs["base"], "data")
+        assert hasattr(glyf.glyphs["mark"], "data")
+        assert hasattr(glyf.glyphs["comp_scale"], "data")
+        assert hasattr(glyf.glyphs["comp_anchor"], "data")
+        font.save(out)
+
+    ref = tmp_path / "comp_cases_ref.ttf"
+    ref_snap = _save_reference_with_recalc(stale, ref)
+    assert _metrics_snapshot(out) == ref_snap
+    assert _maxp_snapshot(out) == _maxp_snapshot(ref)
+    assert _glyph_bounds_snapshot(out) == _glyph_bounds_snapshot(ref)
+    assert _glyph_bounds_snapshot(out)["comp_empty"] == (0, 0, 0, 0)
+    assert _maxp_snapshot(out)["maxComponentDepth"] == 2
+
+
+def test_repair_bounds_and_maxp_guards_recursive_component_cycle(tmp_path: Path) -> None:
+    source = build_font(
+        tmp_path / "cycle.ttf",
+        "CycleFont",
+        "Regular",
+        cps("a"),
+        composites={ord("b"): ord("a")},
+    )
+    with TTFont(source, recalcBBoxes=False) as font:
+        glyf = font["glyf"]
+        b_name = glyph_name(ord("b"))
+        b_glyph = glyf[b_name]
+        b_glyph.components[0].glyphName = b_name
+        with pytest.raises(TTLibError, match="recursive component reference"):
+            repair_bounds_and_maxp(font)
+
+
+def test_repair_bounds_and_maxp_5699_glyph_fixture_final_save_speedup_and_parity(tmp_path: Path) -> None:
+    fdir = tmp_path / "fixtures"
+    make_fonts(fdir)
+    sans = read_faces(fdir / "FixtureSans-Regular.ttf")[0]
+    cjk = read_faces(fdir / "FixtureCJK-Regular.otf")[0]
+    hangul = read_faces(fdir / "FixtureHangul-Regular.ttf")[0]
+    spec = ForgeSpec(materials=[MaterialSpec(sans), MaterialSpec(cjk), MaterialSpec(hangul)])
+
+    p = plan(spec)
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    prepared = [
+        prepare(m, p.assignments[i], sans.upem, spec.resolved_weight(i), spec.resolved_scale(i), workdir, i)
+        for i, m in enumerate(spec.materials)
+    ]
+    paths = [pf.path for pf in prepared]
+    codepoints = set(p.source)
+
+    fast_out = tmp_path / "merged_fast.ttf"
+    merged_fast = M.merge_fonts(paths)
+    try:
+        assert merged_fast.recalcBBoxes is False
+        M.final_subset(merged_fast, codepoints)
+        raw_before = sum(1 for g in merged_fast["glyf"].glyphs.values() if hasattr(g, "data"))
+        assert raw_before > 5000
+
+        t0 = time.perf_counter()
+        repair_bounds_and_maxp(merged_fast)
+        merged_fast.save(str(fast_out))
+        fast_elapsed = time.perf_counter() - t0
+
+        raw_after = sum(1 for g in merged_fast["glyf"].glyphs.values() if hasattr(g, "data"))
+        assert raw_after == raw_before
+    finally:
+        merged_fast.close()
+
+    slow_out = tmp_path / "merged_slow.ttf"
+    merged_slow = M.merge_fonts(paths)
+    try:
+        merged_slow.recalcBBoxes = True
+        M.final_subset(merged_slow, codepoints)
+        t0 = time.perf_counter()
+        merged_slow.save(str(slow_out))
+        slow_elapsed = time.perf_counter() - t0
+    finally:
+        merged_slow.close()
+
+    assert fast_elapsed < slow_elapsed, (
+        f"expected repair+save ({fast_elapsed:.3f}s) < recalc save ({slow_elapsed:.3f}s)"
+    )
+    assert _metrics_snapshot(fast_out) == _metrics_snapshot(slow_out)
+    assert _maxp_snapshot(fast_out) == _maxp_snapshot(slow_out)
+    assert _glyph_bounds_snapshot(fast_out) == _glyph_bounds_snapshot(slow_out)
