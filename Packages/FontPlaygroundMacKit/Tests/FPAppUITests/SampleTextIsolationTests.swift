@@ -79,10 +79,24 @@ import Testing
         #expect(inspectorInvalidations.count == 1)
     }
 
+    @Test func weightUndoPreservesDecomposedSampleScalars() throws {
+        let rig = try RecipeTestRig()
+        defer { rig.cleanup() }
+        rig.load(try RecipeTestFaces.basic(), sample: "\u{e9}")
+        let before = rig.model.recipe
+        rig.model.edit { $0.setDefaults(weight: 700, scale: 1) }
+        rig.model.setSampleText("x")
+        rig.model.setSampleText("e\u{301}")
+        rig.model.edit { $0.restoreStructure(from: before) }
+        #expect(rig.model.recipe.defaultWeight == before.defaultWeight)
+        #expect(rig.model.recipe.sampleText.unicodeScalars.map(\.value) == [101, 769])
+        #expect(rig.model.previewSampleText.unicodeScalars.map(\.value) == [101, 769])
+    }
+
     @Test func fontCardViewDoesNotCallRendererOnPreviewTyping() throws {
         let rig = try RecipeTestRig()
         defer { rig.cleanup() }
-        let faces = try RecipeTestFaces.basic()
+        let faces = try RecipeTestFaces.coveredNames()
         rig.load(Array(faces.prefix(2)), catalog: faces, sample: "abc 漢")
 
         let editor = PreviewTextEditor.makeEditor(model: rig.model)
@@ -99,8 +113,11 @@ import Testing
         }
 
         let columnInvalidations = trackInvalidation { _ = column.body }
+        let beforeCards = rig.renderer.calls.count
         let cardInvalidations = cards.map { card in trackInvalidation { _ = card.body } }
         let fontCallsBefore = rig.renderer.calls.count
+        #expect(columnState.cards.allSatisfy { $0.nameInOwnFace })
+        #expect(fontCallsBefore > beforeCards)
 
         let end = NSRange(location: NSNotFound, length: 0)
         for _ in 0..<100 {

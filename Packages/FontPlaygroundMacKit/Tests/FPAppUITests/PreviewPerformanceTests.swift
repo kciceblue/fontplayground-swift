@@ -215,33 +215,48 @@ import Testing
 
     @Test func typingWithSidebarAndBuildBenchmarkFasterThanCoupledState() async throws {
         let fixtures = try PreviewFixtureFonts()
-        let temp = try ShellTempDirectory()
-        let engine = ShellFakeEngine()
-        let spy = CountingFontRenderer(base: FontRenderer())
-        var services = AppServices.testing(root: temp.url, defaults: temp.defaults, renderer: spy)
-        services.engine = engine
-        let model = AppModel(services: services)
-        defer { model.prepareForTermination() }
-
         let largeText = String(repeating: "abc1, 漢，한→Ω ", count: 250)
         #expect(largeText.count >= 3000)
-        model.edit { recipe in
-            recipe.add(fixtures.a)
-            recipe.add(fixtures.b)
-            recipe.add(fixtures.c)
-            recipe.setFamily("Bench Mix", byUser: true)
-            recipe.setStyle("Regular", byUser: true)
-            recipe.setSampleText(largeText)
+        let fontData = try Data(contentsOf: URL(fileURLWithPath: fixtures.a.path))
+        func builtModel(_ temp: ShellTempDirectory, renderer: CountingFontRenderer) async throws -> AppModel {
+            let engine = ShellFakeEngine()
+            var services = AppServices.testing(root: temp.url, defaults: temp.defaults, renderer: renderer)
+            services.engine = engine
+            let model = AppModel(services: services)
+            model.edit { recipe in
+                // Use family labels the real fixtures can draw and non-nil shaping metadata as emitted by scan.
+                for (var face, label) in zip([fixtures.a, fixtures.b, fixtures.c], ["abc", "漢", "Ω"]) {
+                    face.family = label
+                    face.shapesGroups = []
+                    recipe.add(face)
+                }
+                recipe.setFamily("Bench Mix", byUser: true)
+                recipe.setStyle("Regular", byUser: true)
+                recipe.setSampleText(largeText)
+            }
+            model.build.build()
+            await shellEventually { engine.forgeRequests.count == 1 }
+            try engine.finish(
+                report: ForgeReport(
+                    outputPath: engine.forgeRequests.last?.outputPath ?? "", familyName: "Bench Mix",
+                    styleName: "Regular",
+                    postscriptName: "BenchMix-Regular", fullName: "Bench Mix Regular", totalCodepoints: 10,
+                    totalGlyphs: 11,
+                    licenceNotes: [], warnings: []), fontData: fontData)
+            await shellEventually { model.build.state == .built }
+            try #require(model.build.isFresh)
+            guard case .built = model.previewConfiguration.mode else { throw ShellTestError("Expected built preview") }
+            return model
         }
-        model.build.build()
-        await shellEventually { engine.forgeRequests.count == 1 }
-        try engine.finish(
-            report: ForgeReport(
-                outputPath: engine.forgeRequests.last?.outputPath ?? "", familyName: "Bench Mix", styleName: "Regular",
-                postscriptName: "BenchMix-Regular", fullName: "Bench Mix Regular", totalCodepoints: 10, totalGlyphs: 11,
-                licenceNotes: [], warnings: []))
-        await shellEventually { model.build.state == .built }
-        #expect(model.build.isFresh)
+        let temp = try ShellTempDirectory(), baselineTemp = try ShellTempDirectory()
+        let spy = CountingFontRenderer(), baselineSpy = CountingFontRenderer()
+        let model = try await builtModel(temp, renderer: spy)
+        let baselineModel = try await builtModel(baselineTemp, renderer: baselineSpy)
+        defer {
+            model.prepareForTermination()
+            baselineModel.prepareForTermination()
+            withExtendedLifetime((temp, baselineTemp)) {}
+        }
 
         let editor = PreviewTextEditor.makeEditor(model: model)
         defer { withExtendedLifetime(editor.scrollView) {} }
@@ -254,10 +269,26 @@ import Testing
         let actionBarInvalidations = BenchmarkCounter()
         let commandsInvalidations = BenchmarkCounter()
         let paneInvalidations = BenchmarkCounter()
-        withObservationTracking { _ = column.body } onChange: { columnInvalidations.increment() }
-        withObservationTracking { _ = actionBar.body } onChange: { actionBarInvalidations.increment() }
-        withObservationTracking { _ = commands.body } onChange: { commandsInvalidations.increment() }
-        withObservationTracking { _ = pane.body } onChange: { paneInvalidations.increment() }
+        withObservationTracking {
+            _ = column.body
+        } onChange: {
+            columnInvalidations.increment()
+        }
+        withObservationTracking {
+            _ = actionBar.body
+        } onChange: {
+            actionBarInvalidations.increment()
+        }
+        withObservationTracking {
+            _ = commands.body
+        } onChange: {
+            commandsInvalidations.increment()
+        }
+        withObservationTracking {
+            _ = pane.body
+        } onChange: {
+            paneInvalidations.increment()
+        }
 
         let keystrokes = 50
         spy.resetCounts()
@@ -286,9 +317,6 @@ import Testing
 
         // Baseline: coupled keystroke path rebuilding sidebar cards + renderer stat() + commands + action bar +
         // duplicate missingScalars scan + O(N) text comparison and caret attribution.
-        let baselineModel = fixtures.model(
-            [fixtures.a, fixtures.b, fixtures.c], text: largeText, renderer: FontRenderer())
-        defer { baselineModel.prepareForTermination() }
         let baselineEditor = PreviewTextEditor.makeEditor(model: baselineModel)
         defer { withExtendedLifetime(baselineEditor.scrollView) {} }
         let baselineColumnState = RecipeColumnState.make(
@@ -301,17 +329,21 @@ import Testing
             baselineSamples.append(
                 milliseconds {
                     baselineEditor.textView.insertText(ch, replacementRange: end)
+                    baselineEditor.coordinator.refresh()
+                    _ = baselineModel.missingNote(for: baselineModel.previewConfiguration)
                     let state = RecipeColumnState.make(
                         recipe: baselineModel.recipe, analysis: baselineModel.analysis,
                         catalog: baselineModel.faceCatalog, isBuilding: false)
                     for card in state.cards {
-                        _ = try? baselineModel.renderer.font(for: .init(face: card.face, pointSize: 17))
-                        if card.nativeName != nil {
+                        if card.nameInOwnFace {
+                            _ = try? baselineModel.renderer.font(for: .init(face: card.face, pointSize: 17))
+                        }
+                        if card.nativeInOwnFace {
                             _ = try? baselineModel.renderer.font(for: .init(face: card.face, pointSize: 12))
                         }
                     }
-                    _ = model.commandState
-                    _ = model.build.actionBarState
+                    _ = baselineModel.commandState
+                    _ = baselineModel.build.actionBarState
                     _ = PreviewText.missingNote(
                         baselineModel.previewConfiguration, text: baselineModel.recipe.sampleText)
                     _ = baselineEditor.textView.string != baselineModel.recipe.sampleText
@@ -319,6 +351,9 @@ import Testing
                 })
         }
         #expect(baselineColumnState.cards.count == 3)
+        #expect(baselineColumnState.cards.allSatisfy { $0.nameInOwnFace })
+        #expect(baselineSpy.fontCalls >= 3 * keystrokes)
+        #expect(model.recipe.sampleText == baselineModel.recipe.sampleText)
 
         let optMedian = optimizedSamples.sorted()[optimizedSamples.count / 2]
         let baseMedian = baselineSamples.sorted()[baselineSamples.count / 2]

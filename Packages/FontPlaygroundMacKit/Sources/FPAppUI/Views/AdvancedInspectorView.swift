@@ -115,11 +115,7 @@ public struct AdvancedInspectorView: View {
     }
     private func undoDefaults() {
         guard let previousRecipe else { return }
-        model.edit {
-            let sampleText = $0.sampleText
-            $0 = previousRecipe
-            $0.setSampleText(sampleText)
-        }
+        model.edit { $0.restoreStructure(from: previousRecipe) }
         swaps = []; self.previousRecipe = nil; recipeWithSwaps = nil
     }
 }

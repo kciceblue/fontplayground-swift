@@ -111,6 +111,8 @@ struct PreviewTextEditor: NSViewRepresentable {
             guard let view = textView else { return }
             let isNavigation = !view.isEditingText && !view.hasMarkedText() && !isApplyingModelText
             if !isNavigation { view.cancelAttributionAnnouncement() }
+            // Replacing the storage can synchronously move the selection. Refresh once after styling settles.
+            guard !isApplyingModelText else { return }
             updateCaretAttribution(announce: isNavigation)
         }
         func updateCaretAttribution(announce: Bool) {
@@ -132,7 +134,7 @@ struct PreviewTextEditor: NSViewRepresentable {
             if syncedSampleTextRevision != model.sampleTextRevision, !view.hasMarkedText() {
                 sampleTextSyncCount += 1
                 let modelText = model.previewSampleText
-                if view.string != modelText {
+                if !view.string.utf8.elementsEqual(modelText.utf8) {
                     isApplyingModelText = true
                     view.noteTextEdit()
                     undo.disableUndoRegistration()

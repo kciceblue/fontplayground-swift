@@ -94,11 +94,7 @@ import SwiftUI
     }
     private func undoWeight() {
         guard let previous = beforeWeightChange else { return }
-        model.edit {
-            let sampleText = $0.sampleText
-            $0 = previous
-            $0.setSampleText(sampleText)
-        }
+        model.edit { $0.restoreStructure(from: previous) }
         swaps = []; beforeWeightChange = nil; recipeWithSwaps = nil
     }
 }

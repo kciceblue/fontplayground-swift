@@ -76,9 +76,9 @@ final class ShellFakeEngine: EngineRunning, @unchecked Sendable {
         let c = lock.withLock { continuation };
         c?.yield(.progress(.init(stage: stage, fraction: fraction, materialIndex: materialIndex)))
     }
-    func finish(report: ForgeReport) throws {
+    func finish(report: ForgeReport, fontData: Data = Data([0, 1, 2, 3])) throws {
         let (request, c) = lock.withLock { (requests.last, continuation) }
-        if let request { try AtomicFile.write(Data([0, 1, 2, 3]), to: request.outputPath) }
+        if let request { try AtomicFile.write(fontData, to: request.outputPath) }
         c?.yield(.finished(report)); c?.finish()
     }
     func fail(_ error: EngineError) { lock.withLock { continuation }?.finish(throwing: error) }

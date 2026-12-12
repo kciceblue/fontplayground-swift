@@ -12,9 +12,10 @@ enum ShapingRule {
         return ScriptGroup.allCases.compactMap { group in
             guard group.needsShaping, !shapes.contains(group), let id = group.language,
                 analysis.problems.contains(.cannotShape(index: index, group: group))
-                    || visibleScalars.contains(where: {
-                        ScriptGroup.of($0) == group && face.unshaped.contains($0.value)
-                    })
+                    || (!face.unshaped.isEmpty
+                        && visibleScalars.contains(where: {
+                            ScriptGroup.of($0) == group && face.unshaped.contains($0.value)
+                        }))
             else { return nil }
             let language = Languages.language(id)
             return .init(
@@ -27,12 +28,16 @@ enum ShapingRule {
     {
         guard face.shapesGroups != nil else { return [] }
         return problems(
-            for: face, index: index, visibleScalars: TextUtil.visibleScalars(in: recipe.sampleText), analysis: analysis)
+            for: face, index: index,
+            visibleScalars: face.unshaped.isEmpty ? [] : TextUtil.visibleScalars(in: recipe.sampleText),
+            analysis: analysis)
     }
     static func problemsByFaceKey(recipe: Recipe, analysis: RecipeAnalysis) -> [FaceKey: [ShapingProblem]] {
         let restricted = recipe.materials.enumerated().filter { $0.element.face.shapesGroups != nil }
         guard !restricted.isEmpty else { return [:] }
-        let visible = TextUtil.visibleScalars(in: recipe.sampleText)
+        let visible =
+            restricted.contains { !$0.element.face.unshaped.isEmpty }
+            ? TextUtil.visibleScalars(in: recipe.sampleText) : []
         var result: [FaceKey: [ShapingProblem]] = [:]
         for (index, material) in restricted {
             let items = problems(for: material.face, index: index, visibleScalars: visible, analysis: analysis)

@@ -142,11 +142,14 @@ public struct Recipe: Sendable, Equatable, Codable {
         return true
     }
 
-    public mutating func reset() {
+    /// A weight undo restores the earlier materials while retaining the editor's exact scalar sequence.
+    public mutating func restoreStructure(from previous: Recipe) {
         let sample = sampleText
-        self = Recipe()
+        self = previous
         sampleText = sample
     }
+
+    public mutating func reset() { restoreStructure(from: Recipe()) }
 
     public mutating func refreshFileAvailability(using probe: any FileSystemProbe) -> [Int] {
         var gone: [Int] = []
