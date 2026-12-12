@@ -549,6 +549,22 @@ extension InstallationIntegration {
             #expect(throws: InstallError.self) { try source.nameEntries() }
         }
 
+        @Test func standaloneStaticDescriptorMustMatchTheObservedFile() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let original = try f.source()
+            let other = try f.source(
+                query: .init(family: "Alternate", style: "Regular", postscriptName: f.query.postscriptName),
+                file: "other.ttf")
+            let registry = FakeRegistry()
+            registry.files = [.init(path: original.path, postscriptNames: [f.query.postscriptName])]
+            let source = SystemFontNameSource(registry: registry, folders: [], userFontsFolder: f.fonts) {
+                _, domain in SystemFontNameSource.extractEntries(at: other, domain: domain)
+            }
+            let result = source.buildSnapshot(reusing: [:])
+            #expect(!result.stable && result.fileCache.isEmpty)
+            #expect(throws: InstallError.self) { try source.nameEntries() }
+        }
+
         @Test func standaloneNamedInstanceCannotHideAnOmittedBaseFace() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let name = "Variable" + TestEnv.tag()
@@ -672,6 +688,19 @@ extension InstallationIntegration {
             #expect(calls.withLock { $0 } == 1)
         }
 
+        @Test func formatProbeRejectsReplacementsBeforeReading() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let original = try f.source()
+            let stamp = try #require(InstallerFileStat(original.path))
+            let replacement = f.root.appendingPathComponent("Replacement.ttf")
+            try Data("abc".utf8).write(to: replacement, options: .atomic)
+            let result = FontDiscovery.probeFormat(replacement.path) { InstallerFileStat($0) == stamp }
+            #expect(result == .unreadable(errno: EAGAIN))
+            let pipe = f.root.appendingPathComponent("Pipe.ttf")
+            try #require(mkfifo(pipe.path, 0o600) == 0)
+            #expect(FontDiscovery.probeFormat(pipe.path) == .unreadable(errno: EAGAIN))
+        }
+
         @Test func replacingTheParseDestinationWithJunkCannotValidateAnIncompleteFont() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let original = try f.source(), alias = f.fonts.appendingPathComponent("Linked.ttf")
@@ -740,6 +769,33 @@ extension InstallationIntegration {
             ])
             let path = try #require(reused.entries.first?.path)
             #expect(path.utf8.elementsEqual(file.path.utf8))
+        }
+
+        @Test func failedNestedDirectoryStampCannotValidateALinkedRoot() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let manager = FileManager.default
+            let nested = String(repeating: "n", count: 160)
+            try manager.createDirectory(at: f.fonts.appendingPathComponent(nested), withIntermediateDirectories: true)
+            // The physical path can be enumerated while the configured path is too long to stat.
+            var parent = f.root
+            while parent.path.utf8.count < Int(MAXPATHLEN) - 300 {
+                parent = parent.appendingPathComponent(String(repeating: "a", count: 140), isDirectory: true)
+            }
+            try manager.createDirectory(at: parent, withIntermediateDirectories: true)
+            let alias = String(repeating: "b", count: Int(MAXPATHLEN) - parent.path.utf8.count - 100)
+            let link = parent.appendingPathComponent(alias, isDirectory: true)
+            try manager.createSymbolicLink(at: link, withDestinationURL: f.fonts)
+            let source = SystemFontNameSource(registry: EmptyRegistry(), folders: [], userFontsFolder: link)
+            let result = source.buildSnapshot(reusing: [:])
+            #expect(!result.stable)
+            guard case .fileSystem(let operation, let message) = result.readFailure else {
+                Issue.record("Expected a nested directory error")
+                return
+            }
+            #expect(
+                operation == "read" && message.contains(nested)
+                    && message.contains(String(cString: strerror(ENAMETOOLONG))))
+            #expect(throws: InstallError.self) { try source.nameEntries() }
         }
 
         @Test func linkedLocalRootPreservesItsConfiguredAncestorsAndNestedPaths() throws {

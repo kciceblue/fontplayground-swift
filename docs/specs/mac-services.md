@@ -1223,6 +1223,8 @@ Direct callers and the cached index both validate the file stamps and registry f
 
 An absent optional root contributes no files. Failure to traverse an existing folder, including a nested folder, makes the snapshot incomplete. Retry once and surface the directory read error if it persists. Only regular files are parsed. Count other candidates and unavailable paths in the log. A descriptor failure for a path known from either registry list, including a disabled face, is an incomplete read regardless of its signature. Conflict extraction requires a complete name record array and decodable, in-bounds strings for the selected IDs in supported encodings. Empty strings and unsupported encodings are skipped. The public `NameTable` reader continues to salvage valid records.
 
+Reject a snapshot when a nested directory's metadata cannot be read through the configured path. A format probe opens the file in nonblocking mode and verifies the file stamp before reading. For a standalone static SFNT, compare the descriptor's name table with the file too. A shared PostScript name alone does not distinguish localized families.
+
 For each file, `CTFontManagerCreateFontDescriptorsFromURL` gives one `FontNameEntry` per descriptor (an unregistered file with no font signature and no descriptors gives none and is counted in the log):
 
 - `postscriptName` = `kCTFontNameAttribute`;

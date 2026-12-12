@@ -151,7 +151,12 @@ public struct SystemFontNameSource: FontNameSource {
         }
         // The format verdict must cover the exact destination read by CoreText.
         // A different file at the alias cannot excuse an incomplete font read.
-        let probe = parsed.entries.isEmpty || !parsed.complete ? FontDiscovery.probeFormat(target.path) : nil
+        let probe: FontDiscovery.FormatProbe?
+        if parsed.entries.isEmpty || !parsed.complete {
+            probe = FontDiscovery.probeFormat(target.path) { InstallerFileStat($0) == candidate.stat }
+        } else {
+            probe = nil
+        }
         if let code = InstallerPathState(target.path).validationError(for: candidate.stat) {
             return ([], false, .unreadable(errno: code))
         }
@@ -230,12 +235,8 @@ public struct SystemFontNameSource: FontNameSource {
             let tables = number(sfnt, at: 4, width: 2)
             let directory = try readBytes(offset + 12, tables * 16)
             let records = stride(from: 0, to: directory.count, by: 16)
-            if !collection && !records.contains(where: { number(directory, at: $0) == 0x6676_6172 }) {
-                // Without fvar a standalone face cannot expand into named instances.
-                return !entries.isEmpty
-            }
             guard
-                let entry = stride(from: 0, to: directory.count, by: 16).first(where: {
+                let entry = records.first(where: {
                     number(directory, at: $0) == 0x6E61_6D65  // name
                 })
             else { return false }
@@ -243,6 +244,11 @@ public struct SystemFontNameSource: FontNameSource {
             guard start + size <= stamp.size else { return false }
             // Storage base, string offset and length are all UInt16.
             let data = try readBytes(start, min(size, maximum))
+            if !collection && !records.contains(where: { number(directory, at: $0) == 0x6676_6172 }) {
+                // Static fonts can share a PostScript name but differ in localized names.
+                // CoreText may synthesize a name so compare the table itself.
+                return !entries.isEmpty && entries.allSatisfy { $0.sourceNameTable?.prefix(maximum) == data }
+            }
             guard let name = try NameTable(data: data, nameIDs: [6]).preferred(nameID: 6) else { return false }
             let member = Member(name: name, table: data)
             guard let remaining = available[member], remaining > 0 else { return false }
@@ -302,7 +308,12 @@ public struct SystemFontNameSource: FontNameSource {
                     path = url.path(percentEncoded: false)
                 }
                 if url.hasDirectoryPath {
-                    extraStamps[Data(path.utf8)] = InstallerPathState(path)
+                    let state = InstallerPathState(path)
+                    extraStamps[Data(path.utf8)] = state
+                    if case .unavailable(let code) = state {
+                        let message = "\(path) — \(String(cString: strerror(code)))"
+                        return ([], [:], false, observed, extraStamps, .fileSystem(operation: "read", message: message))
+                    }
                 } else if MacServicesConstants.fontExtensions.contains(url.pathExtension.lowercased()) {
                     paths.append(path)
                 }
