@@ -593,6 +593,7 @@ Table configuration:
 
     func open(_ context: Context, catalog: [FaceRecord], status: CatalogStatus)
     func catalogChanged(_ catalog: [FaceRecord], status: CatalogStatus)  // throttled rebuild while scanning; immediate at scan end
+    func statusChanged(_ status: CatalogStatus)  // status only: keeps the catalog index; immediate rebuild at scan end
     func select(_ id: PickerRow.ID)
     func move(by delta: Int)          // selectable family rows only (headers and greyed rows are skipped); clamps at the ends
     func moveToStart(), moveToEnd()
@@ -671,7 +672,7 @@ var platformPreferredNames: [String: String] = [:]                    // languag
   4. `preferred` = the values of `platformPreferredNames` that are the PostScript name of a face in `catalogFaces`. When `request.replaceKey == nil && !recipe.materials.isEmpty`, `suggestions = recipe.suggestions(for: language.id, in: FaceCatalog(catalogFaces), limit: 3, preferences: PlatformPreferences([language.id: preferred.map { .postscriptName($0) }]).appending(.macOS))`; otherwise none.
   5. `preferredFamilies` = for each (language id, name) in `platformPreferredNames` whose name belongs to a catalog face, that face's family.
   6. Set `pickRequest` (with `languageID` replaced by `language.id`, so an unknown id becomes "any"), then `picker.open(Context(request:, main: <the main material's face, nil when the recipe is empty>, recipeKeys: Set(recipe.keys), suggestions:, preferredFamilies:), catalog: catalogFaces, status: catalogStatus)`.
-- `FontPickerView` calls `picker.catalogChanged(model.catalogFaces, status: model.catalogStatus)` from `.onChange` of either value while the picker is open.
+- `FontPickerView` calls `picker.catalogChanged(model.catalogFaces, status: model.catalogStatus)` from `.onChange` of `catalogFaces`, and `picker.statusChanged(model.catalogStatus)` from `.onChange` of `catalogStatus`. The catalog index (row building, step 9) is rebuilt only when the faces differ, so a progress tick does not rebuild it.
 - `usePickedFace(_ face:)`:
   - with `replaceKey`: `recipe.replace(key, with: face, keepAdjustments: false)`;
   - with an empty recipe: `recipe.add(face, for: nil)`;

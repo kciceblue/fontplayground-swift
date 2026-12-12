@@ -166,7 +166,12 @@ extension AppModel {
                 text: ShellText.restorationIssues(restorationWarnings.joined(separator: ModelText.listSeparator))))
     }
     func receiveSnapshot(_ snapshot: CatalogSnapshot) {
-        catalogFaces = snapshot.faces
+        if snapshot.facesRevision == 0 || snapshot.facesRevision != appliedFacesRevision {
+            applyingSnapshotFaces = true
+            catalogFaces = snapshot.faces
+            applyingSnapshotFaces = false
+            appliedFacesRevision = snapshot.facesRevision
+        }
         var status = CatalogStatus()
         if case .refreshing(let progress) = snapshot.activity {
             status.isScanning = true; status.done = progress.filesDone; status.total = progress.filesTotal
@@ -193,7 +198,10 @@ extension AppModel {
     private func reconcile(_ snapshot: CatalogSnapshot) {
         guard snapshot.generation > handledGeneration else { return }
         handledGeneration = snapshot.generation
-        let catalog = snapshot.faces == catalogFaces ? faceCatalog : FaceCatalog(snapshot.faces)
+        let sameFaces =
+            (snapshot.facesRevision > 0 && snapshot.facesRevision == appliedFacesRevision)
+            || snapshot.faces == catalogFaces
+        let catalog = sameFaces ? faceCatalog : FaceCatalog(snapshot.faces)
         let report = recipe.reconcile(with: catalog)
         guard !report.nowMissing.isEmpty || !report.recovered.isEmpty else { return }
         // The notice names every font the recipe misses now, not only this refresh's change: one missing since an
