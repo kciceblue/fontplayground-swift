@@ -21,9 +21,13 @@ public actor CatalogStore: FontCataloging {
         // Format skips have alias groups too. Keep them out of the face count,
         // but include them when a winner disappears or is replaced.
         var unsupported: [Data: DiscoveredFile] = [:]
+        // Only a live refresh needs the read history. Its snapshot can lose
+        // a skipped winner before cancellation decides which cache keys to invalidate.
+        var rejectedDuringRefresh: [Data: DiscoveredFileStamp]?
         var records: [DiscoveredFile] { unsupported.isEmpty ? files : files + unsupported.values }
         mutating func skipUnsupported(_ file: DiscoveredFile) {
             let key = Data(file.path.utf8)
+            for spelling in file.orderedPaths { rejectedDuringRefresh?[Data(spelling.utf8)] = file.stamp }
             clearTransientIssue(file.path)
             if !skipped.contains(where: { $0.reason == .unsupportedFormat && $0.path.utf8.elementsEqual(key) }) {
                 skipped.append((file.path, .unsupportedFormat))
@@ -130,14 +134,17 @@ public actor CatalogStore: FontCataloging {
                 }
             }
         }
-        mutating func reconcileRegistrations(using probes: PathStatCache? = nil) {
+        mutating func reconcileRegistrations(using probes: PathStatCache? = nil, discovered: [DiscoveredFile] = []) {
             // A surviving link can change while a different spelling is being
             // scanned. Revalidate the entire group using this phase's probes.
             if let probes {
                 let represented = Set(records.map(\.stamp))
                 var aliases: [DiscoveredFileStamp: [String]] = [:]
                 var seen = Set(records.map { Data($0.path.utf8) })
-                for file in records {
+                // A cancelled refresh can retain a previous winner under an
+                // identity whose new links were seen only by this discovery.
+                let identities = Set(represented.map(\.identity))
+                for file in records + discovered.filter({ identities.contains($0.stamp.identity) }) {
                     for path in file.orderedPaths where registryIdentities[path] == nil {
                         guard seen.insert(Data(path.utf8)).inserted else { continue }
                         let outcome = probes.stat(path)
@@ -440,16 +447,19 @@ public actor CatalogStore: FontCataloging {
         let previous = snapshot, oldWorking = working
         var oldCache = cache
         var completed: [DiscoveredFile] = []
+        var discovered: [DiscoveredFile] = []
         do {
             try await loadCache(); oldCache = cache; try Task.checkCancellation()
             let source = FontDiscovery(registry: registry, configuration: configuration, statPath: statPath)
             let baseline = prefetched ?? source.baseline(extraFolders: folders)
             let discovery = source.discover(extraFolders: folders, registrySnapshot: baseline.snapshot)
+            discovered = discovery.files
             working = Working(
                 files: [], skipped: discovery.skipped,
                 menuVisible: discovery.menuVisible, registeredFaces: discovery.registeredFaces,
                 registeredFiles: baseline.snapshot.registeredFontFiles,
                 registryIdentities: discovery.registryIdentities, pathRanks: discovery.pathRanks)
+            working.rejectedDuringRefresh = [:]
             working.recordDiscoveryIssues(discovery.issues)
             var misses: [DiscoveredFile] = []
             var reserved = Set(discovery.files.map(\.path))
@@ -547,6 +557,7 @@ public actor CatalogStore: FontCataloging {
                 working.reconcileRegistrations()
             }
             cache?.prune(keeping: Set(working.files.map(\.path)))
+            working.rejectedDuringRefresh = nil
             let final = buildSnapshot(complete: true, activity: .idle)
             if !misses.isEmpty {
                 // AC-401-14: subscribers need a terminal N/N tick even when a single batch finishes immediately.
@@ -605,12 +616,11 @@ public actor CatalogStore: FontCataloging {
             var rejectedSpellings = Set<Data>()
             // The live snapshot drops a vanished skip, but its earlier
             // format verdict still invalidates the cache if the path returns.
-            for file in partial.unsupported.values {
-                for path in file.orderedPaths {
-                    if let live = probes.stat(path).stamp, live != file.stamp { continue }
-                    rejectedSpellings.insert(Data(path.utf8))
-                    rejectedPaths.append(path)
-                }
+            for (key, stamp) in partial.rejectedDuringRefresh ?? [:] {
+                let path = String(decoding: key, as: UTF8.self)
+                if let live = probes.stat(path).stamp, live != stamp { continue }
+                rejectedSpellings.insert(key)
+                rejectedPaths.append(path)
             }
             let invalidated = cache?.removeValues(forKeys: rejectedPaths) ?? 0
             let resolved = finished + working.unsupported.values
@@ -640,7 +650,7 @@ public actor CatalogStore: FontCataloging {
                 working.faces[file.path] = partial.faces[file.path];
                 working.errors[file.path] = partial.errors[file.path]
             }
-            working.reconcileRegistrations(using: probes)
+            working.reconcileRegistrations(using: probes, discovered: discovered)
             publish(buildSnapshot(complete: false, activity: .idle))
             if (!completed.isEmpty || invalidated > 0) && cache?.isDirty == true { saveCache() }
             throw CancellationError()
@@ -1001,8 +1011,10 @@ public actor CatalogStore: FontCataloging {
                 let basename = alias.lastPathComponent
                 if let oldID, let identity = known[candidate] {
                     guard oldID == identity else { continue }
-                    if basename != name {
-                        guard basename.caseInsensitiveCompare(name) == .orderedSame,
+                    if !basename.utf8.elementsEqual(name.utf8) {
+                        // Case folding alone is insufficient proof of canonical
+                        // equivalence on a normalization-sensitive volume.
+                        guard basename.lowercased().utf8.elementsEqual(name.lowercased().utf8),
                             pathconf(alias.deletingLastPathComponent, _PC_CASE_SENSITIVE) == 0
                         else { continue }
                     }

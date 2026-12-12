@@ -951,7 +951,27 @@ struct CatalogStoreTests {
         #expect(result.issues == [FontDiscovery.discoveryFailure(bad.path, status: -1, errno: EACCES)])
     }
 
-    @Test func vanishedFormatSkipCannotReviveOldFacesWhenTheFileReturns() async throws {
+    @Test func cancelledDiscoveryTracksADivergedNewHardLink() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let a = try f.stub("A.ttf"), b = f.fonts.appendingPathComponent("B.ttf")
+        let store = await f.store()
+        _ = try await store.refresh(.full)
+        try FileManager.default.linkItem(at: a, to: b)
+        let other = try f.stub("Other.ttf")
+        await f.engine.blockNextScan()
+        let pending = Task { try await store.refresh(.incremental) }
+        try await eventually { await f.engine.calls.last == [other.path] }
+        try Data([0, 1, 0, 0, 3]).write(to: b, options: .atomic)
+        await store.cancelRefresh()
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        let issue = FontDiscovery.discoveryFailure(b.path, status: -1, errno: EAGAIN)
+        #expect(await store.currentSnapshot().issues == [issue])
+        #expect(try await store.noteInstalled(other).issues == [issue])
+        #expect(try await store.noteInstalled(b).issues.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func vanishedFormatSkipCannotReviveOldFacesWhenTheFileReturns(duringRecovery: Bool) async throws {
         let f = try CatalogFixture(); defer { f.cleanup() }
         let old = try f.stub("A.ttf")
         let date = Date(timeIntervalSince1970: 12345)
@@ -962,15 +982,27 @@ struct CatalogStoreTests {
         try Data(repeating: 1, count: size).write(to: old, options: .atomic)
         try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: old.path)
         let other = try f.stub("Other.ttf"), away = f.root.appendingPathComponent("Away.ttf")
+        let registered = f.root.appendingPathComponent("Registered.ttf")
+        if duringRecovery {
+            try FileManager.default.linkItem(at: old, to: registered)
+            f.registry.files = [.init(path: registered.path, postscriptNames: [])]
+        }
         await f.engine.blockNextScan()
         let pending = Task { try await store.refresh(.full) }
         try await eventually { await f.engine.calls.last == [other.path] }
         try FileManager.default.moveItem(at: old, to: away)
+        if duringRecovery {
+            try FileManager.default.removeItem(at: registered)
+            try Data([0, 1, 0, 0, 4]).write(to: other)
+            await f.engine.blockScan(2)
+            try await eventually { await f.engine.calls.count == 3 }
+        }
         await store.cancelRefresh()
         await #expect(throws: CancellationError.self) { try await pending.value }
         #expect(try f.entries()[old.path] == nil)
         #expect(await store.currentSnapshot().faces.isEmpty)
         try FileManager.default.moveItem(at: away, to: old)
+        f.registry.files = []
         let result = try await store.refresh(.incremental)
         #expect(result.faces.map(\.path) == [other.path])
         #expect(result.issues == [.skipped(path: old.path, reason: .unsupportedFormat)])
@@ -1543,6 +1575,28 @@ struct CatalogStoreTests {
         #expect(removed.counts.unreadableFiles == 1 && removed.faces.isEmpty)
         let recovered = try await store.noteInstalled(b)
         #expect(recovered.counts.unreadableFiles == 0 && recovered.faces.map(\.path) == [b.path])
+    }
+
+    @Test func removingOneNormalizationSpellingDoesNotRetireADistinctHardLink() async throws {
+        let f = try CatalogFixture(); defer { f.cleanup() }
+        let file = try f.stub("Café.ttf")
+        let original = file.standardized.path(percentEncoded: false)
+        let other =
+            original.utf8.elementsEqual(original.precomposedStringWithCanonicalMapping.utf8)
+            ? original.decomposedStringWithCanonicalMapping : original.precomposedStringWithCanonicalMapping
+        f.registry.files = [original, other].map { .init(path: $0, postscriptNames: []) }
+        let store = await f.store()
+        await store.setStatPath { path in
+            FolderWalker.defaultStat(path.utf8.elementsEqual(other.utf8) ? original : path)
+        }
+        _ = try await store.refresh(.full)
+        try FileManager.default.removeItem(at: file)
+        let removed = await store.noteRemoved(file)
+        guard case .unreadable(let path, "not_found", _) = removed.issues.first else {
+            Issue.record("Expected the other spelling's failure")
+            return
+        }
+        #expect(path.utf8.elementsEqual(other.utf8) && removed.counts.unreadableFiles == 1)
     }
 
     @Test func removingExactCollisionDoesNotRetainItsDiagnostic() async throws {
