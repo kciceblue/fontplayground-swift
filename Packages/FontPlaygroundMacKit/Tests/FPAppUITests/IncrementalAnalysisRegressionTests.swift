@@ -218,4 +218,30 @@ import Testing
         #expect(rig.model.lastAnalysisStage == .sampleTextOnly)
         #expect(rig.state.cards[1].shapingProblems.count == 1)
     }
+
+    @Test func openPickerReusesCachedAnalysisWithoutReplanning() throws {
+        let rig = try RecipeTestRig()
+        defer { rig.cleanup() }
+        let faces = try RecipeTestFaces.basic()
+        rig.load(Array(faces.prefix(2)), catalog: faces, sample: "abc 漢 →Ω")
+        let model = rig.model
+        let fullPlansBefore = model.fullPlanCount
+        let plannerCalls = AtomicCounter()
+
+        Planner.$planObserver.withValue({ plannerCalls.increment() }) {
+            model.openPicker(.init(languageID: "any"))
+        }
+        defer { model.cancelPicker() }
+
+        let suggested = model.picker.rows.compactMap { row -> FaceRecord? in
+            row.id.section == .suggested ? row.familyRow?.face : nil
+        }
+        let expected = model.recipe.suggestions(
+            for: .any, in: model.faceCatalog, limit: 3,
+            preferences: PlatformPreferences([.any: []]).appending(.macOS))
+        #expect(plannerCalls.count == 0)
+        #expect(model.fullPlanCount == fullPlansBefore)
+        #expect(suggested == expected)
+        #expect(suggested.map(\.family) == ["Fixture C"])
+    }
 }

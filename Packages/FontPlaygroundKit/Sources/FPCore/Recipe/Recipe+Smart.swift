@@ -2,8 +2,13 @@ import Foundation
 
 extension Recipe {
     public func glyphsNeeded() -> Int {
+        glyphsNeeded(plan: nil)
+    }
+
+    private func glyphsNeeded(plan existingPlan: Plan?) -> Int {
         guard let main else { return 0 }
-        let plan = plan()
+        guard materials.count > 1 else { return main.glyphCount }
+        let plan = existingPlan ?? plan()
         return main.glyphCount
             + materials.enumerated().dropFirst().reduce(0) { sum, pair in
                 sum + GlyphBudget.faceGlyphShare(pair.element.face, assigned: plan.assignments[pair.offset].count)
@@ -11,19 +16,21 @@ extension Recipe {
     }
 
     public func suggestions(
-        in catalog: FaceCatalog, limit: Int = 3, preferences: PlatformPreferences = .macOS
+        in catalog: FaceCatalog, limit: Int = 3, preferences: PlatformPreferences = .macOS,
+        analysis: RecipeAnalysis? = nil
     ) -> [FaceRecord] {
-        let missing = missingSampleCharacters()
+        guard limit > 0, let inputs = suggestionInputs(analysis: analysis) else { return [] }
         return Suggestions.suggestMaterials(
-            missing: CodepointSet(missing.map(\.value)), candidates: catalog.faces, main: main, limit: limit,
-            excluding: Set(keys), mainGlyphs: glyphsNeeded(),
-            preferred: preferences.entries(for: Languages.languagesForMissing(missing).map(\.id)))
+            missing: CodepointSet(inputs.missing.map(\.value)), candidates: catalog.faces, main: main, limit: limit,
+            excluding: Set(keys), mainGlyphs: inputs.mainGlyphs,
+            preferred: preferences.entries(for: Languages.languagesForMissing(inputs.missing).map(\.id)))
     }
 
     public func suggestions(
         for language: LanguageID, in catalog: FaceCatalog, limit: Int = 3,
-        preferences: PlatformPreferences = .macOS
+        preferences: PlatformPreferences = .macOS, analysis: RecipeAnalysis? = nil
     ) -> [FaceRecord] {
+        guard limit > 0, let inputs = suggestionInputs(analysis: analysis) else { return [] }
         let candidates =
             language == .any
             ? catalog.faces
@@ -31,9 +38,22 @@ extension Recipe {
                 Languages.coversWell($0, Languages.language(language))
             }
         return Suggestions.suggestMaterials(
-            missing: CodepointSet(missingSampleCharacters().map(\.value)), candidates: candidates, main: main,
-            limit: limit, excluding: Set(keys), mainGlyphs: glyphsNeeded(),
+            missing: CodepointSet(inputs.missing.map(\.value)), candidates: candidates, main: main,
+            limit: limit, excluding: Set(keys), mainGlyphs: inputs.mainGlyphs,
             preferred: preferences.entries(for: [language]))
+    }
+
+    private func suggestionInputs(analysis: RecipeAnalysis?) -> (missing: [Unicode.Scalar], mainGlyphs: Int)? {
+        if let analysis, analysis.matches(self) {
+            let missing = analysis.missingSampleCharacters
+            guard !missing.isEmpty else { return nil }
+            return (missing, glyphsNeeded(plan: analysis.plan))
+        }
+        let mix = mix()
+        let missing = mix.missingCharacters(in: sampleText)
+        guard !missing.isEmpty else { return nil }
+        let mainGlyphs = materials.count > 1 ? glyphsNeeded(plan: mix.plan()) : (main?.glyphCount ?? 0)
+        return (missing, mainGlyphs)
     }
 
     @discardableResult public mutating func applyRealWeights(

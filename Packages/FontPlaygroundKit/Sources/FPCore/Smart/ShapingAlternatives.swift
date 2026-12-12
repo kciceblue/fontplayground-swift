@@ -117,9 +117,23 @@ extension Suggestions {
         }
         let entries = PlatformPreferences.unique(preferences.entries(for: [language]) + alternativeEntries(for: group))
         let families = familyChoices(candidates, near: face)
-        return families.sorted {
-            (PlatformPreferences.rank(of: $0.face, in: entries), -$0.covered, $0.order)
-                < (PlatformPreferences.rank(of: $1.face, in: entries), -$1.covered, $1.order)
-        }.prefix(limit).map(\.face)
+        let lookup = PlatformPreferences.RankLookup(entries)
+        return topFaces(from: families, limit: limit) { candidate in
+            ShapingAlternativeRankKey(
+                preferenceRank: lookup.rank(of: candidate.face),
+                negativeCovered: -candidate.covered,
+                order: candidate.order)
+        }
+    }
+
+    private struct ShapingAlternativeRankKey: Comparable {
+        let preferenceRank: Int
+        let negativeCovered: Int
+        let order: Int
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            (lhs.preferenceRank, lhs.negativeCovered, lhs.order)
+                < (rhs.preferenceRank, rhs.negativeCovered, rhs.order)
+        }
     }
 }

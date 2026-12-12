@@ -33,6 +33,37 @@ public struct PlatformPreferences: Sendable, Equatable {
         return PlatformPreferences(result.mapValues(Self.unique))
     }
 
+    struct RankLookup: Sendable {
+        private let postscriptRanks: [String: Int]
+        private let familyRanks: [String: Int]
+
+        init(_ entries: [Entry]) {
+            var postscriptRanks: [String: Int] = [:]
+            var familyRanks: [String: Int] = [:]
+            for (index, entry) in entries.enumerated() {
+                switch entry {
+                case .postscriptName(let name):
+                    if postscriptRanks[name] == nil { postscriptRanks[name] = index }
+                case .family(let family):
+                    if familyRanks[family] == nil { familyRanks[family] = index }
+                }
+            }
+            self.postscriptRanks = postscriptRanks
+            self.familyRanks = familyRanks
+        }
+
+        func rank(of face: FaceRecord) -> Int {
+            let postscriptRank: Int
+            if !postscriptRanks.isEmpty, let name = face.postscriptName {
+                postscriptRank = postscriptRanks[name] ?? Int.max
+            } else {
+                postscriptRank = Int.max
+            }
+            let familyRank = familyRanks.isEmpty ? Int.max : (familyRanks[face.family] ?? Int.max)
+            return min(postscriptRank, familyRank)
+        }
+    }
+
     public static func rank(of face: FaceRecord, in entries: [Entry]) -> Int {
         entries.firstIndex {
             switch $0 {
