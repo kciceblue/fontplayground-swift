@@ -52,14 +52,15 @@ public struct CoreTextFontRegistry: SystemFontRegistry {
     }
     private func files(from descriptors: [CTFontDescriptor]) -> [RegisteredFontFile] {
         var result: [RegisteredFontFile] = []
-        var indexes: [String: Int] = [:]
+        var indexes: [Data: Int] = [:]
         var paths: [String: String] = [:]
         func add(path: String, name: String?) {
+            let key = Data(path.utf8)
             let index: Int
-            if let existing = indexes[path] {
+            if let existing = indexes[key] {
                 index = existing
             } else {
-                index = result.count; indexes[path] = index; result.append(.init(path: path, postscriptNames: []))
+                index = result.count; indexes[key] = index; result.append(.init(path: path, postscriptNames: []))
             }
             if let name, !name.isEmpty, !result[index].postscriptNames.contains(name) {
                 result[index].postscriptNames.append(name)
@@ -100,10 +101,12 @@ public struct CoreTextFontRegistry: SystemFontRegistry {
         }
     }
     private func standardPath(_ url: URL, cache: inout [String: String]) -> String {
-        let path = url.path(percentEncoded: false)
-        if let cached = cache[path] { return cached }
-        let standard = url.standardizedFileURL.path(percentEncoded: false)
-        cache[path] = standard
+        // The percent-encoded key keeps NFC and NFD apart. URL standardization removes
+        // dot segments without asking the file system to normalize the path spelling.
+        let key = url.path(percentEncoded: true)
+        if let cached = cache[key] { return cached }
+        let standard = url.standardized.path(percentEncoded: false)
+        cache[key] = standard
         return standard
     }
     private func descriptors(includeDisabled: Bool) -> [CTFontDescriptor] {

@@ -69,6 +69,7 @@ public struct SystemFontNameSource: FontNameSource {
     }
     private struct FontFileCandidate: Sendable {
         let url: URL
+        let path: String
         let stat: InstallerFileStat
         let domain: FontDomain
     }
@@ -132,7 +133,7 @@ public struct SystemFontNameSource: FontNameSource {
         var parsed = parseFile(target, candidate.domain)
         guard InstallerFileStat(target.path) == candidate.stat else { return ([], false) }
         for index in parsed.entries.indices {
-            parsed.entries[index].path = candidate.url.path
+            parsed.entries[index].path = candidate.path
         }
         return parsed
     }
@@ -174,11 +175,23 @@ public struct SystemFontNameSource: FontNameSource {
                     walkFailure.withLock { $0 } ?? .fileSystem(operation: "read", message: issue.localizedDescription)
                 return ([], [:], false, observed, extraStamps, failure)
             }
+            // Enumerate the verified physical root, then classify descendants by
+            // their configured ancestors. A link can cross font domains.
+            let linked = !walkRoot.path.utf8.elementsEqual(folder.path.utf8)
             for case let url as URL in walk {
+                let path: String
+                if linked {
+                    // The enumerator can spell the absolute prefix differently
+                    // (for example /private/var vs /var). Its level is relative.
+                    let relative = url.pathComponents.suffix(walk.level).joined(separator: "/")
+                    path = folder.appendingPathComponent(relative).path(percentEncoded: false)
+                } else {
+                    path = url.path(percentEncoded: false)
+                }
                 if url.hasDirectoryPath {
-                    extraStamps[Data(url.path.utf8)] = InstallerPathState(url.path)
+                    extraStamps[Data(path.utf8)] = InstallerPathState(path)
                 } else if MacServicesConstants.fontExtensions.contains(url.pathExtension.lowercased()) {
-                    paths.append(url.path)
+                    paths.append(path)
                 }
             }
             if let failure = walkFailure.withLock({ $0 }) {
@@ -233,20 +246,20 @@ public struct SystemFontNameSource: FontNameSource {
                 isInsideUserFolder: location.user,
                 injectedDomain: location.injected,
                 isRegistered: registered)
-            candidates.append(.init(url: url, stat: stat, domain: domain))
+            candidates.append(.init(url: url, path: path, stat: stat, domain: domain))
         }
 
         var entriesByCandidate = [ParsedNames](repeating: ([], false), count: candidates.count)
         var toParse: [(index: Int, candidate: FontFileCandidate)] = []
         for (index, candidate) in candidates.enumerated() {
             if let cached = previousCache[candidate.stat.identity], cached.stat == candidate.stat {
-                if cached.path.utf8.elementsEqual(candidate.url.path.utf8) && cached.domain == candidate.domain {
+                if cached.path.utf8.elementsEqual(candidate.path.utf8) && cached.domain == candidate.domain {
                     entriesByCandidate[index] = (cached.entries, true)
                 } else {
                     entriesByCandidate[index] = (
                         cached.entries.map { entry in
                             var updated = entry
-                            updated.path = candidate.url.path
+                            updated.path = candidate.path
                             updated.domain = candidate.domain
                             return updated
                         }, true
@@ -296,7 +309,7 @@ public struct SystemFontNameSource: FontNameSource {
         for (index, candidate) in candidates.enumerated() {
             let (entries, complete) = entriesByCandidate[index]
             // A path can change owners while other files are being parsed. Never bind names to the wrong inode.
-            guard InstallerFileStat(candidate.url.path) == candidate.stat else {
+            guard InstallerFileStat(candidate.path) == candidate.stat else {
                 stable = false
                 NSLog("Font changed during name indexing: %@", candidate.url.lastPathComponent)
                 continue
@@ -308,7 +321,7 @@ public struct SystemFontNameSource: FontNameSource {
             guard complete, completeNames else {
                 // Non-font files with a font suffix can occupy an install destination. They have
                 // no names to index. A real font with a failed descriptor/table read needs a retry.
-                let probe = FontDiscovery.probeFormat(candidate.url.path)
+                let probe = FontDiscovery.probeFormat(candidate.path)
                 if entries.isEmpty && expected == nil && probe == .other {
                     nonFonts += 1
                 } else {
@@ -320,7 +333,7 @@ public struct SystemFontNameSource: FontNameSource {
                             message = "\(candidate.url.lastPathComponent) — \(String(cString: strerror(code)))"
                         } else {
                             let issue = CocoaError(
-                                .fileReadCorruptFile, userInfo: [NSFilePathErrorKey: candidate.url.path])
+                                .fileReadCorruptFile, userInfo: [NSFilePathErrorKey: candidate.path])
                             message = issue.localizedDescription
                         }
                         readFailure = .fileSystem(operation: "read", message: message)
@@ -329,7 +342,7 @@ public struct SystemFontNameSource: FontNameSource {
                 continue
             }
             nextCache[candidate.stat.identity] = .init(
-                stat: candidate.stat, path: candidate.url.path, domain: candidate.domain, entries: entries)
+                stat: candidate.stat, path: candidate.path, domain: candidate.domain, entries: entries)
         }
         if incomplete > 0 || nonFonts > 0 || unavailable > 0 {
             NSLog(

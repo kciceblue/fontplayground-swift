@@ -594,6 +594,27 @@ extension InstallationIntegration {
             #expect(path.utf8.elementsEqual(file.path.utf8))
         }
 
+        @Test func linkedLocalRootPreservesItsConfiguredAncestorsAndNestedPaths() throws {
+            let f = try InstallFixture(); defer { f.cleanup() }
+            let physical = f.fonts.appendingPathComponent("External")
+            let nested = physical.appendingPathComponent("Subfolder")
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            let link = f.root.appendingPathComponent("LocalFonts")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: physical)
+            try FileManager.default.copyItem(at: f.source(), to: nested.appendingPathComponent("Font.ttf"))
+            let expected = link.appendingPathComponent("Subfolder/Font.ttf")
+            let index = FontNameIndex(
+                source: .init(
+                    registry: EmptyRegistry(), folders: [(link, .local)], userFontsFolder: f.fonts))
+            for _ in 0..<2 {
+                let entries = try index.entries()
+                #expect(entries.count == 1)
+                #expect(entries.first?.domain == .local)
+                #expect(entries.first?.path == expected.path)
+                index.invalidate()
+            }
+        }
+
         @Test func linkedRootMustStillNameTheCapturedFolderWhenTraversalBegins() throws {
             let f = try InstallFixture(); defer { f.cleanup() }
             let alias = f.root.appendingPathComponent("linked-fonts")
