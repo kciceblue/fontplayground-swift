@@ -40,6 +40,13 @@ public struct Mix: Sendable, Equatable {
         lhs.fonts == rhs.fonts && lhs.rules == rhs.rules && lhs.baseIndex == rhs.baseIndex
     }
 
+    public func hasSameRouting(as other: Mix) -> Bool {
+        rules == other.rules && fonts.count == other.fonts.count
+            && zip(fonts, other.fonts).allSatisfy { lhs, rhs in
+                lhs.face.key == rhs.face.key && lhs.isAvailable == rhs.isAvailable
+            }
+    }
+
     public var keys: [FaceKey] { fonts.map { $0.face.key } }
     public func source(of cp: UInt32) -> Int? { Planner.sourceOf(cp, coverages: coverages, rules: rules) }
     public func source(of scalar: Unicode.Scalar) -> Int? { source(of: scalar.value) }

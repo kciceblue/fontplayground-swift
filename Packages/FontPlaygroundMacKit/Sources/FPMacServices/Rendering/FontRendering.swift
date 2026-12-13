@@ -68,10 +68,17 @@ public enum RenderError: Error, Hashable, LocalizedError {
 
 public protocol FontRendering: Sendable {
     func font(for request: FaceRenderRequest) throws -> RenderedFont
+    func font(for request: FaceRenderRequest, verifyFileStamp: Bool) throws -> RenderedFont
     func builtFont(at url: URL, pointSize: CGFloat) throws -> RenderedFont
     func hasGlyph(for scalar: Unicode.Scalar, in font: RenderedFont) -> Bool
     func missingScalars(in text: String, for font: RenderedFont) -> [Unicode.Scalar]
     func coverage(of font: RenderedFont) -> CodepointSet
     func invalidate(path: String)
     func invalidateAll()
+}
+
+extension FontRendering {
+    public func font(for request: FaceRenderRequest, verifyFileStamp: Bool) throws -> RenderedFont {
+        try font(for: request)
+    }
 }

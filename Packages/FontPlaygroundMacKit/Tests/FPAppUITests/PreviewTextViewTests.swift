@@ -130,4 +130,33 @@ import Testing
         #expect(m.previewPointSize == 10)
         #expect(e.textView.textLayoutManager != nil)
     }
+    @Test func interactiveZoomBurstCoalescesToOneStylerPass() async throws {
+        let f = try PreviewFixtureFonts()
+        let m = f.model([f.a, f.b], text: "a漢")
+        let e = PreviewTextEditor.makeEditor(model: m)
+        let styler = try #require(e.coordinator.styler)
+        let beforeRebuild = styler.fontRebuildCount
+
+        for size in [31, 32, 33, 34, 35] {
+            e.textView.onZoom(size)
+        }
+        #expect(m.previewPointSize == 35 && e.textView.pointSize == 35)
+        #expect(styler.fontRebuildCount == beforeRebuild)
+
+        await e.coordinator.pointSizeRefreshTask?.value
+        #expect(styler.fontRebuildCount == beforeRebuild + 1)
+        #expect(styler.configuration.pointSize == 35)
+        #expect(CTFontGetSize(previewFont(e.textView, at: 0)) == 35)
+
+        let afterPinchRebuild = styler.fontRebuildCount
+        for size in [40, 41, 42] {
+            m.previewPointSize = size
+            e.coordinator.refreshFromViewUpdate()
+        }
+        #expect(styler.fontRebuildCount == afterPinchRebuild)
+        await e.coordinator.pointSizeRefreshTask?.value
+        #expect(styler.fontRebuildCount == afterPinchRebuild + 1)
+        #expect(styler.configuration.pointSize == 42)
+        #expect(CTFontGetSize(previewFont(e.textView, at: 0)) == 42)
+    }
 }

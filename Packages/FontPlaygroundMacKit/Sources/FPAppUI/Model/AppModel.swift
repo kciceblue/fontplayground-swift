@@ -29,7 +29,7 @@ private struct MissingNoteCacheKey: Equatable {
     // String == is canonical equivalence ("é" == "e\u{301}"), but missing characters are found per scalar.
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.sampleText.utf8.elementsEqual(rhs.sampleText.utf8) && lhs.interfaceLanguage == rhs.interfaceLanguage
-            && lhs.mode == rhs.mode
+            && lhs.mode.hasSameRouting(as: rhs.mode)
     }
 }
 

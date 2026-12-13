@@ -51,20 +51,24 @@ import os
         let interval = signposter.beginInterval("PreviewModeChange")
         defer { signposter.endInterval("PreviewModeChange", interval) }
         self.configuration = configuration
-        if previous.mode != configuration.mode {
+        if !previous.mode.hasSameRouting(as: configuration.mode) {
             sources = [:]
             sourceCacheClearCount += 1
             cachedParagraphs = nil
             cachedLength = 0
-            rebuildFonts()
+            rebuildFonts(verifyFileStamp: true)
             restyleAll()
             return
         }
-        // Colour by Font only colours a mix; in .empty and .built a colour-only change draws nothing new.
-        if previous.pointSize == configuration.pointSize, configuration.mix == nil { return }
-        // Sources and runs depend on the mode alone, so a size or colour change keeps them. Fonts still come from
-        // the renderer: its file-stamp check picks up a material file replaced or removed since the last change.
-        rebuildFonts()
+        if previous.mode == configuration.mode && previous.pointSize == configuration.pointSize {
+            // Colour by Font only colours a mix; in .empty and .built a colour-only change draws nothing new.
+            guard configuration.mix != nil else { return }
+            updateDisplayAttributes()
+            reapplyDisplayAttributes()
+            return
+        }
+        // Routing is unchanged, so sources and cached runs stay valid across size, scale, weight, and base-index edits.
+        rebuildFonts(verifyFileStamp: false)
         reapplyAttributes()
     }
     nonisolated func textStorage(
@@ -97,7 +101,7 @@ import os
         sources[scalar.value] = value ?? -1
         return value
     }
-    private func rebuildFonts() {
+    private func rebuildFonts(verifyFileStamp: Bool = true) {
         fontRebuildCount += 1
         let size = CGFloat(configuration.pointSize)
         let fonts: [CTFont]
@@ -108,7 +112,7 @@ import os
                 let request = FaceRenderRequest(face: font.face, pointSize: size * font.scale, weight: font.weight)
                 if let cached = cache[request] { return cached }
                 let rendered: CTFont
-                do { rendered = try renderer.font(for: request).ctFont } catch {
+                do { rendered = try renderer.font(for: request, verifyFileStamp: verifyFileStamp).ctFont } catch {
                     rendered = missingFont(size: size * font.scale, path: font.face.path, error: error)
                 }
                 cache[request] = rendered; return rendered
@@ -240,6 +244,77 @@ import os
                 let attrs = run.source.flatMap { attributes.indices.contains($0) ? attributes[$0] : nil } ?? missing
                 storage.setAttributes(
                     attrs, range: NSRange(location: offset + run.range.location, length: run.range.length))
+            }
+            offset += paragraph.length
+        }
+        storage.endEditing()
+        view.typingAttributes = attributes[0]
+    }
+    private func updateDisplayAttributes() {
+        guard let mix = configuration.mix else { return }
+        for index in attributes.indices {
+            let colour: NSColor = configuration.colourByFont ? MixPalette.colour(forMaterialAt: index) : .textColor
+            attributes[index][.foregroundColor] = colour
+            if attributes[index][.strokeWidth] != nil {
+                attributes[index][.strokeColor] = colour
+            }
+            if configuration.colourByFont, mix.fonts.indices.contains(index) {
+                let token = MixPalette.attributionToken(forMaterialAt: index)
+                attributes[index][.underlineStyle] = token.underlineStyle.rawValue
+                attributes[index][.underlineColor] = colour
+                attributes[index][.toolTip] = PreviewText.runToolTip(token: token, face: mix.fonts[index].face)
+            } else {
+                attributes[index].removeValue(forKey: .underlineStyle)
+                attributes[index].removeValue(forKey: .underlineColor)
+                attributes[index].removeValue(forKey: .toolTip)
+            }
+        }
+        if configuration.colourByFont {
+            missing[.toolTip] = PreviewText.missingRunToolTip
+        } else {
+            missing.removeValue(forKey: .toolTip)
+        }
+        textView?.typingAttributes = attributes[0]
+    }
+    private func reapplyDisplayAttributes() {
+        guard let view = textView, let storage = view.textStorage, !isRestyling else { return }
+        guard let paragraphs = cachedParagraphs, cachedLength == storage.length else {
+            restyleAll()
+            return
+        }
+        isRestyling = true
+        defer { isRestyling = false }
+        if recordsHistory { restyledRanges.append(NSRange(location: 0, length: storage.length)) }
+        let undo = view.undoManager
+        let registration = undo?.isUndoRegistrationEnabled == true
+        if registration { undo?.disableUndoRegistration() }
+        defer { if registration { undo?.enableUndoRegistration() } }
+        let displayUpdates: [[NSAttributedString.Key: Any]] = attributes.indices.map { index in
+            var update: [NSAttributedString.Key: Any] = [:]
+            if let foreground = attributes[index][.foregroundColor] { update[.foregroundColor] = foreground }
+            if let stroke = attributes[index][.strokeColor] { update[.strokeColor] = stroke }
+            if let style = attributes[index][.underlineStyle] { update[.underlineStyle] = style }
+            if let underline = attributes[index][.underlineColor] { update[.underlineColor] = underline }
+            if let toolTip = attributes[index][.toolTip] { update[.toolTip] = toolTip }
+            return update
+        }
+        storage.beginEditing()
+        var offset = 0
+        for paragraph in paragraphs {
+            for run in paragraph.runs {
+                let runRange = NSRange(location: offset + run.range.location, length: run.range.length)
+                if let source = run.source, displayUpdates.indices.contains(source) {
+                    storage.addAttributes(displayUpdates[source], range: runRange)
+                    if !configuration.colourByFont {
+                        storage.removeAttribute(.underlineStyle, range: runRange)
+                        storage.removeAttribute(.underlineColor, range: runRange)
+                        storage.removeAttribute(.toolTip, range: runRange)
+                    }
+                } else if configuration.colourByFont {
+                    storage.addAttributes([.toolTip: PreviewText.missingRunToolTip], range: runRange)
+                } else {
+                    storage.removeAttribute(.toolTip, range: runRange)
+                }
             }
             offset += paragraph.length
         }

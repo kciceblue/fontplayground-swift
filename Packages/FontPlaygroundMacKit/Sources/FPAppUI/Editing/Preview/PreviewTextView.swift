@@ -51,13 +51,22 @@ final class PreviewTextView: NSTextView {
     override func magnify(with event: NSEvent) {
         if event.phase.contains(.began) { startSize = pointSize; magnification = 0 }
         magnification += Double(event.magnification)
-        onZoom(PreviewZoom.size(from: startSize, magnification: magnification))
+        let next = PreviewZoom.size(from: startSize, magnification: magnification)
+        guard next != pointSize else { return }
+        pointSize = next
+        onZoom(next)
     }
     override func scrollWheel(with event: NSEvent) {
         guard event.modifierFlags.contains(.command) else { super.scrollWheel(with: event); return }
         let steps = PreviewZoom.scrollSteps(
             delta: Double(event.scrollingDeltaY), precise: event.hasPreciseScrollingDeltas, carry: &scrollCarry)
-        if steps != 0 { onZoom(min(96, max(10, pointSize + steps))) }
+        if steps != 0 {
+            let next = min(96, max(10, pointSize + steps))
+            if next != pointSize {
+                pointSize = next
+                onZoom(next)
+            }
+        }
     }
     override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
         guard let storage = textStorage, range.location != NSNotFound, range.length > 0,

@@ -203,6 +203,7 @@ extension AppModel {
             catalogFaces = snapshot.faces
             applyingSnapshotFaces = false
             appliedFacesRevision = snapshot.facesRevision
+            renderer.invalidateAll()
         }
         var status = CatalogStatus()
         if case .refreshing(let progress) = snapshot.activity {

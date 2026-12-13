@@ -174,8 +174,8 @@ import Testing
             }
         }
 
-        #expect(spy.builtFontCalls == 0)
-        #expect(styler.fontRebuildCount == beforeRebuild + toggles)
+        #expect(spy.fontCalls == 0 && spy.builtFontCalls == 0)
+        #expect(styler.fontRebuildCount == beforeRebuild)
         #expect(styler.sourceLookupCount == beforeLookup)
         #expect(styler.sourceCacheClearCount == beforeClear)
         #expect(styler.runComputeCount == beforeRuns)

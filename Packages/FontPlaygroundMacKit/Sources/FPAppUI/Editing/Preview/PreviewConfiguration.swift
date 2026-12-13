@@ -6,6 +6,21 @@ public enum PreviewMode: Equatable {
     case mix(Mix)
     case trial(PreviewTrial)
     case built(BuiltFontPreview, coverage: CharacterSet)
+
+    public func hasSameRouting(as other: PreviewMode) -> Bool {
+        switch (self, other) {
+        case (.empty, .empty):
+            true
+        case (.mix(let lhs), .mix(let rhs)):
+            lhs.hasSameRouting(as: rhs)
+        case (.trial(let lhs), .trial(let rhs)):
+            lhs.mix.hasSameRouting(as: rhs.mix)
+        case (.built(let lhsBuilt, let lhsCoverage), .built(let rhsBuilt, let rhsCoverage)):
+            lhsBuilt == rhsBuilt && lhsCoverage == rhsCoverage
+        default:
+            false
+        }
+    }
 }
 public struct PreviewConfiguration: Equatable {
     public var mode: PreviewMode

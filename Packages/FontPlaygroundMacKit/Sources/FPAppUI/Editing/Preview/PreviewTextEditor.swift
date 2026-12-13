@@ -9,8 +9,9 @@ struct PreviewTextEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         Self.buildEditor(model: model, coordinator: context.coordinator).scrollView
     }
-    func updateNSView(_ nsView: NSScrollView, context: Context) { context.coordinator.refresh() }
+    func updateNSView(_ nsView: NSScrollView, context: Context) { context.coordinator.refreshFromViewUpdate() }
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.cancelPendingRefresh()
         coordinator.textView?.cancelAttributionAnnouncement()
         if coordinator.model.previewController.textView === coordinator.textView {
             coordinator.model.previewController.textView = nil
@@ -57,8 +58,11 @@ struct PreviewTextEditor: NSViewRepresentable {
             textView: view, renderer: model.renderer, configuration: model.previewConfiguration,
             recordsHistory: coordinator.recordsHistory)
         view.pointSize = model.previewPointSize
-        view.onZoom = { [weak model, weak view] size in
-            model?.previewPointSize = size; view?.pointSize = size
+        view.onZoom = { [weak model, weak view, weak coordinator] size in
+            guard let model else { return }
+            if model.previewPointSize != size { model.previewPointSize = size }
+            view?.pointSize = size
+            coordinator?.schedulePointSizeRefresh()
         }
         // Through the model's announcement coordinator, so the readout and the missing-characters note never both
         // speak for the same moment: a scheduled readout holds a pending note back past its delay
@@ -80,6 +84,7 @@ struct PreviewTextEditor: NSViewRepresentable {
         private(set) var recipeUpdates: [String] = []
         private(set) var sampleTextSyncCount = 0
         private(set) var caretAttributionUpdateCount = 0
+        private(set) var pointSizeRefreshTask: Task<Void, Never>?
         init(model: AppModel) {
             self.model = model
             super.init()
@@ -128,7 +133,40 @@ struct PreviewTextEditor: NSViewRepresentable {
                 view.scheduleAttributionAnnouncement(for: next)
             }
         }
+        func cancelPendingRefresh() {
+            pointSizeRefreshTask?.cancel()
+            pointSizeRefreshTask = nil
+        }
+        func schedulePointSizeRefresh() {
+            guard pointSizeRefreshTask == nil else { return }
+            pointSizeRefreshTask = Task { @MainActor [weak self] in
+                await Task.yield()
+                guard !Task.isCancelled, let self else { return }
+                self.pointSizeRefreshTask = nil
+                self.refresh()
+            }
+        }
+        func refreshFromViewUpdate() {
+            guard let view = textView else { return }
+            let nextConfiguration = model.previewConfiguration
+            let hasSampleChange = syncedSampleTextRevision != model.sampleTextRevision && !view.hasMarkedText()
+            let hasNonSizeChange =
+                hasSampleChange
+                || styler.configuration.mode != nextConfiguration.mode
+                || styler.configuration.colourByFont != nextConfiguration.colourByFont
+            if hasNonSizeChange {
+                refresh()
+                return
+            }
+            if view.pointSize != model.previewPointSize {
+                view.pointSize = model.previewPointSize
+            }
+            if styler.configuration.pointSize != nextConfiguration.pointSize {
+                schedulePointSizeRefresh()
+            }
+        }
         func refresh() {
+            cancelPendingRefresh()
             guard let view = textView else { return }
             var needsCaretUpdate = false
             if syncedSampleTextRevision != model.sampleTextRevision, !view.hasMarkedText() {

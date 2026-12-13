@@ -2,6 +2,8 @@ import AppKit
 import CoreText
 import FPCore
 import FPMacServices
+import Observation
+import SwiftUI
 import Testing
 
 @testable import FPAppUI
@@ -142,5 +144,28 @@ import Testing
         model.recipe.setSampleText("x")
         model.recipe.setSampleText("ae\u{301}")
         #expect(model.missingNote() != nil && model.missingNoteEvalCount == 2)
+    }
+    @Test func sizeSliderBindingSkipsUnchangedRoundedPointSize() throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            var count: Int { lock.withLock { value } }
+            func increment() { lock.withLock { value += 1 } }
+        }
+        let rig = try ShellRig()
+        let model = AppModel(services: rig.services)
+        model.previewPointSize = 30
+        let binding = PreviewPane.previewPointSizeBinding(for: model)
+        let invalidations = Counter()
+        withObservationTracking {
+            _ = model.previewPointSize
+        } onChange: {
+            invalidations.increment()
+        }
+        binding.wrappedValue = 30.2
+        binding.wrappedValue = 29.6
+        #expect(model.previewPointSize == 30 && invalidations.count == 0)
+        binding.wrappedValue = 31.4
+        #expect(model.previewPointSize == 31 && invalidations.count == 1)
     }
 }

@@ -320,8 +320,8 @@ import Testing
             e.coordinator.refresh()
         }
 
-        // Fonts still come from the renderer (a cache hit after its file-stamp check); sources and runs are kept.
-        #expect(styler.fontRebuildCount == beforeRebuild + 3 && spy.builtFontCalls == 0)
+        // Colour-only toggles on a mix update only display attributes; fonts, sources and runs are kept.
+        #expect(styler.fontRebuildCount == beforeRebuild && spy.totalFontLoads == 0)
         #expect(styler.sourceLookupCount == beforeLookup)
         #expect(styler.sourceCacheClearCount == beforeClear)
         #expect(styler.runComputeCount == beforeRuns)
@@ -526,5 +526,101 @@ import Testing
         #expect(previewURL(previewFont(e.textView, at: 1))?.lastPathComponent == "LastResort.otf")
         #expect(CTFontGetSize(previewFont(e.textView, at: 1)) == 24)
         #expect(previewURL(previewFont(e.textView, at: 0))?.path == f.a.path)
+    }
+    @Test func scaleAndWeightEditsKeepRoutingCachesAndMatchAFreshRebuild() throws {
+        let f = try PreviewFixtureFonts()
+        let spy = CountingFontRenderer()
+        let text = "ab漢c한"
+        let m = f.model([f.a, f.b, f.v], text: text, renderer: spy)
+        m.colourByFont = true
+        let e = PreviewTextEditor.makeEditor(model: m)
+        let styler = try #require(e.coordinator.styler)
+        _ = m.missingNote(for: m.previewConfiguration)
+
+        let beforeClear = styler.sourceCacheClearCount
+        let beforeLookup = styler.sourceLookupCount
+        let beforeRuns = styler.runComputeCount
+        let beforeMissing = m.missingNoteEvalCount
+
+        m.edit { recipe in
+            recipe.setAdjustments(for: f.a.key, weight: 700, scale: 1.2)
+            recipe.setAdjustments(for: f.b.key, weight: nil, scale: 0.85)
+        }
+        e.coordinator.refresh()
+        _ = m.missingNote(for: m.previewConfiguration)
+
+        #expect(styler.sourceCacheClearCount == beforeClear)
+        #expect(styler.sourceLookupCount == beforeLookup)
+        #expect(styler.runComputeCount == beforeRuns)
+        #expect(m.missingNoteEvalCount == beforeMissing)
+
+        let fresh = f.styled(m.recipe.mix(), text: text, size: m.previewPointSize, colour: m.colourByFont)
+        let actualStorage = try #require(e.textView.textStorage)
+        let expectedStorage = try #require(fresh.1.textStorage)
+        #expect(actualStorage.length == expectedStorage.length)
+
+        for index in 0..<actualStorage.length {
+            let actual = actualStorage.attributes(at: index, effectiveRange: nil)
+            let expected = expectedStorage.attributes(at: index, effectiveRange: nil)
+            let actualFont = previewFont(e.textView, at: index)
+            let expectedFont = previewFont(fresh.1, at: index)
+            #expect(CTFontGetSize(actualFont) == CTFontGetSize(expectedFont))
+            #expect(previewURL(actualFont) == previewURL(expectedFont))
+            let actualParagraph = try #require(actual[.paragraphStyle] as? NSParagraphStyle)
+            let expectedParagraph = try #require(expected[.paragraphStyle] as? NSParagraphStyle)
+            #expect(abs(actualParagraph.minimumLineHeight - expectedParagraph.minimumLineHeight) < 0.0001)
+            #expect(abs(actualParagraph.maximumLineHeight - expectedParagraph.maximumLineHeight) < 0.0001)
+            #expect((actual[.strokeWidth] as? Double) == (expected[.strokeWidth] as? Double))
+            #expect((actual[.strokeColor] as? NSColor) == (expected[.strokeColor] as? NSColor))
+            #expect(abs((actual[.kern] as? Double ?? 0) - (expected[.kern] as? Double ?? 0)) < 0.0001)
+            #expect((actual[.foregroundColor] as? NSColor) == (expected[.foregroundColor] as? NSColor))
+            #expect((actual[.backgroundColor] as? NSColor) == (expected[.backgroundColor] as? NSColor))
+            #expect((actual[.underlineStyle] as? Int) == (expected[.underlineStyle] as? Int))
+            #expect((actual[.underlineColor] as? NSColor) == (expected[.underlineColor] as? NSColor))
+            #expect((actual[.toolTip] as? String) == (expected[.toolTip] as? String))
+        }
+    }
+    @Test func colourToggleMatchesFreshRebuildIncludingSyntheticBoldAndMissingRuns() throws {
+        let f = try PreviewFixtureFonts()
+        let spy = CountingFontRenderer()
+        let mix = Mix(fonts: [.init(face: f.a, weight: 700), .init(face: f.b)])
+        let text = "a漢한"
+        let m = f.model([], text: text, renderer: spy)
+        m.trial = PreviewTrial(mix: mix, banner: "test")
+        let e = PreviewTextEditor.makeEditor(model: m)
+        let styler = try #require(e.coordinator.styler)
+
+        spy.resetCounts()
+        let beforeRebuild = styler.fontRebuildCount
+
+        for enabled in [true, false, true] {
+            m.colourByFont = enabled
+            e.coordinator.refresh()
+
+            #expect(styler.fontRebuildCount == beforeRebuild)
+            #expect(spy.totalFontLoads == 0)
+
+            let fresh = f.styled(mix, text: text, size: m.previewPointSize, colour: enabled)
+            let actualStorage = try #require(e.textView.textStorage)
+            let expectedStorage = try #require(fresh.1.textStorage)
+            #expect(actualStorage.length == expectedStorage.length)
+
+            for index in 0..<actualStorage.length {
+                let actual = actualStorage.attributes(at: index, effectiveRange: nil)
+                let expected = expectedStorage.attributes(at: index, effectiveRange: nil)
+                let actualFont = previewFont(e.textView, at: index)
+                let expectedFont = previewFont(fresh.1, at: index)
+                #expect(CTFontGetSize(actualFont) == CTFontGetSize(expectedFont))
+                #expect(previewURL(actualFont) == previewURL(expectedFont))
+                #expect((actual[.strokeWidth] as? Double) == (expected[.strokeWidth] as? Double))
+                #expect((actual[.strokeColor] as? NSColor) == (expected[.strokeColor] as? NSColor))
+                #expect(abs((actual[.kern] as? Double ?? 0) - (expected[.kern] as? Double ?? 0)) < 0.0001)
+                #expect((actual[.foregroundColor] as? NSColor) == (expected[.foregroundColor] as? NSColor))
+                #expect((actual[.backgroundColor] as? NSColor) == (expected[.backgroundColor] as? NSColor))
+                #expect((actual[.underlineStyle] as? Int) == (expected[.underlineStyle] as? Int))
+                #expect((actual[.underlineColor] as? NSColor) == (expected[.underlineColor] as? NSColor))
+                #expect((actual[.toolTip] as? String) == (expected[.toolTip] as? String))
+            }
+        }
     }
 }

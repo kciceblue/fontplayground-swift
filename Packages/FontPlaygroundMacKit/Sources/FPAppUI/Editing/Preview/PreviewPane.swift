@@ -78,16 +78,22 @@ public struct PreviewPane: View {
         Toggle(PreviewText.colourByFont, isOn: $model.colourByFont).toggleStyle(.button).help(
             Text(PreviewText.colourHelp))
     }
+    @MainActor static func previewPointSizeBinding(for model: AppModel) -> Binding<Double> {
+        Binding(
+            get: { Double(model.previewPointSize) },
+            set: {
+                let next = Int($0.rounded())
+                if model.previewPointSize != next {
+                    model.previewPointSize = next
+                }
+            })
+    }
     private var sizeControls: some View {
         HStack(spacing: 8) {
             Text(PreviewText.size)
-            Slider(
-                value: Binding(
-                    get: { Double(model.previewPointSize) }, set: { model.previewPointSize = Int($0.rounded()) }),
-                in: 10...96
-            )
-            .frame(width: 140).accessibilityLabel(Text(PreviewText.sizeAccessibilityLabel)).accessibilityValue(
-                Text(PreviewText.sizeAccessibilityValue(model.previewPointSize)))
+            Slider(value: Self.previewPointSizeBinding(for: model), in: 10...96)
+                .frame(width: 140).accessibilityLabel(Text(PreviewText.sizeAccessibilityLabel)).accessibilityValue(
+                    Text(PreviewText.sizeAccessibilityValue(model.previewPointSize)))
             PreviewSizeReadout(pointSize: model.previewPointSize)
         }.fixedSize(horizontal: true, vertical: false)
     }
