@@ -112,3 +112,30 @@ def test_validate_rejects_scale_that_overflows_upem(font_dir):
     errors = ForgeSpec(materials=[MaterialSpec(c, scale=9.0)]).validate()
     assert errors and "too large" in errors[0]
     assert ForgeSpec(materials=[MaterialSpec(c, scale=8.0)]).validate() == []
+
+
+def test_forge_skips_subsetter_in_finish_for_normal_merges(font_dir, tmp_path, monkeypatch):
+    from fpengine import merge as M
+
+    def fail_subsetter(*_args, **_kwargs):
+        raise AssertionError("Subsetter must not run in finish() on normal merges")
+
+    monkeypatch.setattr(M, "Subsetter", fail_subsetter)
+
+    # Multi-font merge with GPOS kerning (K.ttf) + CJK (B.otf).
+    k, b = faces(font_dir, "K.ttf", "B.otf")
+    multi_out = tmp_path / "multi.ttf"
+    multi_report = forge(
+        ForgeSpec(materials=[MaterialSpec(k), MaterialSpec(b)], script_rules={"han": 1}, family_name="MultiNoSub"),
+        multi_out,
+    )
+    with TTFont(str(multi_out)) as f:
+        assert f["maxp"].numGlyphs == len(f.getBestCmap()) + 1 == multi_report.total_glyphs
+        assert _pairpos_values(f)[("uni0061", "uni0062")] == -50
+
+    # Single-font forge with GPOS kerning (K.ttf).
+    single_out = tmp_path / "single.ttf"
+    single_report = forge(ForgeSpec(materials=[MaterialSpec(k)], family_name="SingleNoSub"), single_out)
+    with TTFont(str(single_out)) as f:
+        assert f["maxp"].numGlyphs == len(f.getBestCmap()) + 1 == single_report.total_glyphs
+        assert _pairpos_values(f)[("uni0061", "uni0062")] == -50

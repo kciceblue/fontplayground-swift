@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -9,6 +10,8 @@ from fontTools.merge import Merger
 from fontTools.otlLib.maxContextCalc import maxCtxFont
 from fontTools.subset import Subsetter
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables import otTables
+from fontTools.ttLib.tables.otBase import BaseTable, ValueRecord
 
 from fpengine.naming import FORGED_NOTICE as FORGED_NOTICE
 from fpengine.naming import ForgeStamp, clean_name, font_revision, unique_id, version_string
@@ -27,6 +30,15 @@ MAX_GLYPHS = 65535
 LEFTOVER_TABLES = ("DSIG", "fpgm", "prep", "cvt ")
 # 'name' addresses its strings with 16-bit offsets, so every record together must fit in 64 KB.
 NAME_TABLE_LIMIT = 0xFFFF
+_DUPLICATE_NOTDEF_RE = re.compile(r"^\.notdef\.\d+$")
+_GDEF_SUBTABLE_ATTRS = (
+    "GlyphClassDef",
+    "AttachList",
+    "LigCaretList",
+    "MarkAttachClassDef",
+    "MarkGlyphSetsDef",
+    "VarStore",
+)
 
 
 def merge_fonts(paths: list[str]) -> TTFont:
@@ -50,6 +62,167 @@ def final_subset(font: TTFont, codepoints) -> None:
     finally:
         if name is not None and "prune_post_subset" in name.__dict__:
             del name.prune_post_subset
+
+
+def _remove_glyphs(font: TTFont, drop: set[str]) -> None:
+    """Remove `drop` from GlyphOrder, glyf (remapping raw composites), hmtx, post, and maxp."""
+    order = font.getGlyphOrder()
+    new_order = [g for g in order if g not in drop]
+    glyf = font["glyf"]
+    old_order = getattr(glyf, "glyphOrder", order)
+    indices = [i for i, g in enumerate(old_order) if g not in drop]
+    glyphmap = {old_id: new_id for new_id, old_id in enumerate(indices)}
+    for g in drop:
+        glyf.glyphs.pop(g, None)
+    for glyph in glyf.glyphs.values():
+        if hasattr(glyph, "data"):
+            glyph.remapComponentsFast(glyphmap)
+    glyf.glyphOrder = [g for g in old_order if g not in drop]
+
+    if "hmtx" in font:
+        metrics = font["hmtx"].metrics
+        for g in drop:
+            metrics.pop(g, None)
+
+    if "post" in font:
+        post = font["post"]
+        if hasattr(post, "glyphOrder") and post.glyphOrder is not None:
+            post.glyphOrder = [g for g in post.glyphOrder if g not in drop]
+        if hasattr(post, "mapping") and isinstance(post.mapping, dict):
+            for g in drop:
+                post.mapping.pop(g, None)
+        if hasattr(post, "extraNames") and post.extraNames is not None:
+            post.extraNames = [g for g in post.extraNames if g not in drop]
+
+    font.setGlyphOrder(new_order)
+    if "maxp" in font:
+        font["maxp"].numGlyphs = len(new_order)
+
+
+def _ot_table_references_any(root: object, candidates: set[str]) -> bool:
+    """Return True if any glyph name in `candidates` appears inside an OpenType layout table."""
+    stack: list[object] = [root]
+    visited: set[int] = set()
+    while stack:
+        obj = stack.pop()
+        if obj is None or isinstance(obj, (int, float, bool, bytes, ValueRecord)):
+            continue
+        if isinstance(obj, str):
+            if obj in candidates:
+                return True
+            continue
+        obj_id = id(obj)
+        if obj_id in visited:
+            continue
+        visited.add(obj_id)
+        if isinstance(obj, otTables.ClassDef):
+            class_defs = getattr(obj, "classDefs", None)
+            if class_defs and any(name in class_defs for name in candidates):
+                return True
+            continue
+        if isinstance(obj, otTables.Coverage):
+            glyphs = getattr(obj, "glyphs", None)
+            if glyphs and not candidates.isdisjoint(glyphs):
+                return True
+            continue
+        if isinstance(obj, dict):
+            if any(name in obj for name in candidates):
+                return True
+            for val in obj.values():
+                if isinstance(val, str):
+                    if val in candidates:
+                        return True
+                elif val is not None and not isinstance(val, (int, float, bool, bytes, ValueRecord)):
+                    stack.append(val)
+        elif isinstance(obj, (list, tuple, set)):
+            for item in obj:
+                if isinstance(item, str):
+                    if item in candidates:
+                        return True
+                elif item is not None and not isinstance(item, (int, float, bool, bytes, ValueRecord)):
+                    stack.append(item)
+        elif isinstance(obj, BaseTable):
+            for val in obj.__dict__.values():
+                if isinstance(val, str):
+                    if val in candidates:
+                        return True
+                elif val is not None and not isinstance(val, (int, float, bool, bytes, ValueRecord)):
+                    stack.append(val)
+    return False
+
+
+def _cmap_has_extra_codepoints_or_refs(font: TTFont, codepoints: set[int], candidates: set[str]) -> bool:
+    for table in font["cmap"].tables:
+        if table.format == 14:
+            for entries in table.uvsDict.values():
+                for cp, glyph_name in entries:
+                    if cp not in codepoints or (glyph_name is not None and glyph_name in candidates):
+                        return True
+        else:
+            cmap = table.cmap
+            if not (cmap.keys() <= codepoints):
+                return True
+            if candidates and not candidates.isdisjoint(cmap.values()):
+                return True
+    return False
+
+
+def _prune_gdef_glyph_class_def(font: TTFont, drop: set[str]) -> None:
+    """Delete pruned glyphs from GDEF.GlyphClassDef and drop empty GlyphClassDef/GDEF tables."""
+    if "GDEF" not in font:
+        return
+    gdef_table = font["GDEF"].table
+    glyph_class_def = getattr(gdef_table, "GlyphClassDef", None)
+    if glyph_class_def is not None and getattr(glyph_class_def, "classDefs", None):
+        for name in drop:
+            glyph_class_def.classDefs.pop(name, None)
+        if not glyph_class_def.classDefs:
+            gdef_table.GlyphClassDef = None
+    if not any(getattr(gdef_table, attr, None) is not None for attr in _GDEF_SUBTABLE_ATTRS):
+        del font["GDEF"]
+
+
+def prune_duplicate_notdefs(font: TTFont, codepoints) -> None:
+    """Drop unreferenced `.notdef.<n>` duplicates directly, falling back to final_subset() if unsafe."""
+    codepoints = set(codepoints)
+    if "glyf" not in font or "cmap" not in font or "kern" in font:
+        final_subset(font, codepoints)
+        return
+
+    order = font.getGlyphOrder()
+    candidates = {g for g in order[1:] if _DUPLICATE_NOTDEF_RE.match(g)}
+
+    if _cmap_has_extra_codepoints_or_refs(font, codepoints, candidates):
+        final_subset(font, codepoints)
+        return
+
+    if not candidates:
+        return
+
+    # Check composite glyf components via raw glyph headers so simple glyph outlines stay unexpanded.
+    glyf = font["glyf"]
+    for name, glyph in glyf.glyphs.items():
+        if name in candidates:
+            continue
+        components = glyph.getComponentNames(glyf)
+        if components and not candidates.isdisjoint(components):
+            final_subset(font, codepoints)
+            return
+
+    for tag in ("GSUB", "GPOS"):
+        if tag in font and _ot_table_references_any(font[tag].table, candidates):
+            final_subset(font, codepoints)
+            return
+
+    if "GDEF" in font:
+        gdef_table = font["GDEF"].table
+        for attr, val in gdef_table.__dict__.items():
+            if attr != "GlyphClassDef" and _ot_table_references_any(val, candidates):
+                final_subset(font, codepoints)
+                return
+
+    _prune_gdef_glyph_class_def(font, candidates)
+    _remove_glyphs(font, candidates)
 
 
 def drop_duplicate_notdefs(font: TTFont) -> None:
@@ -89,35 +262,7 @@ def drop_duplicate_notdefs(font: TTFont) -> None:
     if not drop:
         return
 
-    new_order = [g for g in order if g not in drop]
-    old_order = getattr(glyf, "glyphOrder", order)
-    indices = [i for i, g in enumerate(old_order) if g not in drop]
-    glyphmap = {old_id: new_id for new_id, old_id in enumerate(indices)}
-    for g in drop:
-        glyf.glyphs.pop(g, None)
-    for glyph in glyf.glyphs.values():
-        if hasattr(glyph, "data"):
-            glyph.remapComponentsFast(glyphmap)
-    glyf.glyphOrder = [g for g in old_order if g not in drop]
-
-    if "hmtx" in font:
-        metrics = font["hmtx"].metrics
-        for g in drop:
-            metrics.pop(g, None)
-
-    if "post" in font:
-        post = font["post"]
-        if hasattr(post, "glyphOrder") and post.glyphOrder is not None:
-            post.glyphOrder = [g for g in post.glyphOrder if g not in drop]
-        if hasattr(post, "mapping") and isinstance(post.mapping, dict):
-            for g in drop:
-                post.mapping.pop(g, None)
-        if hasattr(post, "extraNames") and post.extraNames is not None:
-            post.extraNames = [g for g in post.extraNames if g not in drop]
-
-    font.setGlyphOrder(new_order)
-    if "maxp" in font:
-        font["maxp"].numGlyphs = len(new_order)
+    _remove_glyphs(font, drop)
 
 
 def _mac_roman_safe(value: str) -> bool:
@@ -259,11 +404,7 @@ def finish(
     notices: Mapping[int, Sequence[str]] | None = None,
 ) -> None:
     notices = notices or {}
-    codepoints = set(codepoints)
-    if set(font.getBestCmap() or {}) == codepoints:
-        drop_duplicate_notdefs(font)
-    else:
-        final_subset(font, codepoints)
+    prune_duplicate_notdefs(font, codepoints)
     repair_bounds_and_maxp(font)
     set_names(font, *_spec_names(spec), stamp, notices)
     font["head"].fontRevision = font_revision(stamp)
