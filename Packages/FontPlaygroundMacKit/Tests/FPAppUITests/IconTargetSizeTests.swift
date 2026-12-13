@@ -14,11 +14,15 @@ import Testing
             ("plus", ShellText.addFontFolderAccessibilityLabel),
             ("minus", ShellText.removeFolderAccessibilityLabel),
             ("xmark", ShellText.dismiss),
-            ("sidebar.trailing", ShellText.showAdvanced),
         ]
         for item in cases {
             try Self.expectFullTarget(IconButton(symbol: item.symbol, label: item.label) {}, name: item.symbol)
         }
+    }
+
+    @Test(arguments: [false, true])
+    func circularInspectorFocusKeepsTheFullClickTarget(isPresented: Bool) throws {
+        try Self.expectFullTarget(InspectorToolbarButton(isPresented: isPresented) {}, name: "sidebar.trailing")
     }
 
     @Test func iconMenuMeetsMinimumTargetSize() throws {

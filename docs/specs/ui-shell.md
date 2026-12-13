@@ -934,10 +934,12 @@ NavigationSplitView(columnVisibility: $model.sidebarVisibility)
  └─ detail: VStack(spacing: 0) { NoticeStack(model:); PreviewPane(model:) }   (minWidth 360)
         .safeAreaInset(edge: .bottom) { ActionBarView(model:) }
         .inspector(isPresented: $model.inspectorPresented) { AdvancedInspectorView(model:) }   (260/300/420)
-        .toolbar { IconButton(symbol: "sidebar.trailing", label: Show/Hide Advanced) { model.toggleAdvanced() } }
+        .toolbar { InspectorToolbarButton(isPresented: model.inspectorPresented) { model.toggleAdvanced() } }
  .dropDestination(for: URL.self) { urls, _ in model.handleDrop(urls) }
  .alert(…model.alert…)  .sheet(item: $model.sheet)
 ```
+
+The inspector toolbar button uses the native circular button border and a circular keyboard focus effect. Its `sidebar.trailing` symbol keeps the full 24 × 24 pt square click target and the localized Show/Hide Advanced label and help text.
 
 The placeholder bodies of the stubs are `Color.clear` at the minimum sizes above, which is enough to check the layout.
 

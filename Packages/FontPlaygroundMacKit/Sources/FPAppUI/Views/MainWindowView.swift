@@ -27,10 +27,7 @@ public struct MainWindowView: View {
         .transaction { $0.disablesAnimations = true }
         .toolbar {
             ToolbarItem {
-                IconButton(
-                    symbol: "sidebar.trailing",
-                    label: model.inspectorPresented ? ShellText.hideAdvanced : ShellText.showAdvanced
-                ) { model.toggleAdvanced() }
+                InspectorToolbarButton(isPresented: model.inspectorPresented) { model.toggleAdvanced() }
             }
         }
         .dropDestination(for: URL.self) { urls, _ in model.handleDrop(urls) }
@@ -40,5 +37,23 @@ public struct MainWindowView: View {
             case .report(let text): ReportSheet(text: text, system: model.services.system)
             }
         }
+    }
+}
+
+struct InspectorToolbarButton: View {
+    let isPresented: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let label = isPresented ? ShellText.hideAdvanced : ShellText.showAdvanced
+        Button(action: action) {
+            DecorativeSymbol("sidebar.trailing")
+                .accessibleIconTarget()
+                // Only the keyboard ring is circular. Keep the full square hit target.
+                .contentShape(.focusEffect, Circle())
+        }
+        .buttonBorderShape(.circle)
+        .accessibilityLabel(Text(label))
+        .help(Text(label))
     }
 }
