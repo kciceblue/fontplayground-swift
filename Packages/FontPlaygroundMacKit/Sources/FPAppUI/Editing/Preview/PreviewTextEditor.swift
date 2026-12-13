@@ -131,22 +131,35 @@ struct PreviewTextEditor: NSViewRepresentable {
         func refresh() {
             guard let view = textView else { return }
             var needsCaretUpdate = false
+            let nextConfiguration = model.previewConfiguration
+            let configurationChanged = styler.configuration != nextConfiguration
+            var pendingModelText: String?
             if syncedSampleTextRevision != model.sampleTextRevision, !view.hasMarkedText() {
                 sampleTextSyncCount += 1
                 let modelText = model.previewSampleText
                 if !view.string.utf8.elementsEqual(modelText.utf8) {
-                    isApplyingModelText = true
-                    view.noteTextEdit()
-                    undo.disableUndoRegistration()
-                    view.textStorage?.replaceCharacters(
-                        in: NSRange(location: 0, length: (view.string as NSString).length), with: modelText)
-                    undo.enableUndoRegistration(); undo.removeAllActions(); isApplyingModelText = false
-                    needsCaretUpdate = true
+                    pendingModelText = modelText
                 }
                 syncedSampleTextRevision = model.sampleTextRevision
             }
-            let nextConfiguration = model.previewConfiguration
-            if styler.configuration != nextConfiguration {
+            if let modelText = pendingModelText {
+                isApplyingModelText = true
+                view.noteTextEdit()
+                undo.disableUndoRegistration()
+                let replace = {
+                    view.textStorage?.replaceCharacters(
+                        in: NSRange(location: 0, length: (view.string as NSString).length), with: modelText)
+                }
+                if configurationChanged {
+                    styler.apply(nextConfiguration, replacingText: replace)
+                } else {
+                    replace()
+                }
+                undo.enableUndoRegistration()
+                undo.removeAllActions()
+                isApplyingModelText = false
+                needsCaretUpdate = true
+            } else if configurationChanged {
                 styler.apply(nextConfiguration)
                 needsCaretUpdate = true
             }

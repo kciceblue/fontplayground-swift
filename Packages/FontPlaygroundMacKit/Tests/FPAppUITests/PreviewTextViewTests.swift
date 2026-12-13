@@ -130,4 +130,46 @@ import Testing
         #expect(m.previewPointSize == 10)
         #expect(e.textView.textLayoutManager != nil)
     }
+    @Test func combinedTextAndModeRefreshRestylesOnce() throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab"),
+            e = PreviewTextEditor.makeEditor(model: m, recordHistory: true), v = e.textView
+        let styler = try #require(e.coordinator.styler)
+        styler.resetRestyleLog()
+        let runsBefore = styler.runComputeCount
+        let updatedText = "ac漢\nb"
+        m.recipe.setSampleText(updatedText)
+        m.trial = PreviewTrial(mix: Mix(fonts: [.init(face: f.b), .init(face: f.a)]), banner: "Trying")
+        e.coordinator.refresh()
+
+        #expect(v.string == updatedText)
+        #expect(styler.restyledRanges == [NSRange(location: 0, length: (updatedText as NSString).length)])
+        #expect(styler.runComputeCount == runsBefore + 2)
+        #expect(previewURL(previewFont(v, at: 0))?.path == f.b.path)
+        #expect(previewURL(previewFont(v, at: 1))?.path == f.a.path)
+        #expect(previewURL(previewFont(v, at: 2))?.path == f.b.path)
+    }
+    @Test func externalSampleTextUpdateDefersUntilMarkedTextEnds() throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab"),
+            e = PreviewTextEditor.makeEditor(model: m, recordHistory: true), v = e.textView
+        v.setSelectedRange(NSRange(location: 2, length: 0))
+        v.setMarkedText(
+            "ha", selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(v.hasMarkedText())
+
+        let revisionBefore = e.coordinator.syncedSampleTextRevision
+        m.recipe.setSampleText("external")
+        e.coordinator.refresh()
+
+        #expect(v.hasMarkedText())
+        #expect(v.string == "abha")
+        #expect(e.coordinator.syncedSampleTextRevision == revisionBefore)
+
+        v.unmarkText()
+        #expect(!v.hasMarkedText())
+        e.coordinator.refresh()
+
+        #expect(v.string == "external")
+        #expect(e.coordinator.syncedSampleTextRevision == m.sampleTextRevision)
+    }
 }

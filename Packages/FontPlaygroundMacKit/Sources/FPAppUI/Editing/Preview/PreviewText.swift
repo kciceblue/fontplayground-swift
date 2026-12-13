@@ -21,10 +21,19 @@ public enum PreviewText {
     public static var sampleText: String {
         String(localized: "Sample Text", bundle: .module, comment: "preview.sampleText")
     }
+    @TaskLocal static var samplePresetScanObserver: (@Sendable () -> Void)?
+    private static let maxSamplePresetUTF8Count =
+        Samples.presets.map { max($0.text.utf8.count, $0.text.decomposedStringWithCanonicalMapping.utf8.count) }.max()
+        ?? 0
+    private static var customText: String {
+        String(localized: "Custom Text", bundle: .module, comment: "preview.customText")
+    }
     public static func sampleSelectionLabel(_ text: String) -> String {
         // Derive the selection from the recipe so typing, undo and document loads stay in sync.
+        guard text.utf8.count <= maxSamplePresetUTF8Count else { return customText }
+        Self.samplePresetScanObserver?()
         guard let preset = Samples.presets.first(where: { $0.text.utf8.elementsEqual(text.utf8) }) else {
-            return String(localized: "Custom Text", bundle: .module, comment: "preview.customText")
+            return customText
         }
         return ModelText.samplePresetLabel(preset.id)
     }
