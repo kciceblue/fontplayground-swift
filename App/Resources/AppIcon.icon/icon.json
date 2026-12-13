@@ -1,5 +1,34 @@
 {
-  "fill": { "automatic-gradient": "display-p3:0.20000,0.38000,0.92000,1.00000" },
-  "groups": [{ "layers": [{ "image-name": "mark.png", "name": "mark" }] }],
+  "fill-specializations": [
+    { "value": { "solid": "srgb:0.98824,0.94902,0.88235,1.00000" } },
+    { "appearance": "dark", "value": { "solid": "srgb:0.02745,0.00392,0.16863,1.00000" } }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "name": "Cobalt",
+          "image-name": "mark.png",
+          "glass": false,
+          "hidden-specializations": [
+            { "value": false },
+            { "appearance": "dark", "value": true }
+          ]
+        },
+        {
+          "name": "Dusk",
+          "image-name": "mark-dark.png",
+          "glass": false,
+          "hidden-specializations": [
+            { "value": true },
+            { "appearance": "dark", "value": false }
+          ]
+        }
+      ],
+      "shadow": { "kind": "neutral", "opacity": 0 },
+      "specular": false,
+      "translucency": { "enabled": false, "value": 0 }
+    }
+  ],
   "supported-platforms": { "squares": "shared" }
 }

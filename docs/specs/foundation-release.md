@@ -1067,7 +1067,7 @@ uv run --project engine python tools/reference_parity.py
   - Homebrew cask (B-9).
 
 ### Touched paths
-- `App/project.yml` (edit: build phases, icon), `App/Info.plist` (edit: icon keys if missing), `App/Resources/AppIcon.icon/{icon.json,Assets/mark.png}` (new), `App/Resources/Assets.xcassets/AppIcon.appiconset` (delete, if WP-501 created it), `App/Sources/Launcher.swift` (edit)
+- `App/project.yml` (edit: build phases, icon), `App/Info.plist` (edit: icon keys if missing), `App/Resources/AppIcon.icon/{icon.json,Assets/mark.png,Assets/mark-dark.png}` (new), `App/Resources/Assets.xcassets/AppIcon.appiconset` (delete, if WP-501 created it), `App/Sources/Launcher.swift` (edit)
 - `Packages/FontPlaygroundMacKit/Sources/FPAppUI/SelfTest/{SelfTest.swift,SelfTestRunner.swift,SelfTestDeadline.swift,SelfTestOutput.swift,BuiltFontCheck.swift}` (new), `…/FPAppUI/Resources/self-test.fontrecipe` (new), `…/FPAppUI/Diagnostics/AppLog.swift` (new unless WP-501 has one)
 - `Packages/FontPlaygroundMacKit/Tests/FPAppUITests/SelfTestTests.swift` (new)
 - `scripts/{embed-helper.sh,collect-licenses.sh,sign-app.sh,notarize.sh,make-dmg.sh,check-sdk.sh,check-bundle.sh,release.sh}` (new), `scripts/icon/render-mark.swift` (new), `scripts/tests/{test_crit_1_check_sdk.sh,test_tooling_1_sign_adhoc.sh}` (new)
@@ -1119,16 +1119,8 @@ python3 tools/release/collect_licenses.py --app <app> --repo <root> [--check]
 - `--check` (used by `check-bundle.sh --release` and by WP-602) exits 1 and names each problem if: a component that `detect` finds has no files; a listed file is missing or empty; a wheel has no licence file; or `index.json` lacks any of `Font Playground`, `CPython`, `fonttools`, `skia-pathops`, `unicodedata2`.
 
 **3. Icon (TOOLING-9).**
-- `App/Resources/AppIcon.icon/icon.json`:
-
-  ```json
-  {
-    "fill" : { "automatic-gradient" : "display-p3:0.20000,0.38000,0.92000,1.00000" },
-    "groups" : [ { "layers" : [ { "image-name" : "mark.png", "name" : "mark" } ] } ],
-    "supported-platforms" : { "squares" : "shared" }
-  }
-  ```
-- `Assets/mark.png` (1024×1024, transparent) comes from `swift scripts/icon/render-mark.swift App/Resources/AppIcon.icon/Assets/mark.png`. The script draws a geometric mark with CoreGraphics paths only (two overlapping rounded letter-like forms in white and 60 % white), with **no font glyphs**, so no font licence applies to the icon. The PNG is committed. The maintainer may replace the art later without a spec change.
+- `App/Resources/AppIcon.icon/icon.json` defines one icon with two appearances. The default uses `Assets/mark.png` (orange and cobalt on ivory). Dark uses `Assets/mark-dark.png` (coral and periwinkle on midnight blue). Both marks show two overlapping lowercase a forms.
+- Each appearance selects its own solid fill and exactly one 1024×1024 transparent foreground. The artwork includes the glass highlights. Keep extra layer effects off. macOS selects the rendition using the user's icon appearance settings. The committed PNG files are the source artwork. `scripts/icon/render-mark.swift` renders the original geometric placeholder only.
 - Xcode 26+ compiles an `.icon` in the target's resources together with any asset catalog into one `Assets.car`, plus `AppIcon.icns`, and merges `CFBundleIconName`/`CFBundleIconFile` from actool's partial plist. Keep `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon`. Remove any empty `AppIcon.appiconset` from `Assets.xcassets`, because two icons named AppIcon collide.
 - If the pinned xcodegen treats `AppIcon.icon` as a group (after `make app`, `Contents/Resources` contains `icon.json` or `mark.png` loose, or `Assets.car` has no `AppIcon`), declare it under `options.fileTypes: { icon: { file: true, buildPhase: resources } }`. If that does not work either, exclude it from sources and add a preBuild script running `xcrun actool App/Resources/AppIcon.icon App/Resources/Assets.xcassets --compile "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH" --platform macosx --minimum-deployment-target 14.0 --app-icon AppIcon --output-partial-info-plist "$DERIVED_FILE_DIR/icon-partial.plist"`, with both icon keys written in `Info.plist`. The ACs check the result, not the route.
 
@@ -1391,6 +1383,7 @@ Secret names (values never in the repository):
 | `test_tooling_8_single_version` | `MARKETING_VERSION` in `App/Version.xcconfig` equals `engine/pyproject.toml` `project.version` |
 | `test_tooling_8_info_plist_release_keys` | `plistlib` on `App/Info.plist`: literal values `CFBundleName` = `CFBundleDisplayName` = `Font Playground`, `CFBundlePackageType` = `APPL`, `LSApplicationCategoryType` = `public.app-category.graphics-design`, `NSHumanReadableCopyright` = the line of `LICENSE` that starts with `Copyright`, `CFBundleDevelopmentRegion` = `en`, `NSHighResolutionCapable` is `True`, the five usage descriptions are non-empty strings; build-setting references `CFBundleIdentifier` = `$(PRODUCT_BUNDLE_IDENTIFIER)`, `CFBundleExecutable` = `$(EXECUTABLE_NAME)`, `CFBundleShortVersionString` = `$(MARKETING_VERSION)`, `CFBundleVersion` = `$(CURRENT_PROJECT_VERSION)`, `LSMinimumSystemVersion` = `$(MACOSX_DEPLOYMENT_TARGET)`; `CFBundleIconName` = `AppIcon` (and `CFBundleIconFile` = `AppIcon` if present); `NSRequiresAquaSystemAppearance`, `UIDesignRequiresCompatibility` and `LSUIElement` absent. `App/project.yml` contains `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon` |
 | `test_tooling_9_icon_composer_document` | `App/Resources/AppIcon.icon/icon.json` parses, and every `image-name` it references exists under `Assets/` as a PNG whose IHDR says 1024×1024 |
+| `test_tooling_9_icon_selects_one_mark_per_appearance` | Default and dark renditions use different fills and each shows only its matching artwork |
 | `test_tooling_10_arm64_only_build_settings` | `App/project.yml` sets `ARCHS: arm64`; `scripts/embed-helper.sh` contains `lipo -thin arm64` |
 | `test_tooling_1_release_order` | In `scripts/release.sh`, the first `notarize.sh "$APP"` occurs before `make-dmg.sh`, which occurs before `notarize.sh` of the DMG. `sign-app.sh` never passes `--deep` to a signing call (only to `--verify`). `release.yml` references exactly the six secret names |
 | `test_tooling_1_distribution_reads_authority_without_relaxing_checks` | Runs the real bundle checker against temporary fake tools whose terse codesign output omits Authority, while verbose output includes it. Developer ID with a timestamp passes; Apple Development, ad-hoc and missing-timestamp signatures fail. No real bundle, certificate or Apple tool is used. |

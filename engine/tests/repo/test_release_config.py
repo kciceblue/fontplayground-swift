@@ -65,6 +65,22 @@ def test_tooling_9_icon_composer_document() -> None:
     assert not (ROOT / "App/Resources/Assets.xcassets/AppIcon.appiconset").exists()
 
 
+def test_tooling_9_icon_selects_one_mark_per_appearance() -> None:
+    directory = ROOT / "App/Resources/AppIcon.icon"
+    icon = json.loads((directory / "icon.json").read_text())
+    fills = {item.get("appearance", "default"): item["value"] for item in icon["fill-specializations"]}
+    assert fills["default"] != fills["dark"]
+    visible: dict[str, list[str]] = {"default": [], "dark": []}
+    for group in icon["groups"]:
+        for layer in group["layers"]:
+            hidden = {item.get("appearance", "default"): item["value"] for item in layer["hidden-specializations"]}
+            for appearance, images in visible.items():
+                if not hidden[appearance]:
+                    images.append(layer["image-name"])
+    assert visible == {"default": ["mark.png"], "dark": ["mark-dark.png"]}
+    assert (directory / "Assets/mark.png").read_bytes() != (directory / "Assets/mark-dark.png").read_bytes()
+
+
 def test_tooling_10_arm64_only_build_settings() -> None:
     assert re.search(r"^\s+ARCHS: arm64$", (ROOT / "App/project.yml").read_text(), re.M)
     assert "lipo -thin arm64" in (ROOT / "scripts/embed-helper.sh").read_text()
