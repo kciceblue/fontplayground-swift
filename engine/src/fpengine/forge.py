@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import multiprocessing
 import os
@@ -55,10 +56,24 @@ class _PrepareError:
 
 
 @dataclass(frozen=True)
+class _PrepareProgress:
+    index: int
+    fraction: float
+
+
+@dataclass(frozen=True)
 class _PrepareResult:
     index: int
     prepared: PreparedFont | None = None
     error: _PrepareError | None = None
+
+
+def _accepts_progress(fn) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "progress" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 def _estimate_material_prepare_cost(
@@ -115,15 +130,29 @@ def _prepare_worker(task_queue, result_queue, workdir_str: str, prepare_fn) -> N
             if task is None:
                 return
             try:
-                pf = prepare_fn(
-                    task.material,
-                    task.codepoints,
-                    task.target_upem,
-                    task.weight,
-                    task.scale,
-                    Path(task.workdir),
-                    task.index,
-                )
+                if _accepts_progress(prepare_fn):
+                    pf = prepare_fn(
+                        task.material,
+                        task.codepoints,
+                        task.target_upem,
+                        task.weight,
+                        task.scale,
+                        Path(task.workdir),
+                        task.index,
+                        progress=lambda fraction, idx=task.index: result_queue.put(
+                            _PrepareProgress(index=idx, fraction=fraction)
+                        ),
+                    )
+                else:
+                    pf = prepare_fn(
+                        task.material,
+                        task.codepoints,
+                        task.target_upem,
+                        task.weight,
+                        task.scale,
+                        Path(task.workdir),
+                        task.index,
+                    )
                 result_queue.put(_PrepareResult(index=task.index, prepared=pf))
             except ForgeError as exc:
                 result_queue.put(
@@ -206,12 +235,32 @@ def _prepare_serial(
 ) -> list[PreparedFont]:
     prepared: list[PreparedFont] = []
     n = len(spec.materials)
+    accepts_progress = _accepts_progress(prepare)
     for i, m in enumerate(spec.materials):
-        report_progress(f"prepare:{m.face.display_name}", 0.05 + 0.6 * i / n)
+        stage_label = f"prepare:{i}:{m.face.display_name}"
+        report_progress(stage_label, 0.05 + 0.6 * i / n)
         try:
-            prepared.append(
-                prepare(m, p.assignments[i], target_upem, spec.resolved_weight(i), spec.resolved_scale(i), workdir, i)
-            )
+            if accepts_progress:
+
+                def on_substage(local_fraction: float, idx: int = i, label: str = stage_label) -> None:
+                    clamped = min(1.0, max(0.0, local_fraction))
+                    report_progress(label, 0.05 + 0.6 * (idx + clamped) / n)
+
+                pf = prepare(
+                    m,
+                    p.assignments[i],
+                    target_upem,
+                    spec.resolved_weight(i),
+                    spec.resolved_scale(i),
+                    workdir,
+                    i,
+                    progress=on_substage,
+                )
+            else:
+                pf = prepare(
+                    m, p.assignments[i], target_upem, spec.resolved_weight(i), spec.resolved_scale(i), workdir, i
+                )
+            prepared.append(pf)
         except ForgeError as e:
             if e.material_index is None:
                 e.material_index = i
@@ -284,18 +333,28 @@ def _prepare_parallel(
                 workers.append(worker)
             dispatch(slot)
         completed = 0
+        material_progress = [0.0] * n
+        last_fraction = 0.05
         while completed < n:
             cancel.checkpoint()
             try:
-                res: _PrepareResult = result_queue.get(timeout=_PREPARE_POLL_INTERVAL)
+                msg: _PrepareProgress | _PrepareResult = result_queue.get(timeout=_PREPARE_POLL_INTERVAL)
             except queue.Empty:
                 lost = next((i for i, slot in assigned.items() if workers[slot].exitcode is not None), None)
                 if lost is None:
                     continue
                 # A worker can finish sending a structured failure just as the poll expires.
-                try:
-                    res = result_queue.get_nowait()
-                except queue.Empty:
+                res: _PrepareResult | None = None
+                while True:
+                    try:
+                        drained: _PrepareProgress | _PrepareResult = result_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    if isinstance(drained, _PrepareProgress):
+                        continue
+                    res = drained
+                    break
+                if res is None:
                     code = workers[assigned[lost]].exitcode
                     raise ForgeError(
                         "prepare",
@@ -303,6 +362,17 @@ def _prepare_parallel(
                         f"prepare worker exited unexpectedly (exit code {code})",
                         material_index=lost,
                     ) from None
+                msg = res
+            if isinstance(msg, _PrepareProgress):
+                clamped = min(1.0, max(0.0, msg.fraction))
+                if clamped > material_progress[msg.index]:
+                    material_progress[msg.index] = clamped
+                    agg = 0.05 + 0.6 * sum(material_progress) / n
+                    if completed < n and round(agg, 4) > round(last_fraction, 4):
+                        last_fraction = agg
+                        report_progress("prepare:progress", agg)
+                continue
+            res = msg
             if res.error is not None:
                 raise ForgeError(
                     res.error.stage,
@@ -313,10 +383,13 @@ def _prepare_parallel(
                 )
             assert res.prepared is not None
             prepared[res.index] = res.prepared
+            material_progress[res.index] = 1.0
             dispatch(assigned.pop(res.index))
             completed += 1
             if completed < n:
-                report_progress("prepare", 0.05 + 0.6 * completed / n)
+                agg = max(last_fraction, 0.05 + 0.6 * sum(material_progress) / n)
+                last_fraction = agg
+                report_progress("prepare", agg)
         _join_workers_interruptible(workers)
     except BaseException:
         cancelled_or_failed = True
@@ -537,20 +610,20 @@ def forge(
         base_font = TTFont(prepared[spec.base_index].path)
         try:
             weight = spec.resolved_weight(spec.base_index) or base.face.weight_class
-            M.finish(
-                font,
-                spec,
-                base_font,
-                set(p.source),
-                weight,
-                stamp=stamp,
-                fs_type=fs_type,
-                licence_description=licence_description,
-                notices=notices,
-            )
+            finish_kwargs: dict[str, object] = {
+                "stamp": stamp,
+                "fs_type": fs_type,
+                "licence_description": licence_description,
+                "notices": notices,
+            }
+            if _accepts_progress(M.finish):
+                finish_kwargs["progress"] = lambda f: report_progress("finish", 0.85 + 0.05 * min(1.0, max(0.0, f)))
+            M.finish(font, spec, base_font, set(p.source), weight, **finish_kwargs)
             omitted, first = M.finalize_cmap(font)
+            report_progress("finish", 0.92)
             out.parent.mkdir(parents=True, exist_ok=True)
             font.save(str(out))
+            report_progress("finish", 0.94)
         except ForgeError:
             raise
         except Exception as e:

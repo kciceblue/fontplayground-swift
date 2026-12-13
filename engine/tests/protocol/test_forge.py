@@ -32,7 +32,12 @@ def test_parallel_prepare_reports_completed_count_without_a_material(run_helper,
     assert code == 0, stderr
     prepare = [event for event in events if event.get("stage") == "prepare"]
     assert all("material_index" not in event for event in prepare)
-    assert [(e["done"], e["total"], e["fraction"]) for e in prepare] == [(0, 3, 0.05), (1, 3, 0.25), (2, 3, 0.45)]
+    assert len(prepare) > len(names)
+    assert all(0 <= e["done"] < e["total"] == len(names) for e in prepare)
+    assert [e["done"] for e in prepare] == sorted(e["done"] for e in prepare)
+    assert sorted(set(e["done"] for e in prepare)) == [0, 1, 2]
+    assert [e["fraction"] for e in prepare] == sorted(e["fraction"] for e in prepare)
+    assert prepare[0]["fraction"] == 0.05 and prepare[-1]["fraction"] <= 0.65
     assert [Path(m["path"]).name for m in events[-1]["report"]["materials"]] == list(names)
 
 
@@ -40,18 +45,29 @@ def test_native_3_forge_round_trip(run_helper, forge_request):
     events, code, _, _ = run_helper("forge", forge_request)
     assert code == 0
     progress = events[:-1]
-    assert [e["stage"] for e in progress] == [
+    stage_runs = []
+    for event in progress:
+        if not stage_runs or stage_runs[-1] != event["stage"]:
+            stage_runs.append(event["stage"])
+    assert stage_runs == [
         "validate",
         "plan",
-        "prepare",
         "prepare",
         "merge",
         "finish",
         "verify",
         "done",
     ]
-    assert [e["material_index"] for e in progress if e["stage"] == "prepare"] == [0, 1]
+    prepare_events = [e for e in progress if e["stage"] == "prepare"]
+    assert len(prepare_events) > 2
+    assert [e["material_index"] for e in prepare_events] == sorted(e["material_index"] for e in prepare_events)
+    assert sorted(set(e["material_index"] for e in prepare_events)) == [0, 1]
+    assert all("done" not in e and "total" not in e for e in prepare_events)
+    finish_events = [e for e in progress if e["stage"] == "finish"]
+    assert len(finish_events) >= 4
+    assert all(0.85 <= e["fraction"] < 0.95 for e in finish_events)
     assert [e["fraction"] for e in progress] == sorted(e["fraction"] for e in progress)
+    assert all(0.0 <= e["fraction"] <= 1.0 for e in progress)
     report = events[-1]["report"]
     assert report["total_codepoints"] == 7
     assert [(m["path"], m["index"]) for m in report["materials"]] == [

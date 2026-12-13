@@ -79,6 +79,27 @@ struct WireTests {
         }
     }
 
+    @Test func acceptsSubstagePrepareAndFinishProgressEvents() throws {
+        let decoder = EventDecoder()
+        let lines = [
+            #"{"protocol":1,"type":"progress","stage":"prepare","fraction":0.05,"material_index":0}"#,
+            #"{"protocol":1,"type":"progress","stage":"prepare","fraction":0.20,"material_index":0}"#,
+            #"{"protocol":1,"type":"progress","stage":"prepare","fraction":0.35,"material_index":1}"#,
+            #"{"protocol":1,"type":"progress","stage":"prepare","fraction":0.05,"done":0,"total":3}"#,
+            #"{"protocol":1,"type":"progress","stage":"prepare","fraction":0.15,"done":0,"total":3}"#,
+            #"{"protocol":1,"type":"progress","stage":"prepare","fraction":0.35,"done":1,"total":3}"#,
+            #"{"protocol":1,"type":"progress","stage":"prepare","fraction":0.55,"done":2,"total":3}"#,
+            #"{"protocol":1,"type":"progress","stage":"finish","fraction":0.85}"#,
+            #"{"protocol":1,"type":"progress","stage":"finish","fraction":0.89}"#,
+            #"{"protocol":1,"type":"progress","stage":"finish","fraction":0.94}"#,
+        ]
+        let decoded = try lines.compactMap { try decoder.decode(Data($0.utf8), command: "forge") }
+        #expect(decoded.count == lines.count)
+        #expect(decoded[1] == .progress(.init(stage: .prepare, fraction: 0.20, materialIndex: 0)))
+        #expect(decoded[4] == .progress(.init(stage: .prepare, fraction: 0.15, done: 0, total: 3)))
+        #expect(decoded[8] == .progress(.init(stage: .finish, fraction: 0.89)))
+    }
+
     @Test func eventDecoderPreservesErrorParity() throws {
         let decoder = EventDecoder()
 

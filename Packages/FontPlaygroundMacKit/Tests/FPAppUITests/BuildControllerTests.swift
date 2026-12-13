@@ -26,7 +26,7 @@ extension BuildFlowIntegration {
             #expect(r.bar.primaryTitle == "Installing…" && !r.bar.primaryEnabled)
             #expect(r.bar.status == "Building your font — starting…")
             r.engine.emitProgress(.prepare, 0.4, materialIndex: 1)
-            await shellEventually { r.bar.progress == 0.4 }
+            await shellEventually { r.bar.progress == .determinate(0.4) }
             #expect(r.bar.status == "Building your font — preparing Fixture B Bold…")
             #expect(r.bar.showsCancel && r.bar.cancelEnabled && !r.bar.showsSaveCopy && !r.bar.namesEditable)
             #expect(!r.model.edit { $0.setStyle("No", byUser: true) }); await r.build.cancelAndWait()
@@ -328,11 +328,82 @@ extension BuildFlowIntegration {
             #expect(clock.now - start < .seconds(3));
             #expect(!r.model.isBuilding && !FileManager.default.fileExists(atPath: url))
         }
+        @Test func parallelPrepareShowsCompletionCountsWithoutFloodingVoiceOver() async throws {
+            let r = try BuildTestRig(clock: ManualClock()); defer { r.cleanup() }
+            r.system.announcements.removeAll()
+            await r.startInstall()
+            r.engine.emitProgress(.prepare, 0.05, done: 0, total: 3)
+            await shellEventually { r.bar.progress == .determinate(0.05) }
+            #expect(r.bar.status == "Building your font — preparing fonts (0 of 3)…")
+            r.engine.emitProgress(.prepare, 0.18, done: 0, total: 3)
+            await shellEventually { r.bar.progress == .determinate(0.18) }
+            r.engine.emitProgress(.prepare, 0.35, done: 1, total: 3)
+            await shellEventually { r.bar.progress == .determinate(0.35) }
+            #expect(r.bar.status == "Building your font — preparing fonts (1 of 3)…")
+            let zeroCountStatus = BuildText.buildingStatus(
+                StageText.lowerFirst(BuildText.prepareProgress(done: 0, total: 3)))
+            let oneCountStatus = BuildText.buildingStatus(
+                StageText.lowerFirst(BuildText.prepareProgress(done: 1, total: 3)))
+            #expect(r.system.announcements.filter { $0.message == zeroCountStatus }.count == 1)
+            #expect(r.system.announcements.filter { $0.message == oneCountStatus }.count == 1)
+            await r.build.cancelAndWait()
+        }
+        @Test func saveCopyRunsOffMainActorAndIgnoresStaleCompletionAfterReset() async throws {
+            let r = try BuildTestRig(); defer { r.cleanup() }
+            try await r.forge()
+            let gate = BlockingFileWriteGate()
+            r.writer.beforeWrite = { _ in
+                gate.recordAndWait(isMainThread: Thread.isMainThread)
+            }
+            let first = r.temp.url.appendingPathComponent("AsyncCopy.ttf")
+            r.panels.saveAnswers = [first]
+            r.build.saveCopy()
+            await shellEventually { gate.started }
+            #expect(r.build.state == .saving)
+            #expect(r.bar.progress == .indeterminate)
+            #expect(gate.wasMainThread == false)
+            gate.release()
+            await shellEventually { r.build.state == .saved && r.build.savedURL == first }
+            #expect(FileManager.default.fileExists(atPath: first.path))
+
+            // Resetting mid-save ignores the stale background completion.
+            let secondGate = BlockingFileWriteGate()
+            r.writer.beforeWrite = { _ in
+                secondGate.recordAndWait(isMainThread: Thread.isMainThread)
+            }
+            let second = r.temp.url.appendingPathComponent("StaleCopy.ttf")
+            r.panels.saveAnswers = [second]
+            r.build.saveCopy()
+            await shellEventually { secondGate.started }
+            #expect(r.build.state == .saving)
+            r.build.reset()
+            #expect(r.build.state == .idle && r.build.savedURL == nil)
+            secondGate.release()
+            await Task.yield()
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(r.build.state == .idle && r.build.savedURL == nil)
+        }
     }
     private final class BuildOrderRecorder: @unchecked Sendable {
         private let lock = NSLock(); private var values: [Int] = []
         var counts: [Int] { lock.withLock { values } }
         func record(_ n: Int) { lock.withLock { values.append(n) } }
+    }
+    private final class BlockingFileWriteGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private let semaphore = DispatchSemaphore(value: 0)
+        private var didStart = false
+        private var mainThread: Bool?
+        var started: Bool { lock.withLock { didStart } }
+        var wasMainThread: Bool? { lock.withLock { mainThread } }
+        func recordAndWait(isMainThread: Bool) {
+            lock.withLock {
+                didStart = true
+                mainThread = isMainThread
+            }
+            semaphore.wait()
+        }
+        func release() { semaphore.signal() }
     }
 
 }

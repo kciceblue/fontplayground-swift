@@ -11,6 +11,8 @@ public enum BuildText {
         let percent = String(Int((min(1, max(0, progress)) * 100).rounded()))
         return String(localized: "\(percent) percent", bundle: .module, comment: "build.progress.value")
     }
+    public static let progressInProgressAccessibilityValue = String(
+        localized: "In progress", bundle: .module, comment: "build.progress.inProgress")
 
     public static let starting = String(localized: "Starting…", bundle: .module, comment: "build.starting")
     public static let validate = String(localized: "Checking your fonts…", bundle: .module, comment: "build.validate")
@@ -105,6 +107,13 @@ public enum BuildText {
         bundle: .module, comment: "build.unknownLicence")
     public static func prepare(_ name: String) -> String {
         String(localized: "Preparing \(name)…", bundle: .module, comment: "build.prepare")
+    }
+    public static func prepareProgress(done: Int, total: Int) -> String {
+        let doneText = done.formatted(.number)
+        let totalText = total.formatted(.number)
+        return String(
+            localized: "Preparing fonts (\(doneText) of \(totalText))…",
+            bundle: .module, comment: "build.prepareProgress")
     }
     public static func buildingStatus(_ stage: String) -> String {
         String(localized: "Building your font — \(stage)", bundle: .module, comment: "build.buildingStatus")

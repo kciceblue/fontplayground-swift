@@ -47,7 +47,8 @@ import Testing
                 && BuildText.fullPathAccessibilityHint == "Show full saved path")
         #expect(
             BuildText.progressAccessibilityLabel == "Building your font"
-                && BuildText.progressAccessibilityValue(0.45) == "45 percent")
+                && BuildText.progressAccessibilityValue(0.45) == "45 percent"
+                && BuildText.progressInProgressAccessibilityValue == "In progress")
         #expect(
             ShellText.dismiss == "Dismiss" && ShellText.showAdvanced == "Show Advanced"
                 && ShellText.hideAdvanced == "Hide Advanced")

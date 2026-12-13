@@ -72,9 +72,12 @@ final class ShellFakeEngine: EngineRunning, @unchecked Sendable {
             }
         }
     }
-    func emitProgress(_ stage: EngineStage, _ fraction: Double, materialIndex: Int? = nil) {
-        let c = lock.withLock { continuation };
-        c?.yield(.progress(.init(stage: stage, fraction: fraction, materialIndex: materialIndex)))
+    func emitProgress(
+        _ stage: EngineStage, _ fraction: Double, materialIndex: Int? = nil, done: Int? = nil, total: Int? = nil
+    ) {
+        let c = lock.withLock { continuation }
+        c?.yield(
+            .progress(.init(stage: stage, fraction: fraction, materialIndex: materialIndex, done: done, total: total)))
     }
     func finish(report: ForgeReport, fontData: Data = Data([0, 1, 2, 3])) throws {
         let (request, c) = lock.withLock { (requests.last, continuation) }
@@ -277,12 +280,19 @@ final class ShellFileWriter: @unchecked Sendable {
     private let lock = NSLock()
     private var writes: [URL: Int] = [:]
     private var failure: (any Error)?
+    private var hook: (@Sendable (URL) -> Void)?
     var error: (any Error)? {
         get { lock.withLock { failure } }
         set { lock.withLock { failure = newValue } }
     }
+    var beforeWrite: (@Sendable (URL) -> Void)? {
+        get { lock.withLock { hook } }
+        set { lock.withLock { hook = newValue } }
+    }
     func count(_ url: URL) -> Int { lock.withLock { writes[url, default: 0] } }
     func write(_ data: Data, to url: URL) throws {
+        let before = lock.withLock { hook }
+        before?(url)
         try lock.withLock {
             writes[url, default: 0] += 1; if let failure { throw failure }; try AtomicFile.write(data, to: url.path)
         }

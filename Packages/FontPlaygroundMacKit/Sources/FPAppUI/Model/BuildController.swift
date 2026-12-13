@@ -212,14 +212,23 @@ import Observation
             app.settings.update { $0.lastSaveDirectory = url.deletingLastPathComponent().path }
             if !self.isFresh { guard await self.forge(intent: .save(url), id: id) else { return } }
             guard self.current(id), let result = self.result else { return }
+            let sourceURL = result.url
+            let writeFile = app.services.writeFile
             self.enter(.saving)
             do {
-                try app.services.writeFile(Data(contentsOf: result.url), url)
+                try await Task.detached(priority: .userInitiated) {
+                    let data = try Data(contentsOf: sourceURL)
+                    try writeFile(data, url)
+                }.value
+                guard self.current(id) else { return }
                 self.savedURL = url; self.state = .saved; self.attention()
                 app.announcements.announce(
                     BuildText.savedStatus(ShellText.shortPath(url.path, home: NSHomeDirectory())),
                     priority: .medium, channel: .buildStatus)
-            } catch { self.fail(BuildText.saveError(error.localizedDescription)) }
+            } catch {
+                guard self.current(id) else { return }
+                self.fail(BuildText.saveError(error.localizedDescription))
+            }
         }
     }
     func build() {
@@ -281,6 +290,7 @@ import Observation
                         let stage =
                             StageText.text(
                                 for: progress.stage, materialIndex: progress.materialIndex,
+                                done: progress.done, total: progress.total,
                                 materials: recipe.materials) ?? previous
                         state = .building(intent: intent, stage: stage, fraction: progress.fraction, stopping: false)
                         if stage != previous {
