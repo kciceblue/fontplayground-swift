@@ -86,7 +86,13 @@ private struct MissingNoteCacheKey: Equatable {
         }
     }
     public private(set) var faceCatalog = FaceCatalog([])
-    public internal(set) var catalogStatus = CatalogStatus()
+    public internal(set) var catalogStatus = CatalogStatus() {
+        didSet {
+            if !oldValue.isScanning && catalogStatus.isScanning {
+                rowFontCache.removeAll()
+            }
+        }
+    }
     public var isBuilding = false {
         didSet {
             if isBuilding {
@@ -104,6 +110,7 @@ private struct MissingNoteCacheKey: Equatable {
     }
     public var pickRequest: PickRequest?
     let picker: PickerModel
+    @ObservationIgnored let rowFontCache: RowFontCache
     var platformPreferredNames: [String: String] = [:]
     @ObservationIgnored var platformFontLookup: (@Sendable ([String: String]) async -> [String: String])? = nil
     public var trial: PreviewTrial? {
@@ -209,7 +216,10 @@ private struct MissingNoteCacheKey: Equatable {
         settings = SettingsStore(defaults: services.defaults, probe: services.fileProbe)
         renderer = services.renderer; build = BuildController()
         announcements = AccessibilityAnnouncementCoordinator(system: services.system, clock: clock)
+        let rowFontCache = RowFontCache(renderer: services.renderer)
+        self.rowFontCache = rowFontCache
         picker = PickerModel(clock: clock)
+        picker.scanStarted = { [weak rowFontCache] in rowFontCache?.removeAll() }
         let empty = Recipe()
         let initialAnalysis = empty.analyze()
         recipeStorage = empty

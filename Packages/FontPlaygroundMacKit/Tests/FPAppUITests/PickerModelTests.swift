@@ -241,23 +241,113 @@ import Testing
     }
     @Test func rowFontsRespectTheBudgetAndCache() async throws {
         let renderer = PickerTestRenderer(delay: 0.003), cache = RowFontCache(renderer: renderer)
+        defer { cache.removeAll() }
         let faces = (0..<20).map { F.make("Cache \($0)") }; var ready: Set<FaceKey> = []
         cache.onFontsReady = { ready.formUnion($0) }
+        #expect(cache.font(for: faces[0], size: 18) == nil)
+        for face in faces.dropFirst() { #expect(cache.font(for: face, size: 18) == nil) }
+        // Never blocks MainActor with synchronous renderer.font(for:) calls.
+        #expect(renderer.count == 0)
+        try await pickerEventually(timeout: .seconds(30)) {
+            renderer.count == 20 && cache.font(for: faces[0], size: 18) != nil && !ready.isEmpty
+        }
+        #expect(!renderer.loadedOnMainThread)
         let first = try #require(cache.font(for: faces[0], size: 18))
-        for face in faces.dropFirst() { _ = cache.font(for: face, size: 18) }
-        #expect(renderer.count <= 3)
-        // AC-503-25 bounds synchronous work, not wall time spent waiting behind other MainActor test suites.
-        try await pickerEventually(timeout: .seconds(30)) { renderer.count == 20 }
-        #expect(!ready.isEmpty && cache.font(for: faces[0], size: 18) === first)
+        #expect(cache.font(for: faces[0], size: 18) === first)
+
         let lruRenderer = PickerTestRenderer(),
-            lru = RowFontCache(renderer: lruRenderer, capacity: 4, budgetPerTurn: .seconds(1))
-        for face in faces.prefix(4) { _ = lru.font(for: face, size: 18) }
-        _ = lru.font(for: faces[0], size: 18); _ = lru.font(for: faces[4], size: 18)
-        _ = lru.font(for: faces[0], size: 18); #expect(lruRenderer.count == 5)
-        _ = lru.font(for: faces[1], size: 18); #expect(lruRenderer.count == 6)
+            lru = RowFontCache(renderer: lruRenderer, capacity: 4, maxConcurrentLoads: 1)
+        defer { lru.removeAll() }
+        for face in faces.prefix(4) {
+            _ = lru.font(for: face, size: 18)
+            try await pickerEventually { lru.font(for: face, size: 18) != nil }
+        }
+        #expect(lru.font(for: faces[0], size: 18) != nil)
+        _ = lru.font(for: faces[4], size: 18)
+        try await pickerEventually { lru.font(for: faces[4], size: 18) != nil }
+        #expect(lru.font(for: faces[0], size: 18) != nil && lruRenderer.count == 5)
+        #expect(lru.font(for: faces[1], size: 18) == nil)
+        try await pickerEventually { lruRenderer.count == 6 && lru.font(for: faces[1], size: 18) != nil }
+
         let failingRenderer = PickerTestRenderer(failurePath: F.l.path),
             failing = RowFontCache(renderer: failingRenderer)
-        #expect(failing.font(for: F.l, size: 18) == nil); #expect(failing.font(for: F.l, size: 18) == nil)
+        defer { failing.removeAll() }
+        #expect(failing.font(for: F.l, size: 18) == nil)
+        try await pickerEventually { failingRenderer.count == 1 }
+        #expect(failing.font(for: F.l, size: 18) == nil)
+        try await Task.sleep(for: .milliseconds(20))
         #expect(failingRenderer.count == 1)
+    }
+    @Test func rowFontCachePrioritizesVisiblePrunesOffscreenAndCapsPending() async throws {
+        let renderer = PickerTestRenderer(delay: 0.005)
+        let cache = RowFontCache(renderer: renderer, maxConcurrentLoads: 1, maxPending: 4)
+        defer { cache.removeAll() }
+        let stale = (0..<6).map { F.make("Stale \($0)") }
+        let visible = [F.make("Visible A"), F.make("Visible B")]
+        let margin = [F.make("Margin A"), F.make("Margin B")]
+
+        cache.updateViewport(visible: stale, margin: margin, sizes: [18])
+        #expect(cache.pendingCount <= 4)
+
+        cache.updateViewport(visible: visible, margin: margin, sizes: [18])
+        #expect(cache.pendingCount <= 4)
+        try await pickerEventually(timeout: .seconds(10)) {
+            cache.font(for: visible[0], size: 18) != nil
+                && cache.font(for: visible[1], size: 18) != nil
+                && cache.font(for: margin[0], size: 18) != nil
+                && cache.font(for: margin[1], size: 18) != nil
+        }
+        let order = renderer.loadedKeys
+        let vis0 = try #require(order.firstIndex(of: visible[0].key))
+        let vis1 = try #require(order.firstIndex(of: visible[1].key))
+        let mar0 = try #require(order.firstIndex(of: margin[0].key))
+        #expect(vis0 < mar0 && vis1 < mar0)
+        // Stale faces beyond the first in-flight worker were pruned from the pending queue.
+        let loadedStale = stale.filter { order.contains($0.key) }.count
+        #expect(loadedStale <= 1)
+    }
+    @Test func typedQueryIsDebouncedAndFlushesBeforeCommands() async throws {
+        let clock = ManualClock()
+        let model = PickerModel(
+            locale: Locale(identifier: "en_US"), candidateDelay: .milliseconds(120),
+            refreshInterval: .milliseconds(300), queryDelay: .milliseconds(60), clock: clock)
+        model.open(F.context("latin"), catalog: F.catalog, status: .init())
+        let initialBuilds = model.rowBuildCount
+
+        model.setTypedQuery("z")
+        #expect(model.query == "z" && model.rowBuildCount == initialBuilds)
+        try await pickerEventually { clock.waiting.contains(.milliseconds(60)) }
+        clock.advance(by: .milliseconds(30))
+        model.setTypedQuery("ze")
+        clock.advance(by: .milliseconds(30))
+        model.setTypedQuery("zeta")
+        #expect(model.rowBuildCount == initialBuilds)
+
+        try await pickerEventually { clock.waiting.contains(.milliseconds(60)) }
+        clock.advance(by: .milliseconds(59))
+        #expect(model.rowBuildCount == initialBuilds)
+        clock.advance(by: .milliseconds(1))
+        try await pickerEventually { model.rowBuildCount == initialBuilds + 1 }
+        #expect(F.families(model) == ["Picker Zeta"] && model.currentFace == F.z)
+
+        // Pressing Return before the debounce timer fires flushes the pending query and chooses the match.
+        var chosen: FaceRecord?
+        model.onUse = { chosen = $0 }
+        model.setTypedQuery("latin")
+        #expect(model.rowBuildCount == initialBuilds + 1)
+        #expect(
+            SearchFieldView.Coordinator.handle(
+                NSSelectorFromString("insertNewline:"), model: model, visibleRows: 10))
+        #expect(chosen == F.l && !model.isOpen)
+
+        // Arrow navigation also flushes the pending query before moving selection.
+        model.open(F.context("latin"), catalog: F.catalog, status: .init())
+        let buildsAfterReopen = model.rowBuildCount
+        model.setTypedQuery("zeta")
+        #expect(model.rowBuildCount == buildsAfterReopen)
+        #expect(
+            SearchFieldView.Coordinator.handle(
+                NSSelectorFromString("moveDown:"), model: model, visibleRows: 10))
+        #expect(model.rowBuildCount == buildsAfterReopen + 1 && model.currentFace == F.z)
     }
 }

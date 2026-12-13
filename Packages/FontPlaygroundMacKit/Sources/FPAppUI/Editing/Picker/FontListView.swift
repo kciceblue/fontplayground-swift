@@ -49,14 +49,12 @@ struct FontListView: NSViewRepresentable {
                 guard let self, !keys.isEmpty else { return }
                 let visible = self.table.rows(in: self.table.visibleRect)
                 guard visible.location != NSNotFound else { return }
-                var indexes = IndexSet()
                 for index in visible.location..<min(self.previousRows.count, NSMaxRange(visible)) {
-                    if let face = self.previousRows[index].familyRow?.face, keys.contains(face.key) {
-                        indexes.insert(index)
+                    if let face = self.previousRows[index].familyRow?.face, keys.contains(face.key),
+                        let cell = self.table.view(atColumn: 0, row: index, makeIfNecessary: false) as? FontRowCellView
+                    {
+                        cell.needsDisplay = true
                     }
-                }
-                if !indexes.isEmpty {
-                    self.table.reloadData(forRowIndexes: indexes, columnIndexes: IndexSet(integer: 0))
                 }
             }
             model.visibleRowCount = { [weak table] in table?.visibleRowCount ?? 1 }
@@ -151,14 +149,37 @@ struct FontListView: NSViewRepresentable {
             model.select(previousRows[row].id); model.choose()
         }
         private func prefetch() {
-            let visible = table.visibleRect
-            guard visible.height > 0 else { return }
-            let range = table.rows(in: visible.insetBy(dx: 0, dy: -visible.height))
-            guard range.location != NSNotFound else { return }
-            let indices = range.location..<min(previousRows.count, NSMaxRange(range))
-            cache.prefetch(
-                indices.compactMap { previousRows[$0].familyRow?.face },
-                sizes: [metrics.sample, metrics.family, metrics.detail])
+            let visibleRect = table.visibleRect
+            guard visibleRect.height > 0 else { return }
+            let visibleRange = table.rows(in: visibleRect)
+            guard visibleRange.location != NSNotFound else { return }
+            let visibleIndices = visibleRange.location..<min(previousRows.count, NSMaxRange(visibleRange))
+            let visibleFaces = visibleIndices.compactMap { previousRows[$0].familyRow?.face }
+
+            let expandedRange = table.rows(in: visibleRect.insetBy(dx: 0, dy: -visibleRect.height))
+            var marginFaces: [FaceRecord] = []
+            if expandedRange.location != NSNotFound {
+                let expandedIndices = expandedRange.location..<min(previousRows.count, NSMaxRange(expandedRange))
+                let belowStart = min(expandedIndices.upperBound, visibleIndices.upperBound)
+                let below = belowStart..<expandedIndices.upperBound
+                let aboveEnd = max(expandedIndices.lowerBound, visibleIndices.lowerBound)
+                let above = (expandedIndices.lowerBound..<aboveEnd).reversed()
+                var belowIterator = below.makeIterator()
+                var aboveIterator = above.makeIterator()
+                while true {
+                    let belowIndex = belowIterator.next()
+                    let aboveIndex = aboveIterator.next()
+                    if belowIndex == nil && aboveIndex == nil { break }
+                    if let belowIndex, let face = previousRows[belowIndex].familyRow?.face {
+                        marginFaces.append(face)
+                    }
+                    if let aboveIndex, let face = previousRows[aboveIndex].familyRow?.face {
+                        marginFaces.append(face)
+                    }
+                }
+            }
+            cache.updateViewport(
+                visible: visibleFaces, margin: marginFaces, sizes: [metrics.sample, metrics.family, metrics.detail])
         }
 
     }
@@ -167,9 +188,14 @@ struct FontListView: NSViewRepresentable {
 @MainActor final class PickerTableView: NSTableView {
     weak var model: PickerModel?
     private(set) var reloadCount = 0
+    private(set) var partialReloadCount = 0
     override func reloadData() {
         reloadCount += 1
         super.reloadData()
+    }
+    override func reloadData(forRowIndexes rowIndexes: IndexSet, columnIndexes: IndexSet) {
+        partialReloadCount += 1
+        super.reloadData(forRowIndexes: rowIndexes, columnIndexes: columnIndexes)
     }
     var visibleRowCount: Int {
         // An unattached AppKit view may report an unbounded visibleRect; use the viewport's actual height.

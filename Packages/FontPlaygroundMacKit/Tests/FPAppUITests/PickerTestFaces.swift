@@ -76,12 +76,21 @@ enum PickerTestFaces {
 final class PickerTestRenderer: FontRendering, @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
+    private var sawMainThread = false
+    private var keys: [FaceKey] = []
     let delay: TimeInterval
     let failurePath: String?
     var count: Int { lock.withLock { calls } }
+    var loadedOnMainThread: Bool { lock.withLock { sawMainThread } }
+    var loadedKeys: [FaceKey] { lock.withLock { keys } }
     init(delay: TimeInterval = 0, failurePath: String? = nil) { self.delay = delay; self.failurePath = failurePath }
     func font(for request: FaceRenderRequest) throws -> RenderedFont {
-        lock.withLock { calls += 1 }
+        let onMain = Thread.isMainThread
+        lock.withLock {
+            calls += 1
+            if onMain { sawMainThread = true }
+            keys.append(request.face.key)
+        }
         if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         if request.face.path == failurePath { throw RenderError.fileMissing(path: request.face.path) }
         return RenderedFont(

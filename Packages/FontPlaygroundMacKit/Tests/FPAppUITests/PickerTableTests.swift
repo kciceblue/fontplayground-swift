@@ -193,6 +193,61 @@ import Testing
         #expect(header.accessibilityLabel() == "All Latin fonts, 2")
         #expect(PickerText.searchAccessibilityLabel == "Search fonts")
     }
+    @Test func fontsReadyRedrawsVisibleCellsWithoutPartialTableReload() async throws {
+        let renderer = PickerTestRenderer(delay: 0.03)
+        let rig = PickerTableRig(model: F.model("latin"), renderer: renderer)
+        defer { rig.cache.removeAll(); rig.window.close() }
+        rig.draw()
+        let cellBefore = try #require(
+            rig.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? FontRowCellView)
+        #expect(!cellBefore.drewInOwnFace)
+        try await pickerEventually { rig.cache.font(for: F.l, size: 18) != nil }
+        await Task.yield()
+        #expect(rig.table.partialReloadCount == 0)
+        let cellAfter = try #require(
+            rig.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? FontRowCellView)
+        #expect(cellBefore === cellAfter)
+        rig.draw()
+        #expect(cellAfter.drewInOwnFace)
+    }
+    @Test func appModelRetainsRowFontCacheAcrossReopenAndClearsOnRescan() async throws {
+        let temp = try ShellTempDirectory()
+        let renderer = PickerTestRenderer()
+        let app = AppModel(services: .testing(root: temp.url, defaults: temp.defaults, renderer: renderer))
+        defer { app.rowFontCache.removeAll() }
+        app.catalogFaces = F.catalog
+
+        app.openPicker(.init(languageID: "latin"))
+        let firstRig = PickerTableRig(model: app.picker, cache: app.rowFontCache)
+        firstRig.draw()
+        try await pickerEventually {
+            [F.l, F.z].allSatisfy { face in
+                [CGFloat(18), 14, 11].allSatisfy { app.rowFontCache.font(for: face, size: $0) != nil }
+            }
+        }
+        let cachedAfterFirstOpen = app.rowFontCache.cachedCount
+        let loadsAfterFirstOpen = renderer.count
+        #expect(cachedAfterFirstOpen >= 6 && app.picker.indexBuildCount == 1)
+        app.cancelPicker()
+        firstRig.window.close()
+
+        // Reopening with unchanged catalog keeps cached fonts and does not rebuild PickerRows.Index.
+        app.openPicker(.init(languageID: "latin"))
+        let secondRig = PickerTableRig(model: app.picker, cache: app.rowFontCache)
+        defer { secondRig.window.close() }
+        secondRig.draw()
+        #expect(app.picker.indexBuildCount == 1)
+        #expect(renderer.count == loadsAfterFirstOpen)
+        let cell = try #require(
+            secondRig.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? FontRowCellView)
+        #expect(cell.drewInOwnFace)
+
+        // Starting a catalog rescan clears the hoisted cache.
+        var scanning = CatalogStatus()
+        scanning.isScanning = true
+        app.catalogStatus = scanning
+        #expect(app.rowFontCache.cachedCount == 0)
+    }
 }
 
 @MainActor final class PickerTableRig {
@@ -202,10 +257,13 @@ import Testing
     let coordinator: FontListView.Coordinator
     let scroll: NSScrollView
     var table: PickerTableView { coordinator.table }
-    init(model: PickerModel, renderer: any FPMacServices.FontRendering = PickerTestRenderer()) {
+    init(
+        model: PickerModel, renderer: any FPMacServices.FontRendering = PickerTestRenderer(),
+        cache: RowFontCache? = nil
+    ) {
         NSApplication.shared.setActivationPolicy(.prohibited)
-        self.model = model; cache = RowFontCache(renderer: renderer)
-        coordinator = FontListView.Coordinator(model: model, cache: cache)
+        self.model = model; self.cache = cache ?? RowFontCache(renderer: renderer)
+        coordinator = FontListView.Coordinator(model: model, cache: self.cache)
         scroll = coordinator.makeScrollView(); scroll.frame = NSRect(x: 0, y: 0, width: 360, height: 640)
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 360, height: 680), styleMask: .borderless, backing: .buffered,
