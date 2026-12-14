@@ -212,7 +212,8 @@ def test_sync_bounds_from_headers_all_xmin_is_lsb_flag(tmp_path: Path) -> None:
     assert _metrics_snapshot(out_path) == ref_snap
 
 
-def test_final_subset_dropped_oversized_notdef_syncs_bounds(tmp_path: Path) -> None:
+@pytest.mark.parametrize("secondary_gid_zero", [".notdef", "missing"])
+def test_final_subset_dropped_oversized_notdef_syncs_bounds(tmp_path: Path, secondary_gid_zero: str) -> None:
     primary_path = _build_custom_rect_font(
         tmp_path / "primary.ttf",
         "Primary",
@@ -224,11 +225,11 @@ def test_final_subset_dropped_oversized_notdef_syncs_bounds(tmp_path: Path) -> N
         tmp_path / "secondary.ttf",
         "Secondary",
         {
-            ".notdef": (-400, -300, 1800, 1600),  # oversized .notdef dropped by final_subset()
+            secondary_gid_zero: (-400, -300, 1800, 1600),
             "uni6F22": (60, -20, 220, 760),
         },
         {ord("漢"): "uni6F22"},
-        {".notdef": (2000, -400), "uni6F22": (300, 60)},
+        {secondary_gid_zero: (2000, -400), "uni6F22": (300, 60)},
     )
 
     p_face = read_faces(primary_path)[0]
@@ -533,7 +534,8 @@ def test_drop_duplicate_notdefs_preserves_referenced_notdefs(tmp_path: Path) -> 
         font.save(str(tmp_path / "ref_notdefs_out.ttf"))
 
 
-def test_pruning_keeps_substitution_outputs_and_removes_orphan_outlines(tmp_path: Path) -> None:
+@pytest.mark.parametrize("prune", [M.drop_duplicate_notdefs, lambda font: M.prune_duplicate_notdefs(font, cps("a"))])
+def test_pruning_keeps_substitution_outputs_and_removes_orphan_outlines(tmp_path: Path, prune) -> None:
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 
     order = [".notdef", "uni0061", ".notdef.alt", "missing", "orphan"]
@@ -546,11 +548,11 @@ def test_pruning_keeps_substitution_outputs_and_removes_orphan_outlines(tmp_path
     )
     with TTFont(path) as font:
         addOpenTypeFeaturesFromString(font, "feature liga { sub uni0061 by .notdef.alt; } liga;")
-        M.drop_duplicate_notdefs(font)
+        prune(font)
         assert font.getGlyphOrder() == order[:3]
         assert font["GSUB"].table.LookupList.Lookup[0].SubTable[0].mapping == {"uni0061": ".notdef.alt"}
     with TTFont(path) as font:
-        M.drop_duplicate_notdefs(font)
+        prune(font)
         assert font.getGlyphOrder() == order[:2]
         assert set(font["hmtx"].metrics) == set(order[:2])
         sync_bounds_from_headers(font)

@@ -139,3 +139,15 @@ def test_forge_skips_subsetter_in_finish_for_normal_merges(font_dir, tmp_path, m
     with TTFont(str(single_out)) as f:
         assert f["maxp"].numGlyphs == len(f.getBestCmap()) + 1 == single_report.total_glyphs
         assert _pairpos_values(f)[("uni0061", "uni0062")] == -50
+
+
+def test_forge_prunes_component_orphaned_by_synthetic_bold(font_dir, tmp_path):
+    # A supplies "a". K still needs its own "a" for "à" until synthetic bold decomposes it.
+    a, k = faces(font_dir, "A.ttf", "K.ttf")
+    out = tmp_path / "bold.ttf"
+    report = forge(ForgeSpec(materials=[MaterialSpec(a), MaterialSpec(k, weight=700)]), out)
+    with TTFont(out) as font:
+        cmap = font.getBestCmap()
+        assert not font["glyf"][cmap[ord("à")]].isComposite()
+        assert set(font.getGlyphOrder()) == {font.getGlyphName(0), *cmap.values()}
+        assert report.total_glyphs == len(font.getGlyphOrder())

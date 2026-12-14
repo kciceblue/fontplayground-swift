@@ -117,7 +117,7 @@ def _ot_table_references_any(root: object, candidates: set[str]) -> bool:
         visited.add(obj_id)
         if isinstance(obj, otTables.ClassDef):
             class_defs = getattr(obj, "classDefs", None)
-            if class_defs and any(name in class_defs for name in candidates):
+            if class_defs and not candidates.isdisjoint(class_defs):
                 return True
             continue
         if isinstance(obj, otTables.Coverage):
@@ -126,7 +126,7 @@ def _ot_table_references_any(root: object, candidates: set[str]) -> bool:
                 return True
             continue
         if isinstance(obj, dict):
-            if any(name in obj for name in candidates):
+            if not candidates.isdisjoint(obj):
                 return True
             for val in obj.values():
                 if isinstance(val, str):
@@ -182,33 +182,54 @@ def _prune_gdef_glyph_class_def(font: TTFont, drop: set[str]) -> None:
         del font["GDEF"]
 
 
+def _cmap_glyphs(font: TTFont) -> set[str]:
+    order = font.getGlyphOrder()
+    reachable = {order[0]}
+    for table in font["cmap"].tables:
+        if table.format == 14:
+            for entries in table.uvsDict.values():
+                reachable.update(name for _, name in entries if name is not None)
+        else:
+            reachable.update(table.cmap.values())
+    return reachable
+
+
+def _include_components(font: TTFont, reachable: set[str]) -> None:
+    # An emboldened composite can lose its last reference to a component after preparation.
+    glyf = font["glyf"]
+    pending = list(reachable)
+    while pending:
+        for component in glyf.glyphs[pending.pop()].getComponentNames(glyf):
+            if component not in reachable:
+                reachable.add(component)
+                pending.append(component)
+
+
 def prune_duplicate_notdefs(font: TTFont, codepoints) -> None:
-    """Drop unreferenced `.notdef.<n>` duplicates directly, falling back to final_subset() if unsafe."""
+    """Prune unreachable outlines directly only when layout cannot reference any of them."""
     codepoints = set(codepoints)
     if "glyf" not in font or "cmap" not in font or "kern" in font:
         final_subset(font, codepoints)
         return
 
     order = font.getGlyphOrder()
-    candidates = {g for g in order[1:] if _DUPLICATE_NOTDEF_RE.match(g)}
-
-    if _cmap_has_extra_codepoints_or_refs(font, codepoints, candidates):
+    named_duplicates = {g for g in order[1:] if _DUPLICATE_NOTDEF_RE.fullmatch(g)}
+    if _cmap_has_extra_codepoints_or_refs(font, codepoints, named_duplicates):
         final_subset(font, codepoints)
         return
 
+    # GID zero can have any name. Synthetic bold can also orphan components of decomposed
+    # glyphs, so prove reachability even when there are no conventional duplicate names.
+    reachable = _cmap_glyphs(font)
+    _include_components(font, reachable)
+    if not named_duplicates.isdisjoint(reachable):
+        final_subset(font, codepoints)
+        return
+    candidates = set(order) - reachable
     if not candidates:
         return
 
-    # Check composite glyf components via raw glyph headers so simple glyph outlines stay unexpanded.
-    glyf = font["glyf"]
-    for name, glyph in glyf.glyphs.items():
-        if name in candidates:
-            continue
-        components = glyph.getComponentNames(glyf)
-        if components and not candidates.isdisjoint(components):
-            final_subset(font, codepoints)
-            return
-
+    # Unencoded substitution outputs need full GSUB closure, including their components.
     for tag in ("GSUB", "GPOS"):
         if tag in font and _ot_table_references_any(font[tag].table, candidates):
             final_subset(font, codepoints)
@@ -233,13 +254,7 @@ def drop_duplicate_notdefs(font: TTFont) -> None:
         return
 
     order = font.getGlyphOrder()
-    reachable = {order[0]}
-    for table in font["cmap"].tables:
-        if table.format == 14:
-            for entries in table.uvsDict.values():
-                reachable.update(name for _, name in entries if name is not None)
-        else:
-            reachable.update(table.cmap.values())
+    reachable = _cmap_glyphs(font)
 
     # GDEF uses the shaped glyph set before component closure. An empty class definition can
     # suppress a shaper's automatic mark classification, so apply both fontTools pruning steps.
@@ -250,14 +265,7 @@ def drop_duplicate_notdefs(font: TTFont) -> None:
         if not gdef.subset_glyphs(subsetter) or not gdef.prune_post_subset(font, subsetter.options):
             del font["GDEF"]
 
-    # An emboldened composite can lose its last reference to a component after preparation.
-    glyf = font["glyf"]
-    pending = list(reachable)
-    while pending:
-        for component in glyf.glyphs[pending.pop()].getComponentNames(glyf):
-            if component not in reachable:
-                reachable.add(component)
-                pending.append(component)
+    _include_components(font, reachable)
     drop = set(order) - reachable
     if not drop:
         return
