@@ -1,17 +1,31 @@
 import Foundation
 
 public enum AtomicFile {
-    /// Serialize cancellation with the final rename only. Writing and syncing can take arbitrarily long.
+    /// One permit per save. The controller shares a publication lock across its background
+    /// writers so a rename already in progress cannot overtake a newer save after reset.
     public final class WritePermit: @unchecked Sendable {
-        private let lock = NSLock()
-        private var cancelled = false
+        private let publicationLock: NSLock
+        private let stateLock = NSLock()
+        private enum State { case pending, cancelled, publishing }
+        private var state = State.pending
 
-        public init() {}
-        public func cancel() { lock.withLock { cancelled = true } }
+        public init(publicationLock: NSLock = NSLock()) { self.publicationLock = publicationLock }
+
+        /// Never wait for disk I/O on the caller. An already claimed rename is irreversible.
+        public func cancel() {
+            stateLock.withLock {
+                if state == .pending { state = .cancelled }
+            }
+        }
+
+        public var isCancelled: Bool { stateLock.withLock { state == .cancelled } }
 
         fileprivate func commit(_ renameFile: () throws -> Void) throws {
-            try lock.withLock {
-                guard !cancelled else { throw CancellationError() }
+            try publicationLock.withLock {
+                try stateLock.withLock {
+                    guard state == .pending else { throw CancellationError() }
+                    state = .publishing
+                }
                 try renameFile()
             }
         }

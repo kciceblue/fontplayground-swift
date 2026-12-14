@@ -16,6 +16,7 @@ import Observation
     public internal(set) var lastErrorDetail: String?
     public private(set) var nameFocusRequest = 0
     @ObservationIgnored private var task: Task<Void, Never>?
+    private let savePublicationLock = NSLock()
     @ObservationIgnored private var savePermit: AtomicFile.WritePermit?
     @ObservationIgnored private var runID = UUID() {
         willSet {
@@ -220,13 +221,15 @@ import Observation
             guard self.current(id), let result = self.result else { return }
             let sourceURL = result.url
             let writeFile = app.services.writeFile
-            let permit = AtomicFile.WritePermit()
+            let permit = AtomicFile.WritePermit(publicationLock: self.savePublicationLock)
             self.savePermit = permit
             defer { if self.savePermit === permit { self.savePermit = nil } }
             self.enter(.saving)
             do {
                 try await Task.detached(priority: .userInitiated) {
+                    guard !permit.isCancelled else { throw CancellationError() }
                     let data = try Data(contentsOf: sourceURL)
+                    guard !permit.isCancelled else { throw CancellationError() }
                     try writeFile(data, url, permit)
                 }.value
                 guard self.current(id) else { return }
@@ -236,7 +239,12 @@ import Observation
                     priority: .medium, channel: .buildStatus)
             } catch {
                 guard self.current(id) else { return }
-                self.fail(BuildText.saveError(error.localizedDescription))
+                if permit.isCancelled || error is CancellationError {
+                    self.state = .cancelled
+                    app.announcements.announce(BuildText.cancelled, priority: .medium, channel: .buildStatus)
+                } else {
+                    self.fail(BuildText.saveError(error.localizedDescription))
+                }
             }
         }
     }
@@ -356,6 +364,7 @@ import Observation
     /// A conflict check or save panel can still be pending while the build
     /// state is idle. Invalidate its continuation before yielding to AppKit.
     func beginTermination() {
+        savePermit?.cancel()
         if isBusy {
             cancel()
         } else {

@@ -1408,7 +1408,7 @@ The status line is "Building your font — %@" (`build.status.building`). The st
    If the result is `nil` (cancelled), do nothing.
 3. **Extension safety net.** If the chosen URL's extension is not `ttf` (any case), append `.ttf`. The native panel already enforces it, and the UI-9 verifier found the extra check harmless.
 4. **Remember and build.** Store the chosen parent folder with `settings.update { $0.lastSaveDirectory = u.deletingLastPathComponent().path }`. If `isFresh`, go to `saving`. Otherwise build with the intent `.save(u)`, then go to `saving`.
-5. **Save.** Enter `saving` before reading the result and calling `services.writeFile(data, u, permit)` off the main actor. Each save has its own `AtomicFile.WritePermit`. Reset and quit revoke the permit under the same lock used for the final rename. Data transfer and synchronization happen outside the lock. A stale operation cannot overwrite a later save or update UI state. Autosave passes a nil permit.
+5. **Save.** Enter `saving` before reading the result and calling `services.writeFile(data, u, permit)` off the main actor. Each save has its own `AtomicFile.WritePermit`. Reset and confirmed quit synchronously revoke pending permits without waiting for I/O. Background writers serialize publication and claim a permit immediately before rename. A rename already claimed can finish, and a newer save publishes after it. Revocation reports cancellation. Stale completions cannot update UI state. Autosave passes a nil permit.
    - Success: `savedURL = u`, state `saved`.
    - Failure (reading or writing): `failed("Couldn't save the font: %@")` (`build.error.save`) with the error's `localizedDescription`.
 

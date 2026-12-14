@@ -348,6 +348,32 @@ extension BuildFlowIntegration {
             #expect(r.system.announcements.filter { $0.message == oneCountStatus }.count == 1)
             await r.build.cancelAndWait()
         }
+        @Test(arguments: [true, false])
+        func cancellingABlockedSaveLeavesTheDestinationAlone(quit: Bool) async throws {
+            let r = try BuildTestRig(); defer { r.cleanup() }
+            try await r.forge()
+            let gate = BlockingFileWriteGate()
+            defer { gate.release() }
+            r.writer.beforeWrite = { _ in gate.recordAndWait(isMainThread: Thread.isMainThread) }
+            let url = r.temp.url.appendingPathComponent("Existing.ttf")
+            let original = Data("keep me".utf8)
+            try AtomicFile.write(original, to: url.path)
+            r.panels.saveAnswers = [url]
+            r.build.saveCopy()
+            await shellEventually { gate.started }
+            if quit {
+                r.model.beginTermination()
+                gate.release()
+                await shellEventually { !r.build.isBusy }
+            } else {
+                // Resume the writer only once cancelAndWait has suspended the main actor.
+                Task { @MainActor in gate.release() }
+                await r.build.cancelAndWait()
+            }
+            #expect(r.build.state == .cancelled && r.build.savedURL == nil)
+            #expect(r.build.lastErrorDetail == nil)
+            #expect(try Data(contentsOf: url) == original)
+        }
         @Test func saveCopyRunsOffMainActorAndIgnoresStaleCompletionAfterReset() async throws {
             let r = try BuildTestRig(); defer { r.cleanup() }
             try await r.forge()
