@@ -4,7 +4,7 @@ import FPCore
 import Foundation
 import os
 
-private struct FontFileStamp: Hashable {
+struct FontFileStamp: Hashable, Sendable {
     let path: String
     let device: dev_t
     let inode: ino_t
@@ -236,6 +236,8 @@ public final class FontRenderer: FontRendering, @unchecked Sendable {
     private func cache(_ font: RenderedFont, for key: RenderKey) -> RenderedFont {
         state.withLock {
             if let existing = $0.fonts.value(for: key) { return existing }
+            var font = font
+            font.fileStamp = key.stamp
             $0.fonts.insert(font, for: key)
             return font
         }

@@ -93,6 +93,21 @@ import Testing
         try await pickerEventually { cache.isIdle }
         #expect(cache.cachedCount <= 5 && cache.font(for: F.l, size: 18) != nil)
     }
+    @Test func startOverStopsQueuedFontsBeforeThePickerDisappears() throws {
+        let temp = try ShellTempDirectory(), app = model(temp)
+        app.recipe.add(app.catalogFaces[0])
+        app.openPicker(.init(languageID: "latin"))
+        let cache = app.rowFontCache
+        defer { cache.removeAll() }
+        let faces = (0..<12).map { F.make("Queued \($0)") }
+        cache.updateViewport(visible: faces, margin: [], sizes: [18])
+        app.startOver()
+        let alert = try #require(app.alert)
+        #expect(app.picker.isOpen && cache.pendingCount > 0)
+        alert.buttons[0].action()
+        #expect(!app.picker.isOpen && app.pickRequest == nil && cache.pendingCount == 0)
+        #expect(cache.font(for: F.z, size: 22) == nil && cache.pendingCount == 0)
+    }
     @Test func buildingClosesAndBlocksThePicker() async throws {
         let temp = try ShellTempDirectory(), app = model(temp)
         app.openPicker(.init(languageID: "latin"))

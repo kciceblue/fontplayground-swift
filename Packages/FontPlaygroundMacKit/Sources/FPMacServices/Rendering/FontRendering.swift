@@ -35,6 +35,14 @@ public struct RenderedFont: @unchecked Sendable {
     public let variation: [String: Double]
     public let syntheticBold: SyntheticBold?
     public let weightNote: RenderWeightNote?
+    var fileStamp: FontFileStamp?
+    package var hasFileStamp: Bool { fileStamp != nil }
+
+    /// Compare against this exact rendering, even if another consumer has loaded a newer file.
+    public var isFileCurrent: Bool {
+        guard let fileStamp else { return false }
+        return (try? FontFileStamp(url: fileURL)) == fileStamp
+    }
 
     /// Allows injected renderers to return the same immutable value across module boundaries.
     public init(

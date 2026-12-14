@@ -34,9 +34,19 @@ import os
             isVariable = face.isVariable
         }
     }
+    static func sameRenderingIdentity(_ lhs: FaceRecord, _ rhs: FaceRecord) -> Bool {
+        Key(face: lhs, size: 1) == Key(face: rhs, size: 1)
+    }
+    private struct Entry {
+        let font: RenderedFont
+        let generation: UInt64
+
+        func usable(in session: UInt64) -> Bool { generation == session || !font.hasFileStamp }
+    }
     private struct Request: Sendable {
         let key: Key
         let face: FaceRecord
+        var previous: RenderedFont?
     }
     private enum LoadOutcome: Sendable {
         case loaded(Key, RenderedFont)
@@ -47,7 +57,7 @@ import os
     private let canLoad: () -> Bool
     private let maxConcurrentLoads: Int
     private let maxPending: Int
-    private let entries: LRUCache<Key, CTFont>
+    private let entries: LRUCache<Key, Entry>
     private var failures: Set<Key> = []
     private var visiblePending: [Request] = []
     private var marginPending: [Request] = []
@@ -79,12 +89,16 @@ import os
     }
 
     func isCached(_ face: FaceRecord, size: CGFloat) -> Bool {
-        entries.contains(Key(face: face, size: size))
+        isReady(Key(face: face, size: size))
+    }
+
+    private func isReady(_ key: Key) -> Bool {
+        entries.peek(key)?.usable(in: generation) == true
     }
 
     func font(for face: FaceRecord, size: CGFloat) -> CTFont? {
         let key = Key(face: face, size: size)
-        if let font = entries.value(for: key) { return font }
+        if let entry = entries.value(for: key), entry.usable(in: generation) { return entry.font.ctFont }
         // Outgoing cells can still draw while the sidebar animates closed.
         guard canLoad(), !failures.contains(key) else { return nil }
         enqueueVisible(Request(key: key, face: face))
@@ -104,7 +118,7 @@ import os
         for size in sizes {
             for face in visible {
                 let key = Key(face: face, size: size)
-                guard !entries.contains(key), !failures.contains(key), !inFlight.contains(key) else { continue }
+                guard !isReady(key), !failures.contains(key), !inFlight.contains(key) else { continue }
                 if queued.insert(key).inserted {
                     visiblePending.append(Request(key: key, face: face))
                 }
@@ -113,7 +127,7 @@ import os
         for size in sizes {
             for face in margin {
                 let key = Key(face: face, size: size)
-                guard !entries.contains(key), !failures.contains(key), !inFlight.contains(key) else { continue }
+                guard !isReady(key), !failures.contains(key), !inFlight.contains(key) else { continue }
                 if queued.insert(key).inserted {
                     marginPending.append(Request(key: key, face: face))
                 }
@@ -124,7 +138,7 @@ import os
     }
 
     private func enqueueVisible(_ request: Request) {
-        guard !entries.contains(request.key), !failures.contains(request.key), !inFlight.contains(request.key) else {
+        guard !isReady(request.key), !failures.contains(request.key), !inFlight.contains(request.key) else {
             return
         }
         if queued.contains(request.key) {
@@ -152,19 +166,14 @@ import os
     }
 
     private func popNextRequest() -> Request? {
-        while !visiblePending.isEmpty {
-            let request = visiblePending.removeFirst()
+        while !visiblePending.isEmpty || !marginPending.isEmpty {
+            var request = visiblePending.isEmpty ? marginPending.removeFirst() : visiblePending.removeFirst()
             queued.remove(request.key)
-            if !entries.contains(request.key), !failures.contains(request.key), !inFlight.contains(request.key) {
-                return request
+            guard !isReady(request.key), !failures.contains(request.key), !inFlight.contains(request.key) else {
+                continue
             }
-        }
-        while !marginPending.isEmpty {
-            let request = marginPending.removeFirst()
-            queued.remove(request.key)
-            if !entries.contains(request.key), !failures.contains(request.key), !inFlight.contains(request.key) {
-                return request
-            }
+            request.previous = entries.peek(request.key)?.font
+            return request
         }
         return nil
     }
@@ -193,6 +202,10 @@ import os
         let interval = signposter.beginInterval("RowFonts", id: signposter.makeSignpostID())
         defer { signposter.endInterval("RowFonts", interval) }
         do {
+            // Extra folders are not watched. Check only requested rows, on the bounded worker pool.
+            if let previous = request.previous, previous.isFileCurrent {
+                return .loaded(request.key, previous)
+            }
             let rendered = try renderer.font(for: .init(face: request.face, pointSize: request.key.size))
             return .loaded(request.key, rendered)
         } catch {
@@ -208,7 +221,7 @@ import os
         switch outcome {
         case .loaded(let key, let rendered):
             inFlight.remove(key)
-            entries.insert(rendered.ctFont, for: key)
+            entries.insert(Entry(font: rendered, generation: generation), for: key)
             readyFaces.insert(key.face.key)
             scheduleNotify()
         case .failed(let key, let face, let message):
@@ -258,14 +271,19 @@ import os
     }
 
     func removeAll() {
+        beginSession()
+        entries.removeAll()
+        failures = []
+        onFailuresCleared()
+    }
+
+    /// Retain completed entries, but do not let a load from the old session validate the new one.
+    func beginSession() {
         generation &+= 1
         for task in workerTasks.values { task.cancel() }
         // Cancelled loads still occupy a worker slot until the renderer returns.
         notifyTask?.cancel()
         notifyTask = nil
-        entries.removeAll()
-        failures = []
-        onFailuresCleared()
         clearViewport()
         inFlight = []
         readyFaces = []

@@ -19,6 +19,7 @@ package final class LRUCache<Key: Hashable, Value> {
 
     /// Checking prefetch eligibility must not promote an offscreen entry.
     package func contains(_ key: Key) -> Bool { nodes[key] != nil }
+    package func peek(_ key: Key) -> Value? { nodes[key]?.value }
 
     package func value(for key: Key) -> Value? {
         guard let node = nodes[key] else { return nil }

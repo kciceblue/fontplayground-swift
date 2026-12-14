@@ -38,6 +38,12 @@ struct PickerRowMetrics {
 }
 
 @MainActor final class FontRowCellView: NSTableCellView {
+    // A half-viewport scroll redraws some cells with exactly the same text and font.
+    // Colour comes from the graphics context, so selection changes can reuse the shaped line.
+    private enum LineSlot { case family, sample }
+    private var lines: [LineSlot: (font: CTFont, width: CGFloat, line: CTLine)] = [:]
+    private var familyCovered = false
+    private var nativeCovered = false
     private var row: PickerRow?
     private var language = Languages.language(.any)
     private weak var cache: RowFontCache?
@@ -47,6 +53,7 @@ struct PickerRowMetrics {
     override var backgroundStyle: NSView.BackgroundStyle { didSet { needsDisplay = true } }
 
     func configure(row: PickerRow, language: Language, cache: RowFontCache, metrics: PickerRowMetrics) {
+        lines.removeAll(keepingCapacity: true)
         self.metrics = metrics
         self.row = row; self.language = language; self.cache = cache
         setAccessibilityElement(true)
@@ -60,6 +67,8 @@ struct PickerRowMetrics {
             }
             setAccessibilityLabel(header.accessibilityLabel); setAccessibilityHelp(nil)
         case .family(let family):
+            familyCovered = covers(family.family, face: family.face)
+            nativeCovered = !family.nativeName.isEmpty && covers(family.nativeName, face: family.face)
             setAccessibilityRole(.cell)
             let label = PickerText.rowAccessibilityLabel(
                 family: family.family, nativeName: family.nativeName, inRecipe: family.inRecipe,
@@ -90,24 +99,24 @@ struct PickerRowMetrics {
                 ? .tertiaryLabelColor : selected ? .alternateSelectedControlTextColor : .labelColor
             let secondary: NSColor = selected ? .alternateSelectedControlTextColor : .secondaryLabelColor
             let tag = family.unavailableReason ?? (family.inRecipe ? PickerText.inYourFont : "")
-            let detailFont = systemFont(metrics.detail)
+            let detailFont = family.nativeName.isEmpty && tag.isEmpty ? nil : systemFont(metrics.detail)
             let layout = metrics.labels(
-                in: bounds, nativeWidth: family.nativeName.isEmpty ? 0 : width(family.nativeName, font: detailFont),
-                tagWidth: tag.isEmpty ? 0 : width(tag, font: detailFont))
-            let nameFont = labelFont(family.family, face: family.face, size: metrics.family)
+                in: bounds,
+                nativeWidth: detailFont.map { family.nativeName.isEmpty ? 0 : width(family.nativeName, font: $0) } ?? 0,
+                tagWidth: detailFont.map { tag.isEmpty ? 0 : width(tag, font: $0) } ?? 0)
+            let nameFont = labelFont(covered: familyCovered, face: family.face, size: metrics.family)
             draw(
                 family.family, font: nameFont, x: 8, baseline: layout.namesBaseline, width: layout.familyWidth,
-                colour: foreground,
-                context: context)
+                colour: foreground, context: context, slot: .family)
             if !family.nativeName.isEmpty {
                 let x = 8 + min(layout.familyWidth, width(family.family, font: nameFont)) + 8
                 draw(
-                    family.nativeName, font: labelFont(family.nativeName, face: family.face, size: metrics.detail),
+                    family.nativeName, font: labelFont(covered: nativeCovered, face: family.face, size: metrics.detail),
                     x: x,
                     baseline: layout.namesBaseline, width: layout.namesWidth - (x - 8), colour: secondary,
                     context: context)
             }
-            if !tag.isEmpty {
+            if !tag.isEmpty, let detailFont {
                 let tagColour: NSColor =
                     family.unavailableReason != nil ? secondary : selected ? foreground : MixPalette.successText
                 draw(
@@ -119,16 +128,15 @@ struct PickerRowMetrics {
             draw(
                 language.pickerSample, font: own ?? systemFont(metrics.sample), x: 8,
                 baseline: layout.sampleBaseline,
-                width: bounds.width - 16, colour: own == nil ? secondary : foreground, context: context)
+                width: bounds.width - 16, colour: own == nil ? secondary : foreground, context: context, slot: .sample)
         }
     }
     private func systemFont(_ size: CGFloat) -> CTFont { CTFontCreateUIFontForLanguage(.system, size, nil)! }
-    private func labelFont(_ text: String, face: FaceRecord, size: CGFloat) -> CTFont {
-        if TextUtil.visibleScalars(in: text).allSatisfy({ face.coverage.contains($0) }),
-            let font = cache?.font(for: face, size: size)
-        {
-            return font
-        }
+    private func covers(_ text: String, face: FaceRecord) -> Bool {
+        TextUtil.visibleScalars(in: text).allSatisfy { face.coverage.contains($0) }
+    }
+    private func labelFont(covered: Bool, face: FaceRecord, size: CGFloat) -> CTFont {
+        if covered, let font = cache?.font(for: face, size: size) { return font }
         return systemFont(size)
     }
     private func line(_ text: String, font: CTFont) -> CTLine {
@@ -146,18 +154,23 @@ struct PickerRowMetrics {
     private func draw(
         _ text: String, font: CTFont, x: CGFloat, baseline: CGFloat, width: CGFloat, colour: NSColor,
         context: CGContext,
-        truncation: CTLineTruncationType = .end
+        truncation: CTLineTruncationType = .end, slot: LineSlot? = nil
     ) {
         guard width > 0, !text.isEmpty else { return }
-        let source = line(text, font: font)
         let drawn: CTLine
-        if CTLineGetTypographicBounds(source, nil, nil, nil) <= Double(width) {
-            drawn = source
+        if let slot, let cached = lines[slot], cached.font === font, cached.width == width {
+            drawn = cached.line
         } else {
-            // At 200% the reserved slot can be narrower than the truncation token.
-            guard let shorter = CTLineCreateTruncatedLine(source, Double(width), truncation, line("…", font: font))
-            else { return }
-            drawn = shorter
+            let source = line(text, font: font)
+            if CTLineGetTypographicBounds(source, nil, nil, nil) <= Double(width) {
+                drawn = source
+            } else {
+                // At 200% the reserved slot can be narrower than the truncation token.
+                guard let shorter = CTLineCreateTruncatedLine(source, Double(width), truncation, line("…", font: font))
+                else { return }
+                drawn = shorter
+            }
+            if let slot { lines[slot] = (font, width, drawn) }
         }
         context.setFillColor(colour.cgColor); context.textPosition = CGPoint(x: x, y: baseline);
         CTLineDraw(drawn, context)

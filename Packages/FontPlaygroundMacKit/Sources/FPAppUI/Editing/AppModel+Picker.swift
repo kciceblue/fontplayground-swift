@@ -77,6 +77,7 @@ extension AppModel {
             self.announcements.clear(.trialBanner)
             self.announcements.clear(.pickerScan)
         }
+        rowFontCache.beginSession()
         picker.open(
             .init(
                 request: request, main: recipe.main, recipeKeys: Set(recipe.keys), suggestions: suggestions,

@@ -136,8 +136,10 @@ import os
     }
     private var failedPreviews: [FaceKey: String] = [:]
     func recordPreviewFailure(_ face: FaceRecord) {
-        guard failedPreviews[face.key] == nil, index.families[face.family]?.contains(face) == true else { return }
-        failedPreviews[face.key] = PickerText.previewFailure(family: face.family, path: face.key.description)
+        guard failedPreviews[face.key] == nil,
+            let current = catalog.first(where: { $0.key == face.key && RowFontCache.sameRenderingIdentity($0, face) })
+        else { return }
+        failedPreviews[face.key] = PickerText.previewFailure(family: current.family, path: current.key.description)
     }
     func clearPreviewFailures() {
         if !failedPreviews.isEmpty { failedPreviews.removeAll() }

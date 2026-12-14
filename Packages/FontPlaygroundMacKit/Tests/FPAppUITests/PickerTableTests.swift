@@ -310,6 +310,52 @@ import Testing
         app.catalogStatus = scanning
         #expect(app.picker.statusHelp.isEmpty)
     }
+    @Test func reopeningValidatesRetainedFilesBeforeDrawing() async throws {
+        let fixtures = try PreviewFixtureFonts(), renderer = CountingFontRenderer()
+        let app = AppModel(
+            services: .testing(root: fixtures.root, defaults: fixtures.temp.defaults, renderer: renderer))
+        let face = fixtures.a, file = URL(fileURLWithPath: face.path), cache = app.rowFontCache
+        app.catalogFaces = [face]
+        defer { app.cancelPicker(); cache.removeAll() }
+        func reopen() async throws {
+            app.cancelPicker()
+            app.openPicker(.init(languageID: "latin"))
+            #expect(cache.font(for: face, size: 18) == nil)
+            try await pickerEventually { cache.isIdle }
+        }
+        try await reopen()
+        #expect(cache.font(for: face, size: 18) != nil && renderer.fontCalls == 1)
+        try await reopen()
+        #expect(cache.font(for: face, size: 18) != nil && renderer.fontCalls == 1)
+        // Replace the file at the same path without sending a new catalog snapshot.
+        try Data(contentsOf: file).write(to: file, options: .atomic)
+        try await reopen()
+        #expect(cache.font(for: face, size: 18) != nil && renderer.fontCalls == 2)
+        try FileManager.default.removeItem(at: file)
+        try await reopen()
+        #expect(cache.font(for: face, size: 18) == nil && renderer.fontCalls == 3)
+        #expect(app.picker.statusHelp == PickerText.previewFailure(family: face.family, path: face.key.description))
+    }
+    @Test func staleMetadataCannotHideCachedFailure() async throws {
+        let temp = try ShellTempDirectory(), renderer = PickerTestRenderer(failurePath: F.l.path)
+        let app = AppModel(services: .testing(root: temp.url, defaults: temp.defaults, renderer: renderer))
+        var current = F.l
+        current.localNames = ["Updated"]
+        current.family = "Updated Family"
+        app.catalogFaces = [current]
+        app.openPicker(.init(languageID: "latin"))
+        let cache = app.rowFontCache
+        defer { app.cancelPicker(); cache.removeAll() }
+        var stale = F.l
+        stale.mtime += 1
+        app.picker.recordPreviewFailure(stale)
+        #expect(app.picker.statusHelp.isEmpty)
+        _ = cache.font(for: F.l, size: 18)
+        try await pickerEventually { cache.isIdle }
+        #expect(cache.font(for: current, size: 18) == nil && cache.isIdle && renderer.count == 1)
+        #expect(
+            app.picker.statusHelp == PickerText.previewFailure(family: current.family, path: current.key.description))
+    }
     @Test func appModelRetainsRowFontCacheAcrossReopenAndClearsOnRescan() async throws {
         let temp = try ShellTempDirectory()
         let renderer = PickerTestRenderer()
