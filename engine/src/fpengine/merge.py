@@ -208,7 +208,8 @@ def _include_components(font: TTFont, reachable: set[str]) -> None:
 def prune_duplicate_notdefs(font: TTFont, codepoints) -> None:
     """Prune unreachable outlines directly only when layout cannot reference any of them."""
     codepoints = set(codepoints)
-    if "glyf" not in font or "cmap" not in font or "kern" in font:
+    # A deferred OpenType subtable can hide glyph references from the direct traversal.
+    if font.lazy or "glyf" not in font or "cmap" not in font or "kern" in font:
         final_subset(font, codepoints)
         return
 
@@ -221,29 +222,32 @@ def prune_duplicate_notdefs(font: TTFont, codepoints) -> None:
     # GID zero can have any name. Synthetic bold can also orphan components of decomposed
     # glyphs, so prove reachability even when there are no conventional duplicate names.
     reachable = _cmap_glyphs(font)
+    # GDEF describes shaped glyphs. Component-only outlines must survive in glyf but their
+    # classes must not suppress automatic mark classification.
+    unencoded = set(order) - reachable
+    if not unencoded:
+        return
     _include_components(font, reachable)
     if not named_duplicates.isdisjoint(reachable):
         final_subset(font, codepoints)
         return
-    candidates = set(order) - reachable
-    if not candidates:
-        return
 
     # Unencoded substitution outputs need full GSUB closure, including their components.
     for tag in ("GSUB", "GPOS"):
-        if tag in font and _ot_table_references_any(font[tag].table, candidates):
+        if tag in font and _ot_table_references_any(font[tag].table, unencoded):
             final_subset(font, codepoints)
             return
 
     if "GDEF" in font:
         gdef_table = font["GDEF"].table
         for attr, val in gdef_table.__dict__.items():
-            if attr != "GlyphClassDef" and _ot_table_references_any(val, candidates):
+            if attr != "GlyphClassDef" and _ot_table_references_any(val, unencoded):
                 final_subset(font, codepoints)
                 return
 
-    _prune_gdef_glyph_class_def(font, candidates)
-    _remove_glyphs(font, candidates)
+    _prune_gdef_glyph_class_def(font, unencoded)
+    if drop := unencoded - reachable:
+        _remove_glyphs(font, drop)
 
 
 def drop_duplicate_notdefs(font: TTFont) -> None:

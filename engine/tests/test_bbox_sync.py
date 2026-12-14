@@ -1156,3 +1156,47 @@ def test_prune_duplicate_notdefs_falls_back_to_final_subset(
             assert "uni0062" not in font.getGlyphOrder()
         elif trigger in ("cmap_ref", "uvs_ref", "composite_ref", "gsub_ref"):
             assert ".notdef.1" in font.getGlyphOrder()
+
+
+def test_component_only_missing_glyph_keeps_outline_but_loses_gdef_class(tmp_path: Path) -> None:
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+
+    order = [".notdef", "uni0061", "missing"]
+    path = _build_custom_rect_font(
+        tmp_path / "component.ttf",
+        "Component",
+        dict.fromkeys(order, (50, 0, 150, 700)),
+        {ord("a"): "uni0061"},
+        dict.fromkeys(order, (200, 50)),
+    )
+    with TTFont(path) as font:
+        pen = TTGlyphPen(dict.fromkeys(order))
+        pen.addComponent("missing", (1, 0, 0, 1, 0, 0))
+        font["glyf"]["uni0061"] = pen.glyph()
+        addOpenTypeFeaturesFromString(font, "table GDEF { GlyphClassDef [missing], [], [], []; } GDEF;")
+        M.prune_duplicate_notdefs(font, cps("a"))
+        assert "GDEF" not in font
+        assert font.getGlyphOrder() == order
+        assert font["glyf"]["uni0061"].getComponentNames(font["glyf"]) == ["missing"]
+
+
+def test_lazy_gsub_preserves_unencoded_substitution_output(tmp_path: Path) -> None:
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+
+    order = [".notdef", "uni0061", "alt", "unused"]
+    path = _build_custom_rect_font(
+        tmp_path / "lazy.ttf",
+        "Lazy",
+        dict.fromkeys(order, (50, 0, 150, 700)),
+        {ord("a"): "uni0061"},
+        dict.fromkeys(order, (200, 50)),
+    )
+    with TTFont(path) as font:
+        addOpenTypeFeaturesFromString(font, "feature liga { sub uni0061 by alt; } liga;")
+        font.save(tmp_path / "layout.ttf")
+    with TTFont(tmp_path / "layout.ttf", lazy=True) as font:
+        M.prune_duplicate_notdefs(font, cps("a"))
+        assert font.getGlyphOrder() == order[:3]
+        font.save(tmp_path / "pruned.ttf")
+    with TTFont(tmp_path / "pruned.ttf") as font:
+        assert font["GSUB"].table.LookupList.Lookup[0].SubTable[0].mapping == {"uni0061": "alt"}
