@@ -1495,7 +1495,7 @@ Other parts of the bar:
 
 - `canSaveCopy` and `canInstall` follow the two buttons;
 - `installTitle` is "Update Installed Font" when `isUpdate`, else "Install";
-- `canShowInFinder = shownFile != nil`;
+- `canShowInFinder = state != .saving && shownFile != nil`. While a copy is being saved, Finder would still refer to the previous result.
 - `canOpenInFontBook = state == .saved && isFresh && fontBookAvailable`;
 - `canUninstall = installed != nil && !isBusy`.
 

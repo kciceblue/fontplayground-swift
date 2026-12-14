@@ -67,7 +67,7 @@ import Observation
         let bar = actionBarState(fresh: fresh, update: update)
         return .init(
             canSaveCopy: bar.saveCopyEnabled, canInstall: bar.primaryEnabled,
-            canShowInFinder: shownFile != nil,
+            canShowInFinder: state != .saving && shownFile != nil,
             canOpenInFontBook: state == .saved && fresh && (app?.services.system.isFontBookAvailable ?? false),
             canUninstall: installed != nil && !isBusy,
             installTitle: update ? BuildText.update : BuildText.install)
@@ -400,7 +400,7 @@ import Observation
                 // A slow directory sync can outlast the deadline after the file is already visible.
                 switch permit?.status {
                 case .published(let path):
-                    didSave(URL(fileURLWithPath: path))
+                    didSave(URL(fileURLWithPath: path, isDirectory: false))
                 case .publishing:
                     fail(BuildText.saveUnconfirmed)
                 case .failed(let error):
@@ -433,6 +433,9 @@ import Observation
         }
     }
     public func showInFinder() {
+        // During a save the previous result is still recorded. A missing-file notice for it
+        // would mask the new save's eventual success or error.
+        guard state != .saving else { return }
         guard let file = shownFile, FileManager.default.fileExists(atPath: file.path) else {
             notice = BuildText.fileGone
             app?.announcements.announce(

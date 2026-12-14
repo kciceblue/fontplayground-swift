@@ -374,6 +374,32 @@ extension BuildFlowIntegration {
             #expect(r.build.lastErrorDetail == nil)
             #expect(try Data(contentsOf: url) == original)
         }
+        @Test(arguments: [true, false])
+        func finderCannotMaskAnInProgressSaveWithAMissingPreviousCopy(failing: Bool) async throws {
+            let r = try BuildTestRig(); defer { r.cleanup() }
+            let previous = r.temp.url.appendingPathComponent("Previous.ttf")
+            try await r.save(previous)
+            try FileManager.default.removeItem(at: previous)
+            let gate = BlockingFileWriteGate()
+            defer { gate.release() }
+            r.writer.beforeWrite = { _ in gate.recordAndWait(isMainThread: Thread.isMainThread) }
+            if failing { r.writer.error = CocoaError(.fileWriteUnknown) }
+            let next = r.temp.url.appendingPathComponent("Next.ttf")
+            r.panels.saveAnswers = [next]
+            r.build.saveCopy()
+            await shellEventually { gate.started }
+            #expect(!r.build.commands.canShowInFinder)
+            r.build.showInFinder()
+            gate.release()
+            if failing {
+                await r.failed()
+                #expect(r.build.lastErrorDetail != nil)
+            } else {
+                await shellEventually { r.build.state == .saved && r.build.savedURL == next }
+                #expect(r.build.commands.canShowInFinder)
+            }
+            #expect(r.build.notice == nil && r.bar.status != BuildText.fileGone)
+        }
         @Test func quitAfterRenameReportsTheSavedCopyEvenWhenTheWriterIsBlocked() async throws {
             let r = try BuildTestRig(); defer { r.cleanup() }
             try await r.forge()
