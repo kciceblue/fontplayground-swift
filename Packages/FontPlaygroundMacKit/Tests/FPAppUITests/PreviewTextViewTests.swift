@@ -177,6 +177,32 @@ import Testing
         #expect(e.coordinator.recipeUpdates == [preset.text])
     }
     @Test(arguments: [false, true])
+    func consecutiveCompositionsRespectTheLatestSample(newerSample: Bool) async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab")
+        let e = PreviewTextEditor.makeEditor(model: m, recordHistory: true)
+        let v = e.textView
+        let insertion = NSRange(location: NSNotFound, length: 0)
+        let caret = NSRange(location: 1, length: 0)
+        v.setSelectedRange(NSRange(location: 2, length: 0))
+        v.setMarkedText("h", selectedRange: caret, replacementRange: insertion)
+        m.recipe.setSampleText("external")
+        e.coordinator.refresh()
+        v.unmarkText()
+
+        let first = v.string
+        v.setSelectedRange(NSRange(location: (first as NSString).length, length: 0))
+        v.setMarkedText("k", selectedRange: caret, replacementRange: insertion)
+        if newerSample { m.recipe.setSampleText("newer") }
+        e.coordinator.refresh()
+        #expect(v.hasMarkedText())
+        await Task.yield()
+        v.insertText("漢", replacementRange: v.markedRange())
+        let expected = newerSample ? "newer" : first + "漢"
+        await shellEventually { v.string == expected && m.recipe.sampleText == expected }
+        #expect(m.recipe.sampleText == expected && v.string == expected)
+        #expect(e.coordinator.syncedSampleTextRevision == m.sampleTextRevision)
+    }
+    @Test(arguments: [false, true])
     func externalSampleTextUpdateDefersUntilMarkedTextEnds(repeatedCallback: Bool) async throws {
         let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab"),
             e = PreviewTextEditor.makeEditor(model: m, recordHistory: true), v = e.textView

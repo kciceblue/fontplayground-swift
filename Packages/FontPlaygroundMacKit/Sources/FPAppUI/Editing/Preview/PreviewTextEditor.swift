@@ -75,8 +75,7 @@ struct PreviewTextEditor: NSViewRepresentable {
         var styler: PreviewStyler!
         private let undo = UndoManager()
         private var isApplyingModelText = false
-        private var deferredDuringComposition = false
-        private var deferredCommitText: String?
+        private var deferredSample: (revision: Int, firstCommit: String?)?
         var syncedSampleTextRevision = 0
         var recordsHistory = false
         private(set) var recipeUpdates: [String] = []
@@ -104,15 +103,16 @@ struct PreviewTextEditor: NSViewRepresentable {
             let text = view.string
             // Ignore repeated notifications for this IME commit only. A new edit (including a
             // preset chosen before the queued refresh) must supersede the deferred sample.
-            if deferredDuringComposition {
-                if let committed = deferredCommitText {
-                    guard !text.utf8.elementsEqual(committed.utf8) else { return }
-                    deferredDuringComposition = false
-                    deferredCommitText = nil
+            if let pending = deferredSample {
+                if let first = pending.firstCommit, !text.utf8.elementsEqual(first.utf8) {
+                    deferredSample = nil
                 } else {
-                    deferredCommitText = text
+                    let revision = pending.revision
+                    deferredSample = (revision, text)
                     Task { @MainActor [weak self] in
-                        guard let self, self.deferredCommitText != nil else { return }
+                        guard let self, self.deferredSample?.revision == revision,
+                            self.textView?.hasMarkedText() == false
+                        else { return }
                         self.refresh()
                     }
                     return
@@ -153,9 +153,17 @@ struct PreviewTextEditor: NSViewRepresentable {
             let nextConfiguration = model.previewConfiguration
             let configurationChanged = styler.configuration != nextConfiguration
             var pendingModelText: String?
-            deferredCommitText = nil
-            deferredDuringComposition = syncedSampleTextRevision != model.sampleTextRevision && view.hasMarkedText()
-            if syncedSampleTextRevision != model.sampleTextRevision, !deferredDuringComposition {
+            let needsSync = syncedSampleTextRevision != model.sampleTextRevision
+            if needsSync && view.hasMarkedText() {
+                // A second composition can start before the first commit's queued refresh runs.
+                // Only a newer external sample should replace the first commit snapshot.
+                if deferredSample?.revision != model.sampleTextRevision {
+                    deferredSample = (model.sampleTextRevision, nil)
+                }
+            } else {
+                deferredSample = nil
+            }
+            if needsSync, deferredSample == nil {
                 sampleTextSyncCount += 1
                 let modelText = model.previewSampleText
                 if !view.string.utf8.elementsEqual(modelText.utf8) {
