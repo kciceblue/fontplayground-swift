@@ -57,7 +57,7 @@
 |---|---|
 | `hello` | `hello`, then `result{command:"hello"}` |
 | `scan` | `progress{stage:"scan",done:0}` (only when total > 0). Then for each distinct path, in request order: its `face` events in face-index order, **or** exactly one `file_error`. Throttled `progress{stage:"scan"}` lines are interleaved. Then `progress{done:total}` (only when total > 0), then `result{command:"scan",summary}` |
-| `forge` | `progress` for `validate`, `plan`, `prepare`×n (H4), `merge`, `finish`, `verify` and `done`, then `result{command:"forge",report}` |
+| `forge` | `progress` for `validate`, `plan`, one or more `prepare` events per material (H4), `merge`, one or more `finish` events, `verify` and `done`, then `result{command:"forge",report}` |
 | failure | the events so far, then `error{code,stage,material_index,message,detail}` |
 
 | Exit code | Meaning | Terminal event |
@@ -77,13 +77,15 @@
 |---|---|---|---|
 | `validate` | 0.0 | CLI, before materials are read | new; the original had no validate event |
 | `plan` | 0.0 | engine (`reference/.../engine/forge.py:37`) | |
-| `prepare` (serial) | 0.05 + 0.6·i/n | engine (`"prepare:<name>"`) | `material_index: i`, the current material in recipe order |
-| `prepare` (parallel) | 0.05 + 0.6·i/n | engine (`"prepare"`) | `done: i`, `total: n`, no `material_index`. Emit at entry and after each completion with work remaining. At n completions advance to `merge` |
+| `prepare` (serial) | 0.05 + 0.6·(i + p)/n | engine (`"prepare:<i>:<name>"`) | `material_index: i` stays fixed as the current material advances from p = 0 to 1 in recipe order |
+| `prepare` (parallel) | 0.05 + 0.6·sum(p)/n | engine | `done` counts completed materials, `total: n`, no `material_index`. Emit at entry, on intermediate progress, and after each completion while work remains. At n completions advance to `merge` |
 | `merge` | 0.7 | engine (`forge.py:54`) | |
-| `finish` | 0.85 | engine (`forge.py:63`) | |
+| `finish` | 0.85 ≤ fraction < 0.95 | engine | Entry, glyph pruning, bounds repair, final tables, cmap, file save |
 | `verify` | 0.95 | engine (`forge.py:77`) | |
 | `done` | 1.0 | **CLI**, after the output file is in place | the engine's own `"done"` (`forge.py:80`) is swallowed |
 | `scan` | done/total | CLI | `done` and `total` are always present |
+
+For n materials, each local fraction p measures weighted work through subsetting and instancing, applicable CFF conversion, emboldening and scaling, and saving. A completed material contributes 1, a pending material 0. Repeated events can have the same index, completed count or fraction. Consumers must use the fields, never the number of events, to measure progress.
 
 Fractions are rounded to 4 decimals and never decrease within a run. Plain-language stage text belongs to the UI (WP-505) and to `fpctl` (WP-205), with the wording of `reference/.../ui/model.py:50-63`.
 
@@ -469,7 +471,7 @@ finally:
 `ForgeProgress.__call__(engine_stage: str, fraction: float)` implements H4:
 - It calls `cancel.checkpoint()` first.
 - `"plan"`, `"merge"`, `"finish"` and `"verify"` are emitted as they are.
-- For each prepare event, consume `self._next_prepare` then increment it. If it reaches `n`, log a warning and clamp the event count to `n-1`. Serial preparation uses this number as the current material index. Parallel preparation uses it as the completed count. The Swift decoder accepts either a nonnegative index alone or the pair `0 ≤ done < total`.
+- A serial label carries the material index. A parallel `"prepare"` marks entry or the next completion, while `"prepare:progress"` advances only the aggregate fraction. The decoder accepts either a nonnegative index alone or the pair `0 ≤ done < total`.
 - `"done"` is recorded, not emitted.
 - Anything else is logged at DEBUG and not emitted.
 - It keeps `self.stage` (the last protocol stage emitted, initially `"validate"`) and `self.material_index` (set during serial preparation, `None` otherwise).
@@ -592,7 +594,7 @@ Every protocol test below uses it. `run_helper(..., driver="slow_forge")` runs `
 - **AC-201-7** A request that repeats a path emits its faces once and reports `duplicates: 1`. `{"files": []}` gives only `result` with zero counts. A directory path gives `file_error` `io_error` "Not a regular file.". Verified by `test_scan_duplicates_empty_and_directory`.
 - **AC-201-8** Two identical scans produce identical `face`, `file_error` and `result` lines. Verified by `test_scan_output_is_deterministic`.
 - **AC-201-9 (NATIVE-3)** `forge` of A.ttf + B.otf with rules `{"han": 1}`, as in `reference/.../tests/test_forge.py:14-31`:
-  - emits progress stages exactly `[validate, plan, prepare, prepare, merge, finish, verify, done]`, with `material_index` `[0, 1]` on the prepares and non-decreasing fractions;
+  - emits stages in order `[validate, plan, prepare, merge, finish, verify, done]` after collapsing consecutive repeats. Serial prepare indices advance from 0 to 1 with sub-stage updates for each material. Finish also reports intermediate work. Fractions never decrease.
   - ends with a `result` whose `report` has `total_codepoints == 7`, `materials[*].path/index` echoing the request, and `family_name`/`postscript_name`/`full_name`/`fs_type` equal to the output's name table and OS/2;
   - leaves the output at `output_path`, with no `.fpengine-*.partial.ttf` in its folder;
   - exits 0.

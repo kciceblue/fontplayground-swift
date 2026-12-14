@@ -25,6 +25,19 @@ struct AtomicFileTests {
             #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["existing.fontrecipe"])
         }
     }
+    @Test func cancelledWriteCannotReplaceANewerFileOrLeaveTemporaryData() throws {
+        try withTemporaryDirectory { directory in
+            let path = directory.appendingPathComponent("new.ttf")
+            let permit = AtomicFile.WritePermit()
+            permit.cancel()
+            try AtomicFile.write(Data("newer".utf8), to: path.path)
+            #expect(throws: CancellationError.self) {
+                try AtomicFile.write(Data("old".utf8), to: path.path, permit: permit)
+            }
+            #expect(try Data(contentsOf: path) == Data("newer".utf8))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["new.ttf"])
+        }
+    }
     @Test func createsMissingParentFolders() throws {
         try withTemporaryDirectory { directory in
             let path = directory.appendingPathComponent("one/two/recipe.fontrecipe")

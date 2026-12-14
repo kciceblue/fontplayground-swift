@@ -16,7 +16,13 @@ import Observation
     public internal(set) var lastErrorDetail: String?
     public private(set) var nameFocusRequest = 0
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var runID = UUID()
+    @ObservationIgnored private var savePermit: AtomicFile.WritePermit?
+    @ObservationIgnored private var runID = UUID() {
+        willSet {
+            savePermit?.cancel()
+            savePermit = nil
+        }
+    }
     @ObservationIgnored private var outputURL: URL?
     @ObservationIgnored private var activity: ActivityToken?
     @ObservationIgnored private var pendingOperation = false
@@ -214,11 +220,14 @@ import Observation
             guard self.current(id), let result = self.result else { return }
             let sourceURL = result.url
             let writeFile = app.services.writeFile
+            let permit = AtomicFile.WritePermit()
+            self.savePermit = permit
+            defer { if self.savePermit === permit { self.savePermit = nil } }
             self.enter(.saving)
             do {
                 try await Task.detached(priority: .userInitiated) {
                     let data = try Data(contentsOf: sourceURL)
-                    try writeFile(data, url)
+                    try writeFile(data, url, permit)
                 }.value
                 guard self.current(id) else { return }
                 self.savedURL = url; self.state = .saved; self.attention()
@@ -359,6 +368,7 @@ import Observation
     public func cancelAndWait() async {
         guard let task else { return }
         let id = runID, output = outputURL
+        savePermit?.cancel()
         cancel(); Self.cancelOffMainThread(task)
         await withCheckedContinuation { continuation in
             let race = BuildWaitRace(continuation)

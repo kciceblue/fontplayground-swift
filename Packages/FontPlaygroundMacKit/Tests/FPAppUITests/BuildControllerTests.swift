@@ -378,9 +378,12 @@ extension BuildFlowIntegration {
             #expect(r.build.state == .saving)
             r.build.reset()
             #expect(r.build.state == .idle && r.build.savedURL == nil)
+            let newer = Data("newer file".utf8)
+            try AtomicFile.write(newer, to: second.path)
             secondGate.release()
-            await Task.yield()
-            try await Task.sleep(for: .milliseconds(50))
+            // The writer releases its lock only after the guarded rename has returned.
+            await shellEventually { r.writer.count(second) == 1 }
+            #expect(try Data(contentsOf: second) == newer)
             #expect(r.build.state == .idle && r.build.savedURL == nil)
         }
     }
@@ -401,7 +404,10 @@ extension BuildFlowIntegration {
                 didStart = true
                 mainThread = isMainThread
             }
-            semaphore.wait()
+            guard !isMainThread else { return }
+            if semaphore.wait(timeout: .now() + 10) == .timedOut {
+                Issue.record("Timed out waiting for the save test to release the writer")
+            }
         }
         func release() { semaphore.signal() }
     }

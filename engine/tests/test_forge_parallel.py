@@ -412,8 +412,8 @@ def test_parallel_forge_sigterm_exits_143_within_1s(fixture_fonts, tmp_path):
         while line := proc.stdout.readline():
             event = json.loads(line)
             events.append(event)
-            if event.get("stage") == "prepare" and sent_at is None:
-                time.sleep(0.25)
+            # Synchronize with actual worker activity. On fast hosts a fixed sleep can outlast the forge.
+            if event.get("stage") == "prepare" and event["fraction"] > 0.05 and sent_at is None:
                 sent_at = time.monotonic()
                 proc.send_signal(signal.SIGTERM)
         _, stderr = proc.communicate(timeout=10)

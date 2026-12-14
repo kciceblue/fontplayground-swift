@@ -20,7 +20,7 @@ import Testing
         temp = try ShellTempDirectory()
         var services = AppServices.testing(root: temp.url, defaults: temp.defaults, catalog: catalog)
         services.engine = engine; services.installer = installer; services.system = system; services.panels = panels
-        services.writeFile = { [writer] in try writer.write($0, to: $1) }; services.fileProbe = probe
+        services.writeFile = { [writer] in try writer.write($0, to: $1, permit: $2) }; services.fileProbe = probe
         model = AppModel(services: services, clock: clock)
         model.edit { recipe in
             recipe.add(ShellFaces.make(path: temp.url.appendingPathComponent("A.ttf").path, text: "abc1,"))

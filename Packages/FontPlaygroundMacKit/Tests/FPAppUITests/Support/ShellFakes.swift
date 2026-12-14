@@ -290,11 +290,13 @@ final class ShellFileWriter: @unchecked Sendable {
         set { lock.withLock { hook = newValue } }
     }
     func count(_ url: URL) -> Int { lock.withLock { writes[url, default: 0] } }
-    func write(_ data: Data, to url: URL) throws {
+    func write(_ data: Data, to url: URL, permit: AtomicFile.WritePermit?) throws {
         let before = lock.withLock { hook }
         before?(url)
         try lock.withLock {
-            writes[url, default: 0] += 1; if let failure { throw failure }; try AtomicFile.write(data, to: url.path)
+            writes[url, default: 0] += 1
+            if let failure { throw failure }
+            try AtomicFile.write(data, to: url.path, permit: permit)
         }
     }
 }
@@ -315,7 +317,8 @@ extension AppServices {
             engine: ShellFakeEngine(), catalog: catalog ?? ShellFakeCatalog(),
             renderer: renderer ?? ShellFakeRenderer(), installer: ShellFakeInstaller(),
             system: ShellFakeSystemActions(), panels: ShellFakeFilePanels(), fileProbe: ShellFakeFileProbe(),
-            paths: .rooted(at: root), defaults: defaults, now: { Date() }, writeFile: { try writer.write($0, to: $1) },
+            paths: .rooted(at: root), defaults: defaults, now: { Date() },
+            writeFile: { try writer.write($0, to: $1, permit: $2) },
             sweepHelperLeftovers: { sweep.sweep($0, $1, $2) })
     }
 }
@@ -330,7 +333,7 @@ extension AppServices {
     var services: AppServices {
         var s = AppServices.testing(root: temp.url, defaults: temp.defaults, catalog: catalog)
         s.engine = engine; s.system = system; s.fileProbe = probe
-        s.writeFile = { [writer] in try writer.write($0, to: $1) };
+        s.writeFile = { [writer] in try writer.write($0, to: $1, permit: $2) };
         s.sweepHelperLeftovers = { [sweep] in sweep.sweep($0, $1, $2) }
         return s
     }

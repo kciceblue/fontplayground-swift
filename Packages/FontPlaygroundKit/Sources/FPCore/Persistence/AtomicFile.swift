@@ -1,7 +1,23 @@
 import Foundation
 
 public enum AtomicFile {
-    public static func write(_ data: Data, to path: String) throws {
+    /// Serialize cancellation with the final rename only. Writing and syncing can take arbitrarily long.
+    public final class WritePermit: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        public init() {}
+        public func cancel() { lock.withLock { cancelled = true } }
+
+        fileprivate func commit(_ renameFile: () throws -> Void) throws {
+            try lock.withLock {
+                guard !cancelled else { throw CancellationError() }
+                try renameFile()
+            }
+        }
+    }
+
+    public static func write(_ data: Data, to path: String, permit: WritePermit? = nil) throws {
         let destination = URL(fileURLWithPath: path)
         let parent = destination.deletingLastPathComponent()
         let temporary = parent.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
@@ -19,8 +35,15 @@ public enum AtomicFile {
             throw error
         }
         // TOOLING-2: Foundation replaceItem differs across platforms; same-folder POSIX rename is atomic.
-        guard rename(temporary.path, destination.path) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        func publish() throws {
+            guard rename(temporary.path, destination.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+        if let permit {
+            try permit.commit(publish)
+        } else {
+            try publish()
         }
         // Review L5: sync the folder as well, so the rename itself is on disk. The new file is already in place, so a
         // folder that cannot be synced does not fail the write. No F_FULLFSYNC: drafts and the catalog cache are

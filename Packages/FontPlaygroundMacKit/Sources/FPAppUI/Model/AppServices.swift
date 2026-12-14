@@ -14,7 +14,7 @@ import Foundation
     public var paths: AppPaths
     public var defaults: UserDefaults
     public var now: @Sendable () -> Date
-    public var writeFile: @Sendable (Data, URL) throws -> Void
+    public var writeFile: @Sendable (Data, URL, AtomicFile.WritePermit?) throws -> Void
     public var sweepHelperLeftovers: @Sendable (URL, [URL], Date) -> Int
     public var helpURL: URL?
     public var acknowledgements: String?
@@ -24,7 +24,7 @@ import Foundation
         engine: any EngineRunning, catalog: any FontCataloging, renderer: any FontRendering,
         installer: any FontInstalling, system: any SystemActions, panels: any FilePanels,
         fileProbe: any FileSystemProbe, paths: AppPaths, defaults: UserDefaults, now: @escaping @Sendable () -> Date,
-        writeFile: @escaping @Sendable (Data, URL) throws -> Void,
+        writeFile: @escaping @Sendable (Data, URL, AtomicFile.WritePermit?) throws -> Void,
         sweepHelperLeftovers: @escaping @Sendable (URL, [URL], Date) -> Int, helpURL: URL? = nil,
         acknowledgements: String? = nil, donateURL: URL? = nil
     ) {

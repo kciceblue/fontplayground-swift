@@ -68,10 +68,11 @@ struct WireTests {
         let events = try RepoPaths.example("forge-parallel-error").split(separator: 10).compactMap {
             try decoder.decode(Data($0), command: "forge")
         }
-        try #require(events.count == 5)
+        try #require(events.count == 6)
         #expect(events[2] == .progress(.init(stage: .prepare, fraction: 0.05, done: 0, total: 3)))
-        #expect(events[3] == .progress(.init(stage: .prepare, fraction: 0.25, done: 1, total: 3)))
-        guard case .error(let error) = events[4] else { Issue.record("Expected prepare failure"); return }
+        #expect(events[3] == .progress(.init(stage: .prepare, fraction: 0.15, done: 0, total: 3)))
+        #expect(events[4] == .progress(.init(stage: .prepare, fraction: 0.25, done: 1, total: 3)))
+        guard case .error(let error) = events[5] else { Issue.record("Expected prepare failure"); return }
         #expect(error.materialIndex == 2 && error.code == .prepareFailed)
         for fields in [#""done":0"#, #""done":2,"total":1"#, #""material_index":0,"done":0,"total":3"#] {
             let line = #"{"protocol":1,"type":"progress","stage":"prepare","fraction":0.05,\#(fields)}"#
