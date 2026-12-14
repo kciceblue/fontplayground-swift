@@ -169,7 +169,8 @@ import Testing
         #expect(!v.hasMarkedText())
         e.coordinator.refresh()
 
-        #expect(v.string == "external")
+        #expect(v.string == "external" && m.recipe.sampleText == "external")
+        #expect(e.coordinator.recipeUpdates.isEmpty)
         #expect(e.coordinator.syncedSampleTextRevision == m.sampleTextRevision)
     }
 }

@@ -99,6 +99,15 @@ struct PreviewTextEditor: NSViewRepresentable {
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
         func textDidChange(_ notification: Notification) {
             guard !isApplyingModelText, let view = textView, !view.hasMarkedText() else { return }
+            // AppKit may send textDidChange synchronously from unmarkText. A document or sample
+            // loaded during composition takes precedence over the old editor contents.
+            if syncedSampleTextRevision != model.sampleTextRevision {
+                Task { @MainActor [weak self] in
+                    guard let self, self.syncedSampleTextRevision != self.model.sampleTextRevision else { return }
+                    self.refresh()
+                }
+                return
+            }
             let text = view.string
             guard model.setSampleText(text, fromEditor: true) else { return }
             syncedSampleTextRevision = model.sampleTextRevision
