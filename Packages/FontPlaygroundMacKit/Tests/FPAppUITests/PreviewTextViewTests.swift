@@ -157,6 +157,25 @@ import Testing
         #expect(m.recipe.sampleText == preset.text && editor.textView.string == preset.text)
         #expect(editor.coordinator.syncedSampleTextRevision == m.sampleTextRevision)
     }
+    @Test func presetChosenImmediatelyAfterUnmarkSupersedesTheDeferredSample() async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab")
+        let e = PreviewTextEditor.makeEditor(model: m, recordHistory: true)
+        let v = e.textView
+        v.setSelectedRange(NSRange(location: 2, length: 0))
+        v.setMarkedText(
+            "ha", selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+        m.recipe.setSampleText("external")
+        e.coordinator.refresh()
+        v.unmarkText()
+        m.applySample(id: "korean")
+        let preset = try #require(Samples.presets.first { $0.id == "korean" })
+        #expect(m.recipe.sampleText == preset.text && v.string == preset.text)
+        await Task.yield()
+        #expect(m.recipe.sampleText == preset.text && v.string == preset.text)
+        #expect(e.coordinator.syncedSampleTextRevision == m.sampleTextRevision)
+        #expect(e.coordinator.recipeUpdates == [preset.text])
+    }
     @Test(arguments: [false, true])
     func externalSampleTextUpdateDefersUntilMarkedTextEnds(repeatedCallback: Bool) async throws {
         let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab"),

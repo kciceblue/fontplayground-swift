@@ -76,6 +76,7 @@ struct PreviewTextEditor: NSViewRepresentable {
         private let undo = UndoManager()
         private var isApplyingModelText = false
         private var deferredDuringComposition = false
+        private var deferredCommitText: String?
         var syncedSampleTextRevision = 0
         var recordsHistory = false
         private(set) var recipeUpdates: [String] = []
@@ -100,18 +101,26 @@ struct PreviewTextEditor: NSViewRepresentable {
         func undoManager(for view: NSTextView) -> UndoManager? { undo }
         func textDidChange(_ notification: Notification) {
             guard !isApplyingModelText, let view = textView, !view.hasMarkedText() else { return }
-            // AppKit may send textDidChange synchronously from unmarkText. A document or sample
-            // loaded during composition takes precedence over the old editor contents.
-            if deferredDuringComposition {
-                Task { @MainActor [weak self] in
-                    guard let self, self.syncedSampleTextRevision != self.model.sampleTextRevision else { return }
-                    self.refresh()
-                }
-                return
-            }
             let text = view.string
-            guard model.setSampleText(text, fromEditor: true) else { return }
+            // Ignore repeated notifications for this IME commit only. A new edit (including a
+            // preset chosen before the queued refresh) must supersede the deferred sample.
+            if deferredDuringComposition {
+                if let committed = deferredCommitText {
+                    guard !text.utf8.elementsEqual(committed.utf8) else { return }
+                    deferredDuringComposition = false
+                    deferredCommitText = nil
+                } else {
+                    deferredCommitText = text
+                    Task { @MainActor [weak self] in
+                        guard let self, self.deferredCommitText != nil else { return }
+                        self.refresh()
+                    }
+                    return
+                }
+            }
+            let changed = model.setSampleText(text, fromEditor: true)
             syncedSampleTextRevision = model.sampleTextRevision
+            guard changed else { return }
             if recordsHistory { recipeUpdates.append(text) }
             updateCaretAttribution(announce: false)
         }
@@ -144,6 +153,7 @@ struct PreviewTextEditor: NSViewRepresentable {
             let nextConfiguration = model.previewConfiguration
             let configurationChanged = styler.configuration != nextConfiguration
             var pendingModelText: String?
+            deferredCommitText = nil
             deferredDuringComposition = syncedSampleTextRevision != model.sampleTextRevision && view.hasMarkedText()
             if syncedSampleTextRevision != model.sampleTextRevision, !deferredDuringComposition {
                 sampleTextSyncCount += 1
