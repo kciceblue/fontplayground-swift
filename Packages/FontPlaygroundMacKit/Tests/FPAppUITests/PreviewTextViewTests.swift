@@ -200,6 +200,30 @@ import Testing
         undo.redo()
         #expect(v.string == preset.text && m.recipe.sampleText == v.string)
     }
+    @Test(arguments: [false, true])
+    func deferredPresetsUndoToTheNewDocument(chooseBothWhileMarked: Bool) async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "old")
+        let e = PreviewTextEditor.makeEditor(model: m), v = e.textView
+        let undo = try #require(v.undoManager)
+        let korean = try #require(Samples.presets.first { $0.id == "korean" })
+        let english = try #require(Samples.presets.first { $0.id == "english" })
+        v.setSelectedRange(NSRange(location: 3, length: 0))
+        v.setMarkedText(
+            "ha", selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+        m.recipe.setSampleText("new document")
+        if chooseBothWhileMarked { e.coordinator.refresh() }
+        m.applySample(id: korean.id)
+        if !chooseBothWhileMarked { v.unmarkText() }
+        m.applySample(id: english.id)
+        if chooseBothWhileMarked { v.unmarkText() }
+        await shellEventually { v.string == english.text }
+        #expect(v.string == english.text && m.recipe.sampleText == v.string)
+        undo.undo()
+        #expect(v.string == korean.text && m.recipe.sampleText == v.string)
+        undo.undo()
+        #expect(v.string == "new document" && m.recipe.sampleText == v.string && !undo.canUndo)
+    }
     @Test func documentReplacementSupersedesAPresetDuringComposition() async throws {
         let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab")
         let e = PreviewTextEditor.makeEditor(model: m), v = e.textView

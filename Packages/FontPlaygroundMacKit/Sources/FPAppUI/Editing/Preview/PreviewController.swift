@@ -8,7 +8,8 @@ import FPMacServices
     private var coverages: [URL: CharacterSet] = [:]
     private var failedURLs = Set<URL>()
     func replaceAllUndoably(with text: String) -> Bool {
-        guard let view = textView, !view.hasMarkedText() else { return false }
+        guard let view = textView else { return false }
+        if view.hasMarkedText() { return view.deferPreset(text) }
         // An explicit preset starts its own undoable edit. Settle any earlier document or
         // IME update first, so undo restores that sample and a queued callback cannot replace this edit.
         view.syncPendingSample()

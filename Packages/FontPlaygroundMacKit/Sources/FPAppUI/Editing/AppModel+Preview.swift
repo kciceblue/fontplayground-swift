@@ -6,11 +6,7 @@ extension AppModel {
     public func resetPreviewZoom() { previewPointSize = PreviewZoom.defaultSize }
     public func applySample(id: String) {
         guard let sample = Samples.presets.first(where: { $0.id == id }) else { return }
-        if !previewController.replaceAllUndoably(with: sample.text) {
-            recipe.setSampleText(sample.text)
-            // The editor may still contain marked text, even if this is already the selected preset.
-            previewController.textView?.deferPreset()
-        }
+        if !previewController.replaceAllUndoably(with: sample.text) { recipe.setSampleText(sample.text) }
     }
     public func focusPreview() { previewController.focus() }
 }

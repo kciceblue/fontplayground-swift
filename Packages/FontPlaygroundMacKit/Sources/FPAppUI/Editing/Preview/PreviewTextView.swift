@@ -5,7 +5,7 @@ final class PreviewTextView: NSTextView {
     var pointSize = PreviewZoom.defaultSize
     var onZoom: (Int) -> Void = { _ in }
     var syncPendingSample: () -> Void = {}
-    var deferPreset: () -> Void = {}
+    var deferPreset: (String) -> Bool = { _ in false }
     var attributionConfiguration: PreviewConfiguration? {
         didSet {
             // A new mix or built preview can replace the run without moving the caret.
