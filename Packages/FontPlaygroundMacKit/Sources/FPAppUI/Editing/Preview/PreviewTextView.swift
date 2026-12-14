@@ -4,6 +4,8 @@ import FPCore
 final class PreviewTextView: NSTextView {
     var pointSize = PreviewZoom.defaultSize
     var onZoom: (Int) -> Void = { _ in }
+    var syncPendingSample: () -> Void = {}
+    var deferPreset: (String) -> Bool = { _ in false }
     var attributionConfiguration: PreviewConfiguration? {
         didSet {
             // A new mix or built preview can replace the run without moving the caret.
@@ -26,6 +28,26 @@ final class PreviewTextView: NSTextView {
     private(set) var announcementTask: Task<Void, Never>?
     /// Set by an edit and cleared on the next main-actor turn, so the selection changes the edit causes don't speak.
     private(set) var isEditingText = false
+    private(set) var compositionID: UInt64 = 0
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if !hasMarkedText() { compositionID &+= 1 }
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+    }
+    func replaceSampleUndoably(with text: String) {
+        guard !string.utf8.elementsEqual(text.utf8) else { return }
+        let range = NSRange(location: 0, length: (string as NSString).length)
+        breakUndoCoalescing()
+        // An IME commit and several menu actions can settle together. Split the edits while
+        // preserving the outer group that AppKit will close at the end of this event.
+        if let undo = undoManager, undo.groupsByEvent, undo.groupingLevel == 1, !undo.isUndoing, !undo.isRedoing {
+            undo.endUndoGrouping()
+            undo.beginUndoGrouping()
+        }
+        if shouldChangeText(in: range, replacementString: text) {
+            textStorage?.replaceCharacters(in: range, with: text); didChangeText()
+        }
+        breakUndoCoalescing()
+    }
     // UI-6: Tab follows the window key-view loop; marked-text commands still belong to the input method.
     override func insertTab(_ sender: Any?) {
         if hasMarkedText() { super.insertTab(sender) } else { window?.selectNextKeyView(self) }

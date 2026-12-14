@@ -7,45 +7,57 @@ import SwiftUI
 @MainActor struct MixUnderlineSwatch: View {
     let pattern: MixUnderlinePattern
     let colour: Color
+    @Environment(\.editingTextScale) private var scale
+    @ScaledMetric(relativeTo: .caption2) private var width: CGFloat = 18
+    @ScaledMetric(relativeTo: .caption2) private var height: CGFloat = 8
 
     var body: some View {
         Canvas { context, size in
             let midY = size.height / 2
+            let strokeWidth = 2 * scale
             switch pattern {
             case .single:
                 var path = Path()
                 path.move(to: CGPoint(x: 0, y: midY))
                 path.addLine(to: CGPoint(x: size.width, y: midY))
-                context.stroke(path, with: .color(colour), lineWidth: 2)
+                context.stroke(path, with: .color(colour), lineWidth: strokeWidth)
             case .double:
+                let offset = 2 * scale
                 var top = Path()
-                top.move(to: CGPoint(x: 0, y: midY - 2))
-                top.addLine(to: CGPoint(x: size.width, y: midY - 2))
+                top.move(to: CGPoint(x: 0, y: midY - offset))
+                top.addLine(to: CGPoint(x: size.width, y: midY - offset))
                 var bottom = Path()
-                bottom.move(to: CGPoint(x: 0, y: midY + 2))
-                bottom.addLine(to: CGPoint(x: size.width, y: midY + 2))
-                context.stroke(top, with: .color(colour), lineWidth: 1.5)
-                context.stroke(bottom, with: .color(colour), lineWidth: 1.5)
+                bottom.move(to: CGPoint(x: 0, y: midY + offset))
+                bottom.addLine(to: CGPoint(x: size.width, y: midY + offset))
+                let lineWidth = 1.5 * scale
+                context.stroke(top, with: .color(colour), lineWidth: lineWidth)
+                context.stroke(bottom, with: .color(colour), lineWidth: lineWidth)
             case .dotted:
+                let inset = 1 * scale
                 var path = Path()
-                path.move(to: CGPoint(x: 1, y: midY))
-                path.addLine(to: CGPoint(x: size.width - 1, y: midY))
+                path.move(to: CGPoint(x: inset, y: midY))
+                path.addLine(to: CGPoint(x: size.width - inset, y: midY))
                 context.stroke(
                     path, with: .color(colour),
-                    style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [0.5, 3.5]))
+                    style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, dash: [0.5 * scale, 3.5 * scale]))
             case .dashed:
                 var path = Path()
                 path.move(to: CGPoint(x: 0, y: midY))
                 path.addLine(to: CGPoint(x: size.width, y: midY))
-                context.stroke(path, with: .color(colour), style: StrokeStyle(lineWidth: 2, dash: [4.5, 2.5]))
+                context.stroke(
+                    path, with: .color(colour),
+                    style: StrokeStyle(lineWidth: strokeWidth, dash: [4.5 * scale, 2.5 * scale]))
             case .dashDot:
                 var path = Path()
                 path.move(to: CGPoint(x: 0, y: midY))
                 path.addLine(to: CGPoint(x: size.width, y: midY))
-                context.stroke(path, with: .color(colour), style: StrokeStyle(lineWidth: 2, dash: [5, 2, 1.5, 2]))
+                context.stroke(
+                    path, with: .color(colour),
+                    style: StrokeStyle(
+                        lineWidth: strokeWidth, dash: [5 * scale, 2 * scale, 1.5 * scale, 2 * scale]))
             }
         }
-        .frame(width: 18, height: 8)
+        .frame(width: width * scale, height: height * scale)
         .accessibilityHidden(true)
     }
 }
@@ -55,16 +67,21 @@ import SwiftUI
     let token: MixAttributionToken
     let showsColour: Bool
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.editingTextScale) private var scale
+    @ScaledMetric(relativeTo: .caption2) private var fontSize: CGFloat = 10
+    @ScaledMetric(relativeTo: .caption2) private var minSize: CGFloat = 18
+    @ScaledMetric(relativeTo: .caption2) private var horizontalPadding: CGFloat = 4
+    @ScaledMetric(relativeTo: .caption2) private var spacing: CGFloat = 5
 
     var body: some View {
         let colour = Color(nsColor: token.colour)
-        HStack(spacing: 5) {
+        HStack(spacing: spacing * scale) {
             Text(verbatim: token.badgeNumber.formatted(.number))
-                .font(.caption2.weight(.semibold))
+                .font(.scaledSystem(size: fontSize * scale, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(showsColour ? Color(nsColor: MixPalette.badgeForeground) : Color.secondary)
-                .padding(.horizontal, 4)
-                .frame(minWidth: 18, minHeight: 18)
+                .padding(.horizontal, horizontalPadding * scale)
+                .frame(minWidth: minSize * scale, minHeight: minSize * scale)
                 .background(Capsule().fill(showsColour ? colour : .clear))
                 .overlay(
                     Capsule().stroke(

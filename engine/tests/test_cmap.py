@@ -204,3 +204,20 @@ def test_symbol_cmap_font_is_rejected_with_explicit_reason(tmp_path, font_dir):
     assert error.value.stage == "validate"
     assert error.value.message == ("Symbol Fixture Regular: no Unicode characters (symbol or empty character map)")
     assert not output.exists()
+
+
+@pytest.mark.parametrize("assigned", [False, True])
+def test_pruning_checks_variation_selector_as_well_as_base(tmp_path, assigned):
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+
+    from fpengine.merge import prune_duplicate_notdefs
+
+    builder = _rectangle_builder([".notdef", "uni0061", "uni0061.alt"])
+    builder.setupCharacterMap({0x61: "uni0061"}, uvs=[(0x61, 0xFE00, "uni0061.alt")])
+    path = _save_fixture(builder, tmp_path / "selector.ttf")
+    with TTFont(path) as font:
+        addOpenTypeFeaturesFromString(font, "feature kern { pos uni0061 uni0061 -20; } kern;")
+        prune_duplicate_notdefs(font, {0x61, 0xFE00} if assigned else {0x61})
+        assert ("uni0061.alt" in font.getGlyphOrder()) == assigned
+        selectors = [key for table in font["cmap"].tables if table.format == 14 for key in table.uvsDict]
+        assert selectors == ([0xFE00] if assigned else [])

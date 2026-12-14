@@ -514,6 +514,34 @@ import Testing
         }
         #expect(v.string == "漢\nc\n漢" && m.recipe.sampleText == v.string)
     }
+    @Test(arguments: [false, true])
+    func roundTripZoomDetectsRemovedMaterialWithoutRebuildingCurrentFonts(replaceSample: Bool) async throws {
+        let f = try PreviewFixtureFonts()
+        let m = f.model([f.a, f.b], text: "a漢")
+        let e = PreviewTextEditor.makeEditor(model: m)
+        let styler = try #require(e.coordinator.styler)
+        let initial = styler.fontRebuildCount
+        let size = m.previewPointSize
+
+        e.textView.onZoom(size + 1)
+        e.textView.onZoom(size)
+        await e.coordinator.pointSizeRefreshTask?.value
+        #expect(styler.fontRebuildCount == initial)
+        #expect(previewURL(previewFont(e.textView, at: 1))?.path == f.b.path)
+
+        e.textView.onZoom(size + 1)
+        try FileManager.default.removeItem(atPath: f.b.path)
+        e.textView.onZoom(size)
+        if replaceSample {
+            m.recipe.setSampleText("a漢a")
+            e.coordinator.refreshFromViewUpdate()
+            #expect(e.textView.string == "a漢a")
+        }
+        await e.coordinator.pointSizeRefreshTask?.value
+        #expect(styler.fontRebuildCount == initial + 1)
+        #expect(previewURL(previewFont(e.textView, at: 1))?.lastPathComponent == "LastResort.otf")
+        #expect(previewURL(previewFont(e.textView, at: 0))?.path == f.a.path)
+    }
     @Test(arguments: [true, false])
     func removedMaterialIsDetectedOnColourToggleOrReturnToCachedSize(colourOnly: Bool) throws {
         let f = try PreviewFixtureFonts()

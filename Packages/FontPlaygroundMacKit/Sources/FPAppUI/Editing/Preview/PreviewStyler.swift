@@ -46,6 +46,15 @@ import os
         restyleAll()
     }
     func resetRestyleLog() { restyledRanges = [] }
+    private var materialFontsAreCurrent: Bool {
+        guard let mix = configuration.mix else { return true }
+        return materialFonts.count == mix.fonts.count && materialFonts.allSatisfy(\.isFileCurrent)
+    }
+    func revalidateMaterialFonts() {
+        guard !materialFontsAreCurrent else { return }
+        rebuildFonts()
+        reapplyAttributes()
+    }
     func apply(_ configuration: PreviewConfiguration) {
         let previous = self.configuration
         guard previous != configuration else { return }
@@ -63,9 +72,9 @@ import os
         }
         if previous.mode == configuration.mode && previous.pointSize == configuration.pointSize {
             // Colour by Font only colours a mix; in .empty and .built a colour-only change draws nothing new.
-            guard let mix = configuration.mix else { return }
+            guard configuration.mix != nil else { return }
             // A missing font may have reappeared. Recheck each rendered file before retaining its CTFont.
-            guard materialFonts.count == mix.fonts.count, materialFonts.allSatisfy(\.isFileCurrent) else {
+            guard materialFontsAreCurrent else {
                 rebuildFonts()
                 reapplyAttributes()
                 return
@@ -77,6 +86,36 @@ import os
         // Routing is unchanged, so sources and cached runs stay valid across size, scale, weight, and base-index edits.
         rebuildFonts()
         reapplyAttributes()
+    }
+    func apply(_ configuration: PreviewConfiguration, replacingText: () -> Void) {
+        let previous = self.configuration
+        let interval = signposter.beginInterval("PreviewModeChange")
+        defer { signposter.endInterval("PreviewModeChange", interval) }
+        let wasRestyling = isRestyling
+        do {
+            isRestyling = true
+            defer { isRestyling = wasRestyling }
+            replacingText()
+        }
+        cachedParagraphs = nil
+        cachedLength = 0
+        if previous != configuration {
+            self.configuration = configuration
+            if !previous.mode.hasSameRouting(as: configuration.mode) {
+                sources = [:]
+                sourceCacheClearCount += 1
+                rebuildFonts()
+            } else if previous.mode != configuration.mode || previous.pointSize != configuration.pointSize {
+                rebuildFonts()
+            } else if configuration.mix != nil && materialFontsAreCurrent {
+                updateDisplayAttributes()
+            } else if configuration.mix != nil {
+                rebuildFonts()
+            }
+        } else if !materialFontsAreCurrent {
+            rebuildFonts()
+        }
+        restyleAll()
     }
     nonisolated func textStorage(
         _ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,

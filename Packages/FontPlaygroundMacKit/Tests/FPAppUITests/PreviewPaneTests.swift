@@ -145,6 +145,56 @@ import Testing
         model.recipe.setSampleText("ae\u{301}")
         #expect(model.missingNote() != nil && model.missingNoteEvalCount == 2)
     }
+    private final class ScanCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func increment() { lock.withLock { value += 1 } }
+    }
+    @Test func missingNoteReusesAnalysisInMixModeAndFallsBackInTrialAndBuiltModes() throws {
+        let fixtures = try PreviewFixtureFonts()
+        let model = fixtures.model([fixtures.a, fixtures.b], text: "a漢")
+        let mixScans = ScanCounter()
+        PreviewConfiguration.$missingScalarsObserver.withValue({ mixScans.increment() }) {
+            #expect(model.missingNote() == nil)
+            model.recipe.setSampleText("a漢한")
+            #expect(model.missingNote()?.request == PickRequest(languageID: "korean"))
+        }
+        #expect(mixScans.count == 0)
+
+        let trialScans = ScanCounter()
+        model.trial = PreviewTrial(mix: Mix(fonts: [.init(face: fixtures.a)]), banner: "Trying")
+        PreviewConfiguration.$missingScalarsObserver.withValue({ trialScans.increment() }) {
+            #expect(model.missingNote() != nil)
+        }
+        #expect(trialScans.count == 1)
+        model.trial = nil
+
+        let builtScans = ScanCounter()
+        model.builtFont = .init(
+            url: URL(fileURLWithPath: fixtures.a.path), displayName: "Built", spec: model.forgeSpec)
+        PreviewConfiguration.$missingScalarsObserver.withValue({ builtScans.increment() }) {
+            #expect(model.missingNote() != nil)
+        }
+        #expect(builtScans.count == 1)
+    }
+    @Test func sampleSelectionLabelShortCircuitsLongCustomText() throws {
+        let longCustom = String(repeating: "a漢한", count: 500)
+        let longScans = ScanCounter()
+        PreviewText.$samplePresetScanObserver.withValue({ longScans.increment() }) {
+            #expect(PreviewText.sampleSelectionLabel(longCustom) == "Custom Text")
+        }
+        #expect(longScans.count == 0)
+
+        let korean = try #require(Samples.presets.first { $0.id == "korean" })
+        let presetScans = ScanCounter()
+        PreviewText.$samplePresetScanObserver.withValue({ presetScans.increment() }) {
+            #expect(PreviewText.sampleSelectionLabel(korean.text) == "Korean")
+            #expect(
+                PreviewText.sampleSelectionLabel(korean.text.decomposedStringWithCanonicalMapping) == "Custom Text")
+        }
+        #expect(presetScans.count == 2)
+    }
     @Test func sizeSliderBindingSkipsUnchangedRoundedPointSize() throws {
         final class Counter: @unchecked Sendable {
             private let lock = NSLock()

@@ -36,6 +36,7 @@ public struct RenderedFont: @unchecked Sendable {
     public let syntheticBold: SyntheticBold?
     public let weightNote: RenderWeightNote?
     var fileStamp: FontFileStamp?
+    package var hasFileStamp: Bool { fileStamp != nil }
 
     /// Compare against this exact rendering, even if another consumer has loaded a newer file.
     public var isFileCurrent: Bool {

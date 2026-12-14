@@ -130,6 +130,222 @@ import Testing
         #expect(m.previewPointSize == 10)
         #expect(e.textView.textLayoutManager != nil)
     }
+    @Test func combinedTextAndModeRefreshRestylesOnce() throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab"),
+            e = PreviewTextEditor.makeEditor(model: m, recordHistory: true), v = e.textView
+        let styler = try #require(e.coordinator.styler)
+        styler.resetRestyleLog()
+        let runsBefore = styler.runComputeCount
+        let updatedText = "ac漢\nb"
+        m.recipe.setSampleText(updatedText)
+        m.trial = PreviewTrial(mix: Mix(fonts: [.init(face: f.b), .init(face: f.a)]), banner: "Trying")
+        e.coordinator.refresh()
+
+        #expect(v.string == updatedText)
+        #expect(styler.restyledRanges == [NSRange(location: 0, length: (updatedText as NSString).length)])
+        #expect(styler.runComputeCount == runsBefore + 2)
+        #expect(previewURL(previewFont(v, at: 0))?.path == f.b.path)
+        #expect(previewURL(previewFont(v, at: 1))?.path == f.a.path)
+        #expect(previewURL(previewFont(v, at: 2))?.path == f.b.path)
+    }
+    @Test func presetSelectionSupersedesAnUnrenderedSampleOutsideComposition() throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab")
+        let editor = PreviewTextEditor.makeEditor(model: m)
+        m.recipe.setSampleText("external")
+        m.applySample(id: "korean")
+        let preset = try #require(Samples.presets.first { $0.id == "korean" })
+        #expect(m.recipe.sampleText == preset.text && editor.textView.string == preset.text)
+        #expect(editor.coordinator.syncedSampleTextRevision == m.sampleTextRevision)
+    }
+    @Test(arguments: [false, true])
+    func presetChosenImmediatelyAfterUnmarkSupersedesTheDeferredSample(newerRevision: Bool) async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab")
+        let e = PreviewTextEditor.makeEditor(model: m, recordHistory: true)
+        let v = e.textView
+        v.setSelectedRange(NSRange(location: 2, length: 0))
+        v.setMarkedText(
+            "ha", selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+        m.recipe.setSampleText("external")
+        e.coordinator.refresh()
+        v.unmarkText()
+        if newerRevision { m.recipe.setSampleText("newer") }
+        m.applySample(id: "korean")
+        let preset = try #require(Samples.presets.first { $0.id == "korean" })
+        #expect(m.recipe.sampleText == preset.text && v.string == preset.text)
+        await Task.yield()
+        #expect(m.recipe.sampleText == preset.text && v.string == preset.text)
+        #expect(e.coordinator.syncedSampleTextRevision == m.sampleTextRevision)
+        #expect(e.coordinator.recipeUpdates == [preset.text])
+    }
+    @Test(arguments: [false, true])
+    func presetDuringCompositionIsOneUndoableEdit(reselect: Bool) async throws {
+        let preset = try #require(Samples.presets.first { $0.id == "korean" })
+        let initial = reselect ? preset.text : "ab"
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: initial)
+        let e = PreviewTextEditor.makeEditor(model: m)
+        let v = e.textView, undo = try #require(v.undoManager)
+        v.setSelectedRange(NSRange(location: (initial as NSString).length, length: 0))
+        v.setMarkedText(
+            "ha", selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+        m.applySample(id: "korean")
+        e.coordinator.refresh()
+        #expect(v.hasMarkedText() && v.string == initial + "ha" && m.recipe.sampleText == preset.text)
+        v.insertText("漢", replacementRange: v.markedRange())
+        await shellEventually { v.string == preset.text }
+        #expect(v.string == preset.text && m.recipe.sampleText == preset.text && undo.canUndo)
+        undo.undo()
+        #expect(v.string == initial + "漢" && m.recipe.sampleText == v.string)
+        undo.redo()
+        #expect(v.string == preset.text && m.recipe.sampleText == v.string)
+    }
+    @Test(arguments: [false, true])
+    func deferredPresetsUndoToTheNewDocument(chooseBothWhileMarked: Bool) async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "old")
+        let e = PreviewTextEditor.makeEditor(model: m), v = e.textView
+        let undo = try #require(v.undoManager)
+        let korean = try #require(Samples.presets.first { $0.id == "korean" })
+        let english = try #require(Samples.presets.first { $0.id == "english" })
+        v.setSelectedRange(NSRange(location: 3, length: 0))
+        v.setMarkedText(
+            "ha", selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+        m.recipe.setSampleText("new document")
+        if chooseBothWhileMarked { e.coordinator.refresh() }
+        m.applySample(id: korean.id)
+        if !chooseBothWhileMarked { v.unmarkText() }
+        m.applySample(id: english.id)
+        if chooseBothWhileMarked { v.unmarkText() }
+        await shellEventually { v.string == english.text }
+        #expect(v.string == english.text && m.recipe.sampleText == v.string)
+        undo.undo()
+        #expect(v.string == korean.text && m.recipe.sampleText == v.string)
+        undo.undo()
+        #expect(v.string == "new document" && m.recipe.sampleText == v.string && !undo.canUndo)
+    }
+    @Test func documentReplacementSupersedesAPresetDuringComposition() async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab")
+        let e = PreviewTextEditor.makeEditor(model: m), v = e.textView
+        v.setMarkedText(
+            "ha", selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+        m.applySample(id: "korean")
+        m.recipe.setSampleText("external")
+        v.unmarkText()
+        await shellEventually { v.string == "external" }
+        #expect(m.recipe.sampleText == v.string && v.string == "external")
+        #expect(v.undoManager?.canUndo == false)
+    }
+    @Test(arguments: [false, true])
+    func documentBeforeFirstCommitDoesNotRequireAViewRefresh(matchesCommit: Bool) async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "a")
+        let e = PreviewTextEditor.makeEditor(model: m), v = e.textView
+        let undo = try #require(v.undoManager)
+        v.insertText("b", replacementRange: NSRange(location: 1, length: 0))
+        #expect(undo.canUndo)
+        v.setMarkedText(
+            "ha", selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: 2, length: 0))
+        let expected = matchesCommit ? "ab漢" : "external"
+        m.recipe.setSampleText(expected)
+        let revision = m.sampleTextRevision
+        v.insertText("漢", replacementRange: v.markedRange())
+        await shellEventually { e.coordinator.syncedSampleTextRevision == revision }
+        #expect(v.string == expected && m.recipe.sampleText == expected && !undo.canUndo)
+    }
+    @Test func matchingCommittedTextStillStartsANewDocumentHistory() async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "a")
+        let e = PreviewTextEditor.makeEditor(model: m), v = e.textView
+        let undo = try #require(v.undoManager)
+        let preset = try #require(Samples.presets.first { $0.id == "korean" })
+        v.insertText("b", replacementRange: NSRange(location: 1, length: 0))
+        #expect(undo.canUndo)
+        v.setMarkedText(
+            "ha", selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: 2, length: 0))
+        m.recipe.setSampleText("ab漢")
+        m.applySample(id: preset.id)
+        v.insertText("漢", replacementRange: v.markedRange())
+        await shellEventually { v.string == preset.text }
+        undo.undo()
+        #expect(v.string == "ab漢" && m.recipe.sampleText == v.string && !undo.canUndo)
+    }
+    @Test func ordinaryEditAfterUnmarkWinsOverAnUnrenderedRevision() async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab")
+        let e = PreviewTextEditor.makeEditor(model: m), v = e.textView
+        v.setMarkedText(
+            "h", selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: 2, length: 0))
+        m.recipe.setSampleText("external")
+        e.coordinator.refresh()
+        v.unmarkText()
+        m.recipe.setSampleText("newer")
+        let committed = v.string
+        v.insertText("c", replacementRange: NSRange(location: (committed as NSString).length, length: 0))
+        await Task.yield()
+        e.coordinator.refresh()
+        #expect(v.string == committed + "c" && m.recipe.sampleText == v.string)
+    }
+    enum SampleArrival: CaseIterable, Sendable { case none, beforeRefresh, afterRefresh }
+    @Test(arguments: SampleArrival.allCases)
+    func consecutiveCompositionsRespectTheLatestSample(arrival: SampleArrival) async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab")
+        let e = PreviewTextEditor.makeEditor(model: m, recordHistory: true)
+        let v = e.textView
+        let insertion = NSRange(location: NSNotFound, length: 0)
+        let caret = NSRange(location: 1, length: 0)
+        v.setSelectedRange(NSRange(location: 2, length: 0))
+        v.setMarkedText("h", selectedRange: caret, replacementRange: insertion)
+        m.recipe.setSampleText("external")
+        e.coordinator.refresh()
+        v.unmarkText()
+
+        let first = v.string
+        v.setSelectedRange(NSRange(location: (first as NSString).length, length: 0))
+        v.setMarkedText("k", selectedRange: caret, replacementRange: insertion)
+        if arrival == .beforeRefresh { m.recipe.setSampleText("newer") }
+        e.coordinator.refresh()
+        #expect(v.hasMarkedText())
+        await Task.yield()
+        if arrival == .afterRefresh { m.recipe.setSampleText("newer") }
+        v.insertText("漢", replacementRange: v.markedRange())
+        let expected = arrival == .none ? first + "漢" : "newer"
+        await shellEventually { v.string == expected && m.recipe.sampleText == expected }
+        #expect(m.recipe.sampleText == expected && v.string == expected)
+        #expect(e.coordinator.syncedSampleTextRevision == m.sampleTextRevision)
+    }
+    @Test(arguments: [false, true])
+    func externalSampleTextUpdateDefersUntilMarkedTextEnds(repeatedCallback: Bool) async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab"),
+            e = PreviewTextEditor.makeEditor(model: m, recordHistory: true), v = e.textView
+        v.setSelectedRange(NSRange(location: 2, length: 0))
+        v.setMarkedText(
+            "ha", selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(v.hasMarkedText())
+
+        let revisionBefore = e.coordinator.syncedSampleTextRevision
+        m.recipe.setSampleText("external")
+        e.coordinator.refreshFromViewUpdate()
+
+        #expect(v.hasMarkedText())
+        #expect(v.string == "abha")
+        #expect(e.coordinator.syncedSampleTextRevision == revisionBefore)
+
+        v.unmarkText()
+        // A second synchronous IME callback must not publish the old editor before the queued refresh.
+        if repeatedCallback {
+            e.coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: v))
+        }
+        #expect(m.recipe.sampleText == "external")
+        #expect(!v.hasMarkedText())
+        await shellEventually { v.string == "external" }
+
+        #expect(v.string == "external" && m.recipe.sampleText == "external")
+        #expect(e.coordinator.recipeUpdates.isEmpty)
+        #expect(e.coordinator.syncedSampleTextRevision == m.sampleTextRevision)
+    }
     @Test func interactiveZoomBurstCoalescesToOneStylerPass() async throws {
         let f = try PreviewFixtureFonts()
         let m = f.model([f.a, f.b], text: "a漢")

@@ -9,13 +9,12 @@ import FPMacServices
     private var failedURLs = Set<URL>()
     func replaceAllUndoably(with text: String) -> Bool {
         guard let view = textView else { return false }
-        guard !view.string.utf8.elementsEqual(text.utf8) else { return true }
-        let range = NSRange(location: 0, length: (view.string as NSString).length)
-        view.breakUndoCoalescing()
-        if view.shouldChangeText(in: range, replacementString: text) {
-            view.textStorage?.replaceCharacters(in: range, with: text); view.didChangeText()
-        }
-        view.breakUndoCoalescing(); return true
+        if view.hasMarkedText() { return view.deferPreset(text) }
+        // An explicit preset starts its own undoable edit. Settle any earlier document or
+        // IME update first, so undo restores that sample and a queued callback cannot replace this edit.
+        view.syncPendingSample()
+        view.replaceSampleUndoably(with: text)
+        return true
     }
     func focus() { if let view = textView { view.window?.makeFirstResponder(view) } }
     func builtCoverage(for url: URL, renderer: any FontRendering) -> CharacterSet? {
