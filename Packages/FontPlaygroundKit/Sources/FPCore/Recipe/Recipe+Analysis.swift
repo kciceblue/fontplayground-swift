@@ -56,11 +56,15 @@ extension Recipe {
             let mix = mix(scriptRules: rules)
             let spec = forgeSpec(scriptRules: rules)
             let problems = buildProblems(scriptRules: rules, forgeSpec: spec, glyphEstimate: previous.glyphEstimate)
+            let missing =
+                sampleText.utf8.elementsEqual(old.sampleText.utf8)
+                ? previous.missingSampleCharacters
+                : mix.missingCharacters(in: sampleText)
             return RecipeAnalysis(
                 source: self,
                 mix: mix, plan: previous.plan, forgeSpec: spec, tallies: previous.tallies,
                 glyphEstimate: previous.glyphEstimate, glyphWarning: previous.glyphWarning,
-                problems: problems, missingSampleCharacters: mix.missingCharacters(in: sampleText))
+                problems: problems, missingSampleCharacters: missing)
         case .full:
             return analyze()
         }

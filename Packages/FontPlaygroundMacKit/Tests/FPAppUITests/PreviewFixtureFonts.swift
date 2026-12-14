@@ -127,7 +127,11 @@ final class CountingFontRenderer: FontRendering, @unchecked Sendable {
     private var fontCallCount = 0
     private var builtFontCallCount = 0
 
-    init(base: FontRenderer = FontRenderer()) { self.base = base }
+    private var failNextBuiltLoad: Bool
+    init(base: FontRenderer = FontRenderer(), failFirstBuiltLoad: Bool = false) {
+        self.base = base
+        failNextBuiltLoad = failFirstBuiltLoad
+    }
 
     var fontCalls: Int { lock.withLock { fontCallCount } }
     var builtFontCalls: Int { lock.withLock { builtFontCallCount } }
@@ -146,7 +150,12 @@ final class CountingFontRenderer: FontRendering, @unchecked Sendable {
     }
 
     func builtFont(at url: URL, pointSize: CGFloat) throws -> RenderedFont {
-        lock.withLock { builtFontCallCount += 1 }
+        let shouldFail = lock.withLock {
+            builtFontCallCount += 1
+            defer { failNextBuiltLoad = false }
+            return failNextBuiltLoad
+        }
+        if shouldFail { throw RenderError.unreadable(path: url.path) }
         return try base.builtFont(at: url, pointSize: pointSize)
     }
 

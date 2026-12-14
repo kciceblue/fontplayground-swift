@@ -2,6 +2,8 @@ import AppKit
 import CoreText
 import FPCore
 import FPMacServices
+import Observation
+import SwiftUI
 import Testing
 
 @testable import FPAppUI
@@ -149,6 +151,53 @@ import Testing
         var count: Int { lock.withLock { value } }
         func increment() { lock.withLock { value += 1 } }
     }
+    @Test func sampleOnlyRefreshPublishesBuiltFileChangesToThePane() async throws {
+        let f = try PreviewFixtureFonts()
+        let m = f.model([f.a, f.b], text: "a漢")
+        let url = f.root.appending(path: "Output.ttf")
+        let a = try Data(contentsOf: URL(fileURLWithPath: f.a.path))
+        let c = try Data(contentsOf: URL(fileURLWithPath: f.c.path))
+        try a.write(to: url, options: .atomic)
+        m.builtFont = .init(url: url, displayName: "Built", spec: m.recipe.forgeSpec())
+        let editor = PreviewTextEditor.makeEditor(model: m)
+        let pane = PreviewPane(model: m)
+        let styler = try #require(editor.coordinator.styler)
+        #expect(styler.configuration.isBuilt && m.missingNote() != nil)
+        func observePane() -> ScanCounter {
+            let invalidations = ScanCounter()
+            withObservationTracking {
+                _ = pane.body
+            } onChange: {
+                invalidations.increment()
+            }
+            return invalidations
+        }
+
+        let replaced = observePane()
+        m.recipe.setSampleText("aΩ")
+        #expect(replaced.count == 0)
+        try c.write(to: url, options: .atomic)
+        editor.coordinator.refreshFromViewUpdate()
+        await shellEventually { replaced.count == 1 }
+        #expect(styler.configuration.isBuilt && styler.configuration.source(of: "Ω") == 0)
+        #expect(m.missingNote() == nil)
+
+        let removed = observePane()
+        try FileManager.default.removeItem(at: url)
+        m.recipe.setSampleText("a漢")
+        editor.coordinator.refreshFromViewUpdate()
+        await shellEventually { removed.count == 1 }
+        #expect(!styler.configuration.isBuilt && !m.previewConfiguration.isBuilt)
+        #expect(m.missingNote() == nil)
+
+        let restored = observePane()
+        try a.write(to: url, options: .atomic)
+        m.recipe.setSampleText("ab漢")
+        editor.coordinator.refreshFromViewUpdate()
+        await shellEventually { restored.count == 1 }
+        #expect(styler.configuration.isBuilt && m.previewConfiguration.isBuilt)
+        #expect(m.missingNote() != nil)
+    }
     @Test func missingNoteReusesAnalysisInMixModeAndFallsBackInTrialAndBuiltModes() throws {
         let fixtures = try PreviewFixtureFonts()
         let model = fixtures.model([fixtures.a, fixtures.b], text: "a漢")
@@ -192,5 +241,28 @@ import Testing
                 PreviewText.sampleSelectionLabel(korean.text.decomposedStringWithCanonicalMapping) == "Custom Text")
         }
         #expect(presetScans.count == 2)
+    }
+    @Test func sizeSliderBindingSkipsUnchangedRoundedPointSize() throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            var count: Int { lock.withLock { value } }
+            func increment() { lock.withLock { value += 1 } }
+        }
+        let rig = try ShellRig()
+        let model = AppModel(services: rig.services)
+        model.previewPointSize = 30
+        let binding = PreviewPane.previewPointSizeBinding(for: model)
+        let invalidations = Counter()
+        withObservationTracking {
+            _ = model.previewPointSize
+        } onChange: {
+            invalidations.increment()
+        }
+        binding.wrappedValue = 30.2
+        binding.wrappedValue = 29.6
+        #expect(model.previewPointSize == 30 && invalidations.count == 0)
+        binding.wrappedValue = 31.4
+        #expect(model.previewPointSize == 31 && invalidations.count == 1)
     }
 }

@@ -29,7 +29,7 @@ private struct MissingNoteCacheKey: Equatable {
     // String == is canonical equivalence ("é" == "e\u{301}"), but missing characters are found per scalar.
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.sampleText.utf8.elementsEqual(rhs.sampleText.utf8) && lhs.interfaceLanguage == rhs.interfaceLanguage
-            && lhs.mode == rhs.mode
+            && lhs.mode.hasSameRouting(as: rhs.mode)
     }
 }
 
@@ -39,7 +39,7 @@ private struct MissingNoteCacheKey: Equatable {
     public let build: BuildController
     public let renderer: any FontRendering
     public let announcements: AccessibilityAnnouncementCoordinator
-    @ObservationIgnored let previewController = PreviewController()
+    @ObservationIgnored let previewController: PreviewController
     @ObservationIgnored private var recipeStorage: Recipe
     @ObservationIgnored private var analysisStorage: RecipeAnalysis
     private(set) var structuralRecipe: Recipe
@@ -218,6 +218,7 @@ private struct MissingNoteCacheKey: Equatable {
         settings = SettingsStore(defaults: services.defaults, probe: services.fileProbe)
         renderer = services.renderer; build = BuildController()
         announcements = AccessibilityAnnouncementCoordinator(system: services.system, clock: clock)
+        previewController = PreviewController(clock: clock)
         let picker = PickerModel(clock: clock)
         self.picker = picker
         let rowFontCache = RowFontCache(
@@ -245,6 +246,11 @@ private struct MissingNoteCacheKey: Equatable {
         interfaceLanguage = InterfaceLanguage(override: services.system.languageOverride)
         services.system.applyAppearance(settings.value.appearance)
         build.app = self
+        previewController.onBuiltCoverageChanged = { [weak self] url, available in
+            guard let self, !self.terminated, self.builtFont?.url == url else { return }
+            self.updateBuiltPreviewAnnouncement(available: available)
+            self.scheduleMissingGlyphAnnouncement()
+        }
         let dropped = settings.loadIssues.compactMap { issue -> String? in
             if case .droppedFolder(let path, _) = issue { return path }
             AppLog.app.notice("A saved setting was reset: \(String(describing: issue), privacy: .public)")
@@ -328,9 +334,9 @@ private struct MissingNoteCacheKey: Equatable {
     }
     /// Speaks the built-font badge when the preview enters built mode; leaving it re-arms the announcement.
     /// Mirrors `PreviewConfiguration.make`, but compares the analysis's cached spec so typing never recomputes it.
-    private func updateBuiltPreviewAnnouncement() {
+    private func updateBuiltPreviewAnnouncement(available: Bool? = nil) {
         guard let builtFont, trial == nil, builtFont.spec == structuralAnalysis.forgeSpec,
-            previewController.builtCoverage(for: builtFont.url, renderer: renderer) != nil
+            available ?? (previewController.builtCoverage(for: builtFont.url, renderer: renderer) != nil)
         else {
             announcements.clear(.previewBuilt)
             return

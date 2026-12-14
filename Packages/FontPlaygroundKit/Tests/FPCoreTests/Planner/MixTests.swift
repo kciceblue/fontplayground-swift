@@ -72,4 +72,30 @@ struct MixTests {
         #expect(mix.missingCharacters(in: "اب").map(\.value) == cps("ب").codepoints)
         #expect(mix.plan().assignments == [cps("ا"), .empty])
     }
+
+    @Test func routingTracksCoverageChangesAtTheSameFaceKey() {
+        let original = Mix(fonts: [MixFont(face: fakeFace(cps("ab")))])
+        for changed in [fakeFace(cps("a")), fakeFace(cps("ab"), unshaped: cps("b"))] {
+            let refreshed = Mix(fonts: [MixFont(face: changed)])
+            #expect(original.keys == refreshed.keys)
+            #expect(!original.hasSameRouting(as: refreshed))
+            #expect(refreshed.missingCharacters(in: "ab").map(\.value) == cps("b").codepoints)
+        }
+    }
+
+    @Test func hasSameRoutingIgnoresScaleWeightAndBaseIndex() {
+        let base = Mix(fonts: [MixFont(face: a), MixFont(face: b)], rules: [.han: 1], baseIndex: 0)
+        let scaledAndWeighted = Mix(
+            fonts: [MixFont(face: a, weight: 700, scale: 1.2), MixFont(face: b, weight: 500, scale: 0.85)],
+            rules: [.han: 1], baseIndex: 1)
+        #expect(base != scaledAndWeighted)
+        #expect(base.hasSameRouting(as: scaledAndWeighted))
+
+        #expect(!base.hasSameRouting(as: Mix(fonts: [MixFont(face: a), MixFont(face: b)], rules: [.latin: 1])))
+        #expect(!base.hasSameRouting(as: Mix(fonts: [MixFont(face: a)], rules: [.han: 1])))
+        #expect(!base.hasSameRouting(as: Mix(fonts: [MixFont(face: b), MixFont(face: a)], rules: [.han: 1])))
+        #expect(
+            !base.hasSameRouting(
+                as: Mix(fonts: [MixFont(face: a), MixFont(face: b, isAvailable: false)], rules: [.han: 1])))
+    }
 }

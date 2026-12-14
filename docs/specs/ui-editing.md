@@ -893,7 +893,7 @@ FP_APPLE_FONTS=1 make mac-test   # also runs the opt-in CATALOG-11 CoreText look
 ### Touched paths
 - `Packages/FontPlaygroundMacKit/Sources/FPAppUI/Editing/Preview/PreviewPane.swift` (edit: replace the placeholder body)
 - `…/Editing/Preview/PreviewTextEditor.swift`, `PreviewTextView.swift`, `PreviewStyler.swift`, `PreviewRuns.swift`, `PreviewConfiguration.swift`, `PreviewText.swift`, `PreviewController.swift` (new)
-- `…/Editing/AppModel+Preview.swift` (new; plus one stored property `let previewController = PreviewController()` in `AppModel`)
+- `…/Editing/AppModel+Preview.swift` (new; plus one stored property `let previewController: PreviewController` in `AppModel`)
 - `…/Editing/AppModel+EditingSeams.swift` (WP-501, ui-shell.md §S2; edit: delete the `zoomPreviewIn()`, `zoomPreviewOut()`, `resetPreviewZoom()` and `applySample(id:)` stubs, which `AppModel+Preview` replaces with the same signatures)
 - `…/Editing/EditingShared.swift` (new, only if missing; S3)
 - `…/Resources/Localizable.xcstrings` (preview strings)
@@ -932,7 +932,7 @@ struct PreviewConfiguration: Equatable {
 
 `AppModel` passes the current analysis's mix and forge spec. Editor refreshes, zoom changes and delayed missing-character notes reuse that spec for the comparison. Callers without an analysis can omit it and the factory computes it on demand.
 
-Built coverage comes from `CTFontCopyCharacterSet` on the built `CTFont` (`renderer`'s font for the built URL), cached per URL in `PreviewController.builtCoverage(for:renderer:)`. If the built font can't be created (the file is gone), that returns nil, the pane falls back to `.mix`, and it logs once per URL. `PreviewConfiguration` stays a plain value. `PreviewStyler` caches `source(of:)` per scalar for its current mode and clears the cache in `apply(_:)` when the mode changes; size and Colour by Font don't change sources (`preview.py:115-125`).
+Built coverage comes from `CTFontCopyCharacterSet` on the built `CTFont` (`renderer`'s font for the built URL), cached for the active URL and file stamp in `PreviewController.builtCoverage(for:renderer:)`. If the built font can't be created (the file is gone), that returns nil, the pane falls back to `.mix`, and it logs once per URL. Remember a failed load for at most one second at the same file stamp. With an unchanged file, a read at 999 ms uses the cached failure and a read at 1,000 ms retries the load on the model’s clock (`PreviewConfigurationTests.transientBuiltLoadFailureRetriesAtTheDeadlineWithoutAFileChange`). Recheck replacements and restored files immediately. Leaving built mode re-arms its VoiceOver announcement, and changes to the built coverage update the missing-glyph announcement. When an editor refresh detects an output change, invalidate the pane so its built badge and missing note follow the editor even on a sample-only update. A replacement with new coverage invalidates routing, and a replacement with unchanged coverage still invalidates the displayed font on a zoom back to the starting size. `PreviewConfiguration` stays a plain value. `PreviewStyler` caches `source(of:)` per scalar for its current mode and clears the cache in `apply(_:)` when the mode changes; size and Colour by Font don't change sources (`preview.py:115-125`).
 
 **Runs** (`PreviewRuns`, pure; port of `preview.py:89-113,128-133`):
 
@@ -1004,8 +1004,9 @@ Pending caret speech is cancelled when the preview mode changes, the editor lose
 **Restyling** (`@MainActor final class PreviewStyler: NSObject, NSTextStorageDelegate`, holding the current `PreviewConfiguration` and its fonts; the delegate method is `nonisolated` + `MainActor.assumeIsolated`, see S6 rule 5):
 - In `textStorage(_:didProcessEditing:range:changeInLength:)`: when the mask contains `.editedCharacters`, restyle `paragraphRange(for: editedRange)`. When it contains only `.editedAttributes` and the styler isn't restyling, restyle that paragraph range too (this reverts foreign attributes). An `isRestyling` flag prevents re-entry. Changing attributes there is allowed (NSTextStorageDelegate contract). Marked (IME) text keeps working: the experiment in Context confirmed it.
 - `apply(_ configuration:)` (signpost `PreviewModeChange`), when the configuration differs:
-  - the mode differs: clear the source cache and the run cache, rebuild the fonts, then restyle the whole text inside `beginEditing()`/`endEditing()`, and set the typing attributes;
-  - only the size or Colour by Font differs: sources and runs depend on the mode alone, so keep both. Rebuild the fonts through the renderer (its file-stamp check still catches a material file replaced or removed since the last change), then set the new attribute dictionaries over the cached runs of every paragraph without recomputing them, and set the typing attributes. A Colour by Font change without a mix (`.empty`, `.built`) draws nothing new and returns.
+  - If routing changes, clear the source and run caches, rebuild the fonts and restyle the whole text. Routing includes the mode, ordered face keys, availability, effective coverage after shaping exclusions, and script rules. A built preview also depends on its output and coverage.
+  - With the same routing, changes to point size, scale, weight or base index keep the source and run caches. Rebuild through the renderer with file identity checks even when returning to a cached size. Interactive zoom ignores unchanged rounded sizes and coalesces pending size-only refreshes on the main actor.
+  - A Colour by Font change without a mix (`.empty`, `.built`) draws nothing new. For a mix or trial, verify the file stamps of the displayed fonts. If every stamp is current, update only colours, underline attributes and tooltips over the cached runs. If a file changed or a prior load failed, rebuild through the renderer and reapply attributes. Never retain a stale font after removal or replacement.
 - The styler caches each paragraph's UTF-16 length and runs. Extend character edits by one UTF-16 unit where possible before computing the paragraph range. When a line break splits a paragraph, this immediately restyles and caches both sides so leading spaces agree with the caret and accessibility readouts. If the cache can't follow an edit (a CR LF pair split or joined at the edit), it is dropped and the next size or colour change restyles the whole text.
 - Styling changes never register undo and never produce a text edit.
 - When the editor factory explicitly enables `recordHistory: true` for tests, the styler appends every range it restyles to `private(set) var restyledRanges: [NSRange]` (cleared by `resetRestyleLog()`). Recording defaults to off; the production editor retains no diagnostic history.
@@ -1018,12 +1019,13 @@ Pending caret speech is cancelled when the preview mode changes, the editor lose
 **`PreviewController` and the editor factory.**
 
 ```swift
-@MainActor final class PreviewController {
+@MainActor @Observable final class PreviewController {
+    init(clock: some Clock<Duration>)
     weak var textView: PreviewTextView?          // set by PreviewTextEditor.makeNSView, cleared in dismantleNSView
     /// One undoable edit when a text view is attached; otherwise returns false and the caller sets recipe.sampleText.
     func replaceAllUndoably(with text: String) -> Bool
     func focus()                                 // makes the text view first responder when it has a window
-    func builtCoverage(for url: URL, renderer: any FontRendering) -> CharacterSet?   // cached per URL
+    func builtCoverage(for url: URL, renderer: any FontRendering) -> CharacterSet?   // cached by URL and file stamp
 }
 extension PreviewTextEditor {
     /// Builds the scroll view, the TextKit 2 text view, the styler and the coordinator exactly as makeNSView does.

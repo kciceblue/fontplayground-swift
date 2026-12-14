@@ -9,8 +9,9 @@ struct PreviewTextEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         Self.buildEditor(model: model, coordinator: context.coordinator).scrollView
     }
-    func updateNSView(_ nsView: NSScrollView, context: Context) { context.coordinator.refresh() }
+    func updateNSView(_ nsView: NSScrollView, context: Context) { context.coordinator.refreshFromViewUpdate() }
     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+        coordinator.cancelPendingRefresh()
         coordinator.textView?.cancelAttributionAnnouncement()
         if coordinator.model.previewController.textView === coordinator.textView {
             coordinator.model.previewController.textView = nil
@@ -66,8 +67,11 @@ struct PreviewTextEditor: NSViewRepresentable {
             coordinator.deferPreset(text)
             return true
         }
-        view.onZoom = { [weak model, weak view] size in
-            model?.previewPointSize = size; view?.pointSize = size
+        view.onZoom = { [weak model, weak view, weak coordinator] size in
+            guard let model else { return }
+            if model.previewPointSize != size { model.previewPointSize = size }
+            view?.pointSize = size
+            coordinator?.schedulePointSizeRefresh()
         }
         // Through the model's announcement coordinator, so the readout and the missing-characters note never both
         // speak for the same moment: a scheduled readout holds a pending note back past its delay
@@ -117,6 +121,7 @@ struct PreviewTextEditor: NSViewRepresentable {
         private(set) var recipeUpdates: [String] = []
         private(set) var sampleTextSyncCount = 0
         private(set) var caretAttributionUpdateCount = 0
+        private(set) var pointSizeRefreshTask: Task<Void, Never>?
         init(model: AppModel) {
             self.model = model
             super.init()
@@ -192,6 +197,38 @@ struct PreviewTextEditor: NSViewRepresentable {
                 view.scheduleAttributionAnnouncement(for: next)
             }
         }
+        func cancelPendingRefresh() {
+            pointSizeRefreshTask?.cancel()
+            pointSizeRefreshTask = nil
+        }
+        func schedulePointSizeRefresh() {
+            guard pointSizeRefreshTask == nil else { return }
+            pointSizeRefreshTask = Task { @MainActor [weak self] in
+                await Task.yield()
+                guard !Task.isCancelled, let self else { return }
+                self.refresh()
+            }
+        }
+        func refreshFromViewUpdate() {
+            guard let view = textView else { return }
+            let nextConfiguration = model.previewConfiguration
+            let hasSampleChange = needsSampleSync
+            let hasNonSizeChange =
+                hasSampleChange
+                || styler.configuration.mode != nextConfiguration.mode
+                || styler.configuration.builtFileRevision != nextConfiguration.builtFileRevision
+                || styler.configuration.colourByFont != nextConfiguration.colourByFont
+            if hasNonSizeChange {
+                refresh()
+                return
+            }
+            if view.pointSize != model.previewPointSize {
+                view.pointSize = model.previewPointSize
+            }
+            if styler.configuration.pointSize != nextConfiguration.pointSize {
+                schedulePointSizeRefresh()
+            }
+        }
         private func replace(_ pending: DeferredSample, in view: PreviewTextView) {
             if let document = pending.document {
                 undo.disableUndoRegistration()
@@ -220,6 +257,8 @@ struct PreviewTextEditor: NSViewRepresentable {
             return pending.document == nil && pending.presets.isEmpty ? nil : pending
         }
         func refresh() {
+            let hadPendingZoom = pointSizeRefreshTask != nil
+            cancelPendingRefresh()
             guard let view = textView else { return }
             var needsCaretUpdate = false
             let nextConfiguration = model.previewConfiguration
@@ -227,7 +266,7 @@ struct PreviewTextEditor: NSViewRepresentable {
             if let change = sampleChange(for: view) {
                 isApplyingModelText = true
                 view.noteTextEdit()
-                if configurationChanged {
+                if configurationChanged || hadPendingZoom {
                     styler.apply(nextConfiguration) { self.replace(change, in: view) }
                 } else {
                     replace(change, in: view)
@@ -237,6 +276,9 @@ struct PreviewTextEditor: NSViewRepresentable {
             } else if configurationChanged {
                 styler.apply(nextConfiguration)
                 needsCaretUpdate = true
+            } else if hadPendingZoom {
+                // A coalesced zoom can return to the starting size while the displayed file changes on disk.
+                styler.revalidateDisplayedFonts()
             }
             if view.pointSize != model.previewPointSize {
                 view.pointSize = model.previewPointSize

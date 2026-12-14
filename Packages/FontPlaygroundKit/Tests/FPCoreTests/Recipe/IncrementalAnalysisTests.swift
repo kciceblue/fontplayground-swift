@@ -167,6 +167,31 @@ struct IncrementalAnalysisTests {
             from: current, oldAnalysis: analysis, to: adjusted, expectedStage: .adjustmentsOrNames)
     }
 
+    @Test func adjustmentsOrNamesReusesOrRecomputesMissingCharactersBasedOnSampleText() {
+        let precomposed = fakeFace(cps("a\u{E9}"), path: "/fixtures/precomposed.ttf", family: "Precomposed")
+        var current = Recipe()
+        current.add(precomposed)
+        current.setSampleText("a\u{E9}漢")
+        let initial = current.analyze()
+        #expect(initial.missingSampleCharacters.map(String.init) == ["漢"])
+
+        // Unchanged sampleText in .adjustmentsOrNames reuses previous.missingSampleCharacters.
+        var adjustedOnly = current
+        adjustedOnly.setAdjustments(for: precomposed.key, weight: 700, scale: 1.1)
+        let reused = assertIncrementalMatchesFull(
+            from: current, oldAnalysis: initial, to: adjustedOnly, expectedStage: .adjustmentsOrNames)
+        #expect(reused.missingSampleCharacters == initial.missingSampleCharacters)
+
+        // Changing sampleText (even to a canonically equivalent string with different scalars) in the same
+        // .adjustmentsOrNames edit must recompute missingSampleCharacters.
+        var adjustedWithSampleChange = current
+        adjustedWithSampleChange.setAdjustments(for: precomposed.key, weight: 600, scale: 0.9)
+        adjustedWithSampleChange.setSampleText("ae\u{301}漢")
+        let recomputed = assertIncrementalMatchesFull(
+            from: current, oldAnalysis: initial, to: adjustedWithSampleChange, expectedStage: .adjustmentsOrNames)
+        #expect(recomputed.missingSampleCharacters.map(\.value) == [0x65, 0x301, 0x6F22])
+    }
+
     @Test func incrementalAnalysisReducesKeystrokeAndAdjustmentLatency() {
         let faces = PlannerBenchmarks.coverages.enumerated().map {
             fakeFace($0.element, path: "/bench/\($0.offset).ttf", family: "Bench \($0.offset)")
