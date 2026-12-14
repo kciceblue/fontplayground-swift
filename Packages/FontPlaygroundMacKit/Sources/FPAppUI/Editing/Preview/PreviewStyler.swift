@@ -23,6 +23,7 @@ import os
     private var missing: [NSAttributedString.Key: Any] = [:]
     private var cachedParagraphs: [ParagraphRuns]?
     private var cachedLength = 0
+    private var materialFonts: [RenderedFont] = []
     private var failedPaths = Set<String>()
     private(set) var restyledRanges: [NSRange] = []
     private(set) var fontRebuildCount = 0
@@ -56,19 +57,25 @@ import os
             sourceCacheClearCount += 1
             cachedParagraphs = nil
             cachedLength = 0
-            rebuildFonts(verifyFileStamp: true)
+            rebuildFonts()
             restyleAll()
             return
         }
         if previous.mode == configuration.mode && previous.pointSize == configuration.pointSize {
             // Colour by Font only colours a mix; in .empty and .built a colour-only change draws nothing new.
-            guard configuration.mix != nil else { return }
+            guard let mix = configuration.mix else { return }
+            // A missing font may have reappeared. Recheck each rendered file before retaining its CTFont.
+            guard materialFonts.count == mix.fonts.count, materialFonts.allSatisfy(\.isFileCurrent) else {
+                rebuildFonts()
+                reapplyAttributes()
+                return
+            }
             updateDisplayAttributes()
             reapplyDisplayAttributes()
             return
         }
         // Routing is unchanged, so sources and cached runs stay valid across size, scale, weight, and base-index edits.
-        rebuildFonts(verifyFileStamp: false)
+        rebuildFonts()
         reapplyAttributes()
     }
     nonisolated func textStorage(
@@ -101,21 +108,24 @@ import os
         sources[scalar.value] = value ?? -1
         return value
     }
-    private func rebuildFonts(verifyFileStamp: Bool = true) {
+    private func rebuildFonts() {
         fontRebuildCount += 1
+        materialFonts.removeAll(keepingCapacity: true)
         let size = CGFloat(configuration.pointSize)
         let fonts: [CTFont]
         let baseIndex: Int
         if let mix = configuration.mix, !mix.fonts.isEmpty {
-            var cache: [FaceRenderRequest: CTFont] = [:]
+            var cache: [FaceRenderRequest: RenderedFont] = [:]
             fonts = mix.fonts.map { font in
                 let request = FaceRenderRequest(face: font.face, pointSize: size * font.scale, weight: font.weight)
-                if let cached = cache[request] { return cached }
-                let rendered: CTFont
-                do { rendered = try renderer.font(for: request, verifyFileStamp: verifyFileStamp).ctFont } catch {
-                    rendered = missingFont(size: size * font.scale, path: font.face.path, error: error)
+                do {
+                    let rendered = try cache[request] ?? renderer.font(for: request)
+                    cache[request] = rendered
+                    materialFonts.append(rendered)
+                    return rendered.ctFont
+                } catch {
+                    return missingFont(size: size * font.scale, path: font.face.path, error: error)
                 }
-                cache[request] = rendered; return rendered
             }
             baseIndex = min(max(0, mix.baseIndex), fonts.count - 1)
         } else if case .built(let built, _) = configuration.mode {

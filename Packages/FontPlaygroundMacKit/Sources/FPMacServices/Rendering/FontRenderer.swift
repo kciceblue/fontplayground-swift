@@ -4,7 +4,7 @@ import FPCore
 import Foundation
 import os
 
-private struct FontFileStamp: Hashable {
+struct FontFileStamp: Hashable, Sendable {
     let path: String
     let device: dev_t
     let inode: ino_t
@@ -44,13 +44,9 @@ public final class FontRenderer: FontRendering, @unchecked Sendable {
     private struct State: @unchecked Sendable {
         let descriptors: LRUCache<FontFileStamp, FontDescriptors>
         let fonts: LRUCache<RenderKey, RenderedFont>
-        var stamps: [String: FontFileStamp] = [:]
-        var statCallCount = 0
     }
     private let state: OSAllocatedUnfairLock<State>
     private let lastResort: LastResort
-
-    var statCallCount: Int { state.withLock { $0.statCallCount } }
 
     public init(lastResort: LastResort = .shared, descriptorCacheCapacity: Int = 512, fontCacheCapacity: Int = 4096) {
         self.lastResort = lastResort
@@ -60,38 +56,14 @@ public final class FontRenderer: FontRendering, @unchecked Sendable {
     }
 
     public func font(for request: FaceRenderRequest) throws -> RenderedFont {
-        try font(for: request, verifyFileStamp: true)
-    }
-
-    public func font(for request: FaceRenderRequest, verifyFileStamp: Bool) throws -> RenderedFont {
         let face = request.face
         let url = URL(fileURLWithPath: face.path).standardizedFileURL
+        let stamp = try FontFileStamp(url: url)
         let size = Self.quantized(request.pointSize * request.scale)
-        if !verifyFileStamp {
-            let cached: RenderedFont? = state.withLock { state in
-                guard let stamp = state.stamps[url.path] else { return nil }
-                let key = RenderKey(
-                    stamp: stamp, index: face.index, postscriptName: face.postscriptName,
-                    weight: request.weight, size: size, axes: face.axes, built: false)
-                return state.fonts.value(for: key)
-            }
-            if let cached { return cached }
-        }
-        let stamp: FontFileStamp
-        do {
-            stamp = try makeStamp(url: url)
-        } catch {
-            state.withLock { _ = $0.stamps.removeValue(forKey: url.path) }
-            throw error
-        }
         let key = RenderKey(
             stamp: stamp, index: face.index, postscriptName: face.postscriptName,
             weight: request.weight, size: size, axes: face.axes, built: false)
-        let cached: RenderedFont? = state.withLock { state in
-            state.stamps[stamp.path] = stamp
-            return state.fonts.value(for: key)
-        }
-        if let cached { return cached }
+        if let cached = state.withLock({ $0.fonts.value(for: key) }) { return cached }
         let descriptors = try descriptors(at: url, stamp: stamp)
         let descriptor = try resolve(face: face, url: url, descriptors: descriptors)
         var variation: [String: Double] = [:]
@@ -123,7 +95,7 @@ public final class FontRenderer: FontRendering, @unchecked Sendable {
 
     public func builtFont(at url: URL, pointSize: CGFloat) throws -> RenderedFont {
         let url = url.standardizedFileURL
-        let stamp = try makeStamp(url: url)
+        let stamp = try FontFileStamp(url: url)
         let size = Self.quantized(pointSize)
         let key = RenderKey(
             stamp: stamp, index: 0, postscriptName: nil, weight: nil,
@@ -189,21 +161,13 @@ public final class FontRenderer: FontRendering, @unchecked Sendable {
         state.withLock {
             $0.descriptors.remove { $0.path == path }
             $0.fonts.remove { $0.stamp.path == path }
-            $0.stamps.removeValue(forKey: path)
         }
     }
 
     public func invalidateAll() {
         state.withLock {
-            $0.descriptors.removeAll()
-            $0.fonts.removeAll()
-            $0.stamps.removeAll()
+            $0.descriptors.removeAll(); $0.fonts.removeAll()
         }
-    }
-
-    private func makeStamp(url: URL) throws -> FontFileStamp {
-        state.withLock { $0.statCallCount += 1 }
-        return try FontFileStamp(url: url)
     }
 
     private func descriptors(at url: URL, stamp: FontFileStamp) throws -> [CTFontDescriptor] {
@@ -272,6 +236,8 @@ public final class FontRenderer: FontRendering, @unchecked Sendable {
     private func cache(_ font: RenderedFont, for key: RenderKey) -> RenderedFont {
         state.withLock {
             if let existing = $0.fonts.value(for: key) { return existing }
+            var font = font
+            font.fileStamp = key.stamp
             $0.fonts.insert(font, for: key)
             return font
         }

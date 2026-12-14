@@ -514,18 +514,34 @@ import Testing
         }
         #expect(v.string == "漢\nc\n漢" && m.recipe.sampleText == v.string)
     }
-    @Test func sizeAndColourChangesPickUpAMaterialFileRemovedSinceTheLastChange() throws {
+    @Test(arguments: [true, false])
+    func removedMaterialIsDetectedOnColourToggleOrReturnToCachedSize(colourOnly: Bool) throws {
         let f = try PreviewFixtureFonts()
         let m = f.model([f.a, f.b], text: "a漢")
         let e = PreviewTextEditor.makeEditor(model: m)
         #expect(previewURL(previewFont(e.textView, at: 1))?.path == f.b.path)
-        try FileManager.default.removeItem(atPath: f.b.path)
-        m.previewPointSize = 24
+        let originalSize = m.previewPointSize
+        if !colourOnly {
+            m.previewPointSize = originalSize + 1
+            e.coordinator.refresh()
+        }
+        let url = URL(fileURLWithPath: f.b.path)
+        let data = try Data(contentsOf: url)
+        try FileManager.default.removeItem(at: url)
+        if colourOnly {
+            m.colourByFont.toggle()
+        } else {
+            m.previewPointSize = originalSize
+        }
         e.coordinator.refresh()
         // Like a full rebuild, a vanished material becomes a LastResort box rather than its stale CTFont.
         #expect(previewURL(previewFont(e.textView, at: 1))?.lastPathComponent == "LastResort.otf")
-        #expect(CTFontGetSize(previewFont(e.textView, at: 1)) == 24)
+        #expect(CTFontGetSize(previewFont(e.textView, at: 1)) == CGFloat(originalSize))
         #expect(previewURL(previewFont(e.textView, at: 0))?.path == f.a.path)
+        try data.write(to: url, options: .atomic)
+        m.colourByFont.toggle()
+        e.coordinator.refresh()
+        #expect(previewURL(previewFont(e.textView, at: 1))?.path == f.b.path)
     }
     @Test func scaleAndWeightEditsKeepRoutingCachesAndMatchAFreshRebuild() throws {
         let f = try PreviewFixtureFonts()

@@ -141,12 +141,8 @@ final class CountingFontRenderer: FontRendering, @unchecked Sendable {
     }
 
     func font(for request: FaceRenderRequest) throws -> RenderedFont {
-        try font(for: request, verifyFileStamp: true)
-    }
-
-    func font(for request: FaceRenderRequest, verifyFileStamp: Bool) throws -> RenderedFont {
         lock.withLock { fontCallCount += 1 }
-        return try base.font(for: request, verifyFileStamp: verifyFileStamp)
+        return try base.font(for: request)
     }
 
     func builtFont(at url: URL, pointSize: CGFloat) throws -> RenderedFont {

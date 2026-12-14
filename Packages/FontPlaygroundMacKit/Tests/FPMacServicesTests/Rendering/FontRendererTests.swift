@@ -125,9 +125,11 @@ struct FontRendererTests {
         let request = FaceRenderRequest(face: old.face(), pointSize: 20)
         let first = try renderer.font(for: request)
         #expect(first.ctFont === (try renderer.font(for: request)).ctFont)
+        #expect(first.isFileCurrent)
         #expect(!renderer.hasGlyph(for: "c", in: first))
         #expect(rename(newer.urls[0].path, old.urls[0].path) == 0)
         let replaced = try renderer.font(for: request)
+        #expect(!first.isFileCurrent && replaced.isFileCurrent)
         #expect(renderer.hasGlyph(for: "c", in: replaced))
         #expect(first.ctFont !== replaced.ctFont)
         renderer.invalidate(path: old.urls[0].path)
@@ -135,38 +137,6 @@ struct FontRendererTests {
         #expect(replaced.ctFont !== invalidated.ctFont)
         renderer.invalidateAll()
         #expect(invalidated.ctFont !== (try renderer.font(for: request)).ctFont)
-    }
-
-    @Test func verifyFileStampFalseSkipsStatOnCacheHitAndInvalidationClearsStamp() throws {
-        let family = "FPStamp" + TestEnv.tag()
-        let fixture = try RenderFixture([.init(file: "A.ttf", family: family, chars: "ab")])
-        defer { fixture.remove() }
-        let renderer = FontRenderer()
-        let request = FaceRenderRequest(face: fixture.face(), pointSize: 20)
-
-        let first = try renderer.font(for: request)
-        let statAfterLoad = renderer.statCallCount
-        #expect(statAfterLoad == 1)
-
-        // verifyFileStamp: false reuses the cached stamp and returns the cached font with zero stat() calls.
-        let cached = try renderer.font(for: request, verifyFileStamp: false)
-        #expect(cached.ctFont === first.ctFont)
-        #expect(renderer.statCallCount == statAfterLoad)
-
-        // Default font(for:) still validates the file stamp immediately.
-        let verified = try renderer.font(for: request)
-        #expect(verified.ctFont === first.ctFont)
-        #expect(renderer.statCallCount == statAfterLoad + 1)
-
-        // invalidate(path:) clears the cached stamp so the next unverified call re-stats the file.
-        renderer.invalidate(path: fixture.urls[0].path)
-        _ = try renderer.font(for: request, verifyFileStamp: false)
-        #expect(renderer.statCallCount == statAfterLoad + 2)
-
-        // invalidateAll() also clears cached stamps.
-        renderer.invalidateAll()
-        _ = try renderer.font(for: request, verifyFileStamp: false)
-        #expect(renderer.statCallCount == statAfterLoad + 3)
     }
 
     @Test func glyphPresenceAndCoverage() throws {

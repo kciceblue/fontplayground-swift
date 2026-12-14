@@ -35,6 +35,13 @@ public struct RenderedFont: @unchecked Sendable {
     public let variation: [String: Double]
     public let syntheticBold: SyntheticBold?
     public let weightNote: RenderWeightNote?
+    var fileStamp: FontFileStamp?
+
+    /// Compare against this exact rendering, even if another consumer has loaded a newer file.
+    public var isFileCurrent: Bool {
+        guard let fileStamp else { return false }
+        return (try? FontFileStamp(url: fileURL)) == fileStamp
+    }
 
     /// Allows injected renderers to return the same immutable value across module boundaries.
     public init(
@@ -68,17 +75,10 @@ public enum RenderError: Error, Hashable, LocalizedError {
 
 public protocol FontRendering: Sendable {
     func font(for request: FaceRenderRequest) throws -> RenderedFont
-    func font(for request: FaceRenderRequest, verifyFileStamp: Bool) throws -> RenderedFont
     func builtFont(at url: URL, pointSize: CGFloat) throws -> RenderedFont
     func hasGlyph(for scalar: Unicode.Scalar, in font: RenderedFont) -> Bool
     func missingScalars(in text: String, for font: RenderedFont) -> [Unicode.Scalar]
     func coverage(of font: RenderedFont) -> CodepointSet
     func invalidate(path: String)
     func invalidateAll()
-}
-
-extension FontRendering {
-    public func font(for request: FaceRenderRequest, verifyFileStamp: Bool) throws -> RenderedFont {
-        try font(for: request)
-    }
 }

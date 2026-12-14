@@ -186,7 +186,7 @@ struct IncrementalAnalysisTests {
         // .adjustmentsOrNames edit must recompute missingSampleCharacters.
         var adjustedWithSampleChange = current
         adjustedWithSampleChange.setAdjustments(for: precomposed.key, weight: 600, scale: 0.9)
-        adjustedWithSampleChange.sampleText = "ae\u{301}漢"
+        adjustedWithSampleChange.setSampleText("ae\u{301}漢")
         let recomputed = assertIncrementalMatchesFull(
             from: current, oldAnalysis: initial, to: adjustedWithSampleChange, expectedStage: .adjustmentsOrNames)
         #expect(recomputed.missingSampleCharacters.map(\.value) == [0x65, 0x301, 0x6F22])

@@ -41,7 +41,7 @@ public struct Mix: Sendable, Equatable {
     }
 
     public func hasSameRouting(as other: Mix) -> Bool {
-        rules == other.rules && fonts.count == other.fonts.count
+        rules == other.rules && coverages == other.coverages
             && zip(fonts, other.fonts).allSatisfy { lhs, rhs in
                 lhs.face.key == rhs.face.key && lhs.isAvailable == rhs.isAvailable
             }
