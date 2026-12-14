@@ -26,6 +26,17 @@ import Testing
         return counter
     }
 
+    @Test func unmatchedPickerSearchObservesTheAppliedTerm() {
+        let picker = PickerTestFaces.model("latin")
+        defer { picker.cancel() }
+        picker.query = "absent-first"
+        picker.setTypedQuery("absent-second")
+        let updates = trackInvalidation { _ = picker.statusText }
+        #expect(picker.statusText.contains("absent-first"))
+        picker.flushPendingQuery()
+        #expect(updates.count == 1 && picker.statusText.contains("absent-second"))
+    }
+
     @Test func typingDoesNotInvalidateSidebarCommandsActionBarOrPreviewPane() async throws {
         let r = try BuildTestRig()
         defer { r.cleanup() }

@@ -21,9 +21,9 @@ struct SearchFieldView: NSViewRepresentable {
             model.focusSearch(false)
             if let editor = field.currentEditor() as? NSTextView {
                 editor.insertText(text, replacementRange: editor.selectedRange())
-                model.query = field.stringValue
+                model.setTypedQuery(field.stringValue)
             } else {
-                field.stringValue += text; model.query = field.stringValue
+                field.stringValue += text; model.setTypedQuery(field.stringValue)
             }
         }
         return field
@@ -44,22 +44,38 @@ struct SearchFieldView: NSViewRepresentable {
             guard let field = notification.object as? NSSearchField,
                 (field.currentEditor() as? NSTextView)?.hasMarkedText() != true
             else { return }
-            model.query = field.stringValue
+            model.setTypedQuery(field.stringValue)
         }
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
             guard !textView.hasMarkedText() else { return false }
             return Self.handle(commandSelector, model: model, visibleRows: visibleRows())
         }
-        static func handle(_ selector: Selector, model: PickerModel, visibleRows: Int) -> Bool {
+        static func handle(_ selector: Selector, model: PickerModel, visibleRows: @autoclosure () -> Int) -> Bool {
             switch NSStringFromSelector(selector) {
-            case "moveUp:": model.move(by: -1)
-            case "moveDown:": model.move(by: 1)
-            case "scrollPageUp:", "pageUp:": model.page(by: -1, visibleRows: visibleRows)
-            case "scrollPageDown:", "pageDown:": model.page(by: 1, visibleRows: visibleRows)
-            case "moveToBeginningOfDocument:", "scrollToBeginningOfDocument:": model.moveToStart()
-            case "moveToEndOfDocument:", "scrollToEndOfDocument:": model.moveToEnd()
-            case "insertNewline:": model.choose()
-            case "cancelOperation:": model.requestCancel()
+            case "moveUp:":
+                model.flushPendingQuery()
+                model.move(by: -1)
+            case "moveDown:":
+                model.flushPendingQuery()
+                model.move(by: 1)
+            case "scrollPageUp:", "pageUp:":
+                model.flushPendingQuery()
+                model.page(by: -1, visibleRows: visibleRows())
+            case "scrollPageDown:", "pageDown:":
+                model.flushPendingQuery()
+                model.page(by: 1, visibleRows: visibleRows())
+            case "moveToBeginningOfDocument:", "scrollToBeginningOfDocument:":
+                model.flushPendingQuery()
+                model.moveToStart()
+            case "moveToEndOfDocument:", "scrollToEndOfDocument:":
+                model.flushPendingQuery()
+                model.moveToEnd()
+            case "insertNewline:":
+                model.flushPendingQuery()
+                model.choose()
+            case "cancelOperation:":
+                model.flushPendingQuery()
+                model.requestCancel()
             default: return false
             }
             return true

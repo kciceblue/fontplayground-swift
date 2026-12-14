@@ -29,8 +29,9 @@ import Testing
         rig.model.onUse = { chosen = $0 }; rig.table.keyDown(with: pickerKey(36, "\r"))
         #expect(chosen == F.l)
         rig.model.open(F.context("latin"), catalog: F.catalog, status: .init()); rig.coordinator.update()
+        rig.table.onFirstClick(2)
         rig.coordinator.handleDoubleClick(row: 2); #expect(chosen == F.z)
-        chosen = nil; rig.coordinator.handleDoubleClick(row: 0); #expect(chosen == nil)
+        chosen = nil; rig.table.onFirstClick(0); rig.coordinator.handleDoubleClick(row: 0); #expect(chosen == nil)
         model.onUse = { chosen = $0 }
         let host = NSHostingView(rootView: SearchFieldView(model: model))
         host.frame = NSRect(x: 0, y: 640, width: 360, height: 28); rig.window.contentView?.addSubview(host)
@@ -45,6 +46,35 @@ import Testing
         #expect(field.stringValue == "a" && model.query == "a")
         #expect((rig.window.firstResponder as? NSTextView)?.delegate as AnyObject? === field)
     }
+    @Test func pendingSearchCannotRedirectADoubleClick() {
+        let rig = PickerTableRig(model: F.model("latin"))
+        defer { rig.cache.removeAll(); rig.window.close() }
+        var chosen: FaceRecord?
+        rig.model.onUse = { chosen = $0 }
+        rig.model.setTypedQuery("zeta")
+        rig.table.onFirstClick(1)
+        rig.coordinator.handleDoubleClick(row: 1)
+        #expect(chosen == nil && rig.model.isOpen && rig.model.currentFace == F.z)
+        rig.coordinator.update()
+        rig.table.onFirstClick(1)
+        rig.coordinator.handleDoubleClick(row: 1)
+        #expect(chosen == F.z)
+    }
+    @Test func filteringBetweenClicksDoesNotUseTheReplacementRow() {
+        let rig = PickerTableRig(model: F.model("latin"))
+        defer { rig.cache.removeAll(); rig.window.close() }
+        var chosen: FaceRecord?
+        rig.model.onUse = { chosen = $0 }
+        rig.model.setTypedQuery("zeta")
+        rig.table.onFirstClick(1)
+        rig.model.flushPendingQuery()
+        rig.coordinator.update()
+        rig.coordinator.handleDoubleClick(row: 1)
+        #expect(chosen == nil && rig.model.isOpen && rig.model.currentFace == F.z)
+        rig.table.onFirstClick(1)
+        rig.coordinator.handleDoubleClick(row: 1)
+        #expect(chosen == F.z)
+    }
     @Test func selectionScrollsAndPendingTableCallbacksUseTheDisplayedSnapshot() {
         let faces = (0..<40).map { F.make("Family \($0)") }
         let rig = PickerTableRig(model: F.model(catalog: faces))
@@ -53,6 +83,7 @@ import Testing
         rig.model.query = "no matches"
         #expect(rig.coordinator.tableView(rig.table, viewFor: rig.table.tableColumns[0], row: 40) != nil)
         var used = false; rig.model.onUse = { _ in used = true }
+        rig.table.onFirstClick(40)
         rig.coordinator.handleDoubleClick(row: 40); #expect(!used)
         rig.coordinator.update(); #expect(rig.table.numberOfRows == 0)
     }
@@ -193,6 +224,212 @@ import Testing
         #expect(header.accessibilityLabel() == "All Latin fonts, 2")
         #expect(PickerText.searchAccessibilityLabel == "Search fonts")
     }
+    @Test func filteringToAnEmptyViewportDropsQueuedFonts() {
+        let faces = (0..<30).map { F.make("Family \($0)") }
+        let rig = PickerTableRig(model: F.model(catalog: faces), renderer: PickerTestRenderer(delay: 0.01))
+        defer { rig.cache.removeAll(); rig.window.close() }
+        rig.draw()
+        #expect(rig.cache.pendingCount > 0)
+        rig.model.query = "absent"
+        rig.coordinator.update()
+        #expect(rig.cache.pendingCount == 0)
+    }
+    @Test func fontsReadyRedrawsVisibleCellsWithoutPartialTableReload() async throws {
+        let renderer = PickerTestRenderer(delay: 0.03)
+        let rig = PickerTableRig(model: F.model("latin"), renderer: renderer)
+        defer { rig.cache.removeAll(); rig.window.close() }
+        rig.draw()
+        let cellBefore = try #require(
+            rig.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? FontRowCellView)
+        #expect(!cellBefore.drewInOwnFace)
+        let invalidate = rig.cache.onFontsReady
+        var invalidated = false
+        rig.cache.onFontsReady = { keys in
+            if keys.contains(F.l.key) {
+                cellBefore.needsDisplay = false
+                invalidate(keys)
+                invalidated = cellBefore.needsDisplay
+            } else {
+                invalidate(keys)
+            }
+        }
+        try await pickerEventually { invalidated && rig.cache.font(for: F.l, size: 18) != nil }
+        #expect(rig.table.partialReloadCount == 0)
+        let cellAfter = try #require(
+            rig.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? FontRowCellView)
+        #expect(cellBefore === cellAfter)
+        rig.draw()
+        #expect(cellAfter.drewInOwnFace)
+    }
+    @Test func changingAFilteredOutFaceRestartsVisibleLoadsWithoutATableUpdate() async throws {
+        let temp = try ShellTempDirectory()
+        let renderer = PickerTestRenderer()
+        let app = AppModel(services: .testing(root: temp.url, defaults: temp.defaults, renderer: renderer))
+        app.catalogFaces = F.catalog
+        app.openPicker(.init(languageID: "latin"))
+        app.picker.query = "Zeta"
+        let rig = PickerTableRig(model: app.picker, cache: app.rowFontCache)
+        defer { app.cancelPicker(); rig.cache.removeAll(); rig.window.close() }
+        rig.draw()
+        try await pickerEventually { rig.cache.isIdle && rig.cache.cachedCount > 0 }
+        let loads = renderer.count
+        let version = app.picker.rowsVersion
+        app.catalogFaces.append(F.make("Another Latin"))
+        app.picker.catalogChanged(app.catalogFaces, status: app.catalogStatus)
+        #expect(app.picker.rowsVersion == version)
+        try await pickerEventually { renderer.count > loads && rig.cache.isIdle && rig.cache.cachedCount > 0 }
+        rig.draw()
+        let cell = try #require(rig.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? FontRowCellView)
+        #expect(cell.drewInOwnFace)
+    }
+    @Test func outgoingCellsCannotRestartLoadsAndFailuresRemainInDiagnosticsUntilRescan() async throws {
+        let temp = try ShellTempDirectory()
+        let renderer = PickerTestRenderer(failurePath: F.l.path)
+        let app = AppModel(services: .testing(root: temp.url, defaults: temp.defaults, renderer: renderer))
+        app.catalogFaces = F.catalog
+        app.openPicker(.init(languageID: "latin"))
+        let cache = app.rowFontCache
+        defer { app.cancelPicker(); cache.removeAll() }
+        cache.updateViewport(visible: [F.l, F.z], margin: [], sizes: [14, 18])
+        try await pickerEventually { cache.isIdle }
+        let failure = PickerText.previewFailure(family: F.l.family, path: F.l.key.description)
+        #expect(app.picker.statusHelp == failure)
+        #expect(FontPickerView.showsDiagnosticTrigger(statusHelp: app.picker.statusHelp))
+        let calls = renderer.count
+
+        app.cancelPicker()
+        #expect(cache.font(for: F.z, size: 18) != nil)
+        #expect(cache.font(for: F.z, size: 22) == nil)
+        cache.updateViewport(visible: [F.z], margin: [], sizes: [22])
+        #expect(cache.isIdle && renderer.count == calls)
+        app.openPicker(.init(languageID: "latin"))
+        #expect(app.picker.statusHelp == failure)
+        #expect(cache.font(for: F.l, size: 18) == nil && cache.isIdle)
+        var scanning = CatalogStatus()
+        scanning.isScanning = true
+        app.catalogStatus = scanning
+        #expect(app.picker.statusHelp.isEmpty)
+    }
+    @Test func reopeningValidatesRetainedFilesBeforeDrawing() async throws {
+        let fixtures = try PreviewFixtureFonts(), renderer = CountingFontRenderer()
+        let app = AppModel(
+            services: .testing(root: fixtures.root, defaults: fixtures.temp.defaults, renderer: renderer))
+        let face = fixtures.a, file = URL(fileURLWithPath: face.path), cache = app.rowFontCache
+        app.catalogFaces = [face]
+        defer { app.cancelPicker(); cache.removeAll() }
+        func reopen() async throws {
+            app.cancelPicker()
+            app.openPicker(.init(languageID: "latin"))
+            #expect(cache.font(for: face, size: 18) == nil)
+            try await pickerEventually { cache.isIdle }
+        }
+        try await reopen()
+        #expect(cache.font(for: face, size: 18) != nil && renderer.fontCalls == 1)
+        try await reopen()
+        #expect(cache.font(for: face, size: 18) != nil && renderer.fontCalls == 1)
+        // Replace the file at the same path without sending a new catalog snapshot.
+        try Data(contentsOf: file).write(to: file, options: .atomic)
+        try await reopen()
+        #expect(cache.font(for: face, size: 18) != nil && renderer.fontCalls == 2)
+        try FileManager.default.removeItem(at: file)
+        try await reopen()
+        #expect(cache.font(for: face, size: 18) == nil && renderer.fontCalls == 3)
+        #expect(app.picker.statusHelp == PickerText.previewFailure(family: face.family, path: face.key.description))
+    }
+    @Test func reopeningInPlaceInvalidatesVisibleCellsEvenWhenTheFileIsGone() async throws {
+        let f = try PreviewFixtureFonts()
+        let app = AppModel(services: .testing(root: f.root, defaults: f.temp.defaults, renderer: f.renderer))
+        let face = f.a
+        app.catalogFaces = [face]
+        app.openPicker(.init(languageID: "any"))
+        let rig = PickerTableRig(model: app.picker, cache: app.rowFontCache)
+        defer { app.cancelPicker(); rig.cache.removeAll(); rig.window.close() }
+        rig.draw()
+        try await pickerEventually { rig.cache.isIdle && rig.cache.isCached(face, size: 18) }
+        rig.draw()
+        let index = try #require(app.picker.rows.firstIndex { $0.familyRow?.face.key == face.key })
+        let cell = try #require(rig.table.view(atColumn: 0, row: index, makeIfNecessary: false) as? FontRowCellView)
+        #expect(cell.drewInOwnFace)
+        try FileManager.default.removeItem(atPath: face.path)
+        let invalidate = rig.cache.onInvalidated
+        var redrawn = false
+        rig.cache.onInvalidated = {
+            cell.needsDisplay = false
+            invalidate()
+            redrawn = cell.needsDisplay
+        }
+        app.openPicker(.init(languageID: "any"))
+        try await pickerEventually { redrawn && rig.cache.isIdle && !app.picker.statusHelp.isEmpty }
+        rig.draw()
+        #expect(!cell.drewInOwnFace && !rig.cache.isCached(face, size: 18))
+    }
+    @Test func staleMetadataCannotHideCachedFailure() async throws {
+        let temp = try ShellTempDirectory(), renderer = PickerTestRenderer(failurePath: F.l.path)
+        let app = AppModel(services: .testing(root: temp.url, defaults: temp.defaults, renderer: renderer))
+        var current = F.l
+        current.localNames = ["Updated"]
+        current.family = "Updated Family"
+        app.catalogFaces = [current]
+        app.openPicker(.init(languageID: "latin"))
+        let cache = app.rowFontCache
+        defer { app.cancelPicker(); cache.removeAll() }
+        var stale = F.l
+        stale.mtime += 1
+        app.picker.recordPreviewFailure(stale)
+        #expect(app.picker.statusHelp.isEmpty)
+        _ = cache.font(for: F.l, size: 18)
+        try await pickerEventually { cache.isIdle }
+        #expect(cache.font(for: current, size: 18) == nil && cache.isIdle && renderer.count == 1)
+        #expect(
+            app.picker.statusHelp == PickerText.previewFailure(family: current.family, path: current.key.description))
+    }
+    @Test func appModelRetainsRowFontCacheAcrossReopenAndClearsOnRescan() async throws {
+        let temp = try ShellTempDirectory()
+        let renderer = PickerTestRenderer()
+        let app = AppModel(services: .testing(root: temp.url, defaults: temp.defaults, renderer: renderer))
+        defer { app.rowFontCache.removeAll() }
+        app.catalogFaces = F.catalog
+
+        app.openPicker(.init(languageID: "latin"))
+        let firstRig = PickerTableRig(model: app.picker, cache: app.rowFontCache)
+        firstRig.draw()
+        try await pickerEventually {
+            [F.l, F.z].allSatisfy { face in
+                [CGFloat(18), 14, 11].allSatisfy { app.rowFontCache.font(for: face, size: $0) != nil }
+            }
+        }
+        let cachedAfterFirstOpen = app.rowFontCache.cachedCount
+        let loadsAfterFirstOpen = renderer.count
+        #expect(cachedAfterFirstOpen >= 6 && app.picker.indexBuildCount == 1)
+        app.cancelPicker()
+        firstRig.window.close()
+
+        // Reopening with unchanged catalog keeps cached fonts and does not rebuild PickerRows.Index.
+        app.openPicker(.init(languageID: "latin"))
+        let secondRig = PickerTableRig(model: app.picker, cache: app.rowFontCache)
+        defer { secondRig.window.close() }
+        secondRig.draw()
+        #expect(app.picker.indexBuildCount == 1)
+        #expect(renderer.count == loadsAfterFirstOpen)
+        let cell = try #require(
+            secondRig.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? FontRowCellView)
+        #expect(cell.drewInOwnFace)
+
+        app.cancelPicker()
+        app.receiveSnapshot(ShellSnapshot.make(faces: [F.z], facesRevision: 1))
+        #expect(app.rowFontCache.cachedCount == 0)
+        app.receiveSnapshot(ShellSnapshot.make(faces: F.catalog, facesRevision: 2))
+        app.openPicker(.init(languageID: "latin"))
+        #expect(app.rowFontCache.font(for: F.l, size: 18) == nil)
+        try await pickerEventually { app.rowFontCache.font(for: F.l, size: 18) != nil }
+        #expect(renderer.count > loadsAfterFirstOpen)
+
+        // Starting a catalog rescan clears the hoisted cache.
+        var scanning = CatalogStatus()
+        scanning.isScanning = true
+        app.catalogStatus = scanning
+        #expect(app.rowFontCache.cachedCount == 0)
+    }
 }
 
 @MainActor final class PickerTableRig {
@@ -202,10 +439,13 @@ import Testing
     let coordinator: FontListView.Coordinator
     let scroll: NSScrollView
     var table: PickerTableView { coordinator.table }
-    init(model: PickerModel, renderer: any FPMacServices.FontRendering = PickerTestRenderer()) {
+    init(
+        model: PickerModel, renderer: any FPMacServices.FontRendering = PickerTestRenderer(),
+        cache: RowFontCache? = nil
+    ) {
         NSApplication.shared.setActivationPolicy(.prohibited)
-        self.model = model; cache = RowFontCache(renderer: renderer)
-        coordinator = FontListView.Coordinator(model: model, cache: cache)
+        self.model = model; self.cache = cache ?? RowFontCache(renderer: renderer)
+        coordinator = FontListView.Coordinator(model: model, cache: self.cache)
         scroll = coordinator.makeScrollView(); scroll.frame = NSRect(x: 0, y: 0, width: 360, height: 640)
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 360, height: 680), styleMask: .borderless, backing: .buffered,

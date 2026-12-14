@@ -79,7 +79,7 @@ Sources/FPAppUI/Editing/
     PickerText.swift             strings (titles, statuses, section titles, trial banner)
     FontListView.swift           NSViewRepresentable around PickerTableView (NSTableView)
     FontRowCellView.swift        NSTableCellView drawing CTLines
-    RowFontCache.swift           LRU + per-turn budget of CTFonts for rows
+    RowFontCache.swift           LRU and bounded background font loading for rows
     SearchFieldView.swift        NSViewRepresentable around NSSearchField (key commands)
   AppModel+Picker.swift          WP-503: openPicker, usePickedFace, cancelPicker, findFont
   Preview/                       WP-504
@@ -369,7 +369,7 @@ Every user-visible string goes into `Localizable.xcstrings` (architecture §8). 
 ### S6. Drawing text in a face (rules for all three WPs)
 
 1. A face's `CTFont` comes **only** from `FontRendering`, which works from the file URL (ADR-0011). Never use `CTFontCreateWithName`, `NSFont(name:size:)`, `Font.custom(_:size:)` or descriptor matching for a catalog face.
-2. `CTFont` is not `Sendable`. Create and cache fonts on the main actor. The per-turn budgets below keep that cheap (0.15–0.5 ms per font measured).
+2. `CTFont` is not `Sendable`. Row workers return immutable fonts in the Sendable `RenderedFont` wrapper. Cache access and view updates remain on the main actor.
 3. Honest text (preview runs, picker sample lines) is drawn by CoreText with the LastResort cascade that `FontRendering` sets. A missing glyph therefore shows as a LastResort box, never as a glyph borrowed from another font.
 4. Labels (the card's family and native names, the picker's names) are drawn in their own face **only when the face maps every non-ignorable scalar of the label** (`face.coverage`). Otherwise they use the system font. A symbol font's name stays readable, and no fallback glyph ever pretends to be the face.
 5. **Swift 6 isolation of AppKit delegates.** `NSTableViewDelegate`, `NSTableViewDataSource`, `NSTextViewDelegate` and `NSSearchFieldDelegate` are main-actor protocols: a `@MainActor` coordinator conforms directly. `NSTextStorageDelegate` is **not** main-actor annotated in the SDK, so a `@MainActor` class that conforms to it fails to compile in Swift 6 mode ("conformance … crosses into main actor-isolated code"; checked for this spec). Declare its method `nonisolated` and wrap the body in `MainActor.assumeIsolated { … }` (the preview's text storage is only edited on the main thread). A Swift 6.2 isolated conformance (`extension PreviewStyler: @MainActor NSTextStorageDelegate`) is also acceptable.
@@ -602,7 +602,7 @@ Table configuration:
 - Row height 64 pt and group rows 28 pt at 100%, with `usesAutomaticRowHeights = false`. WP-507 applies the editing text scale to these heights, the point sizes and vertical offsets below, and prefetch sizes. Page navigation uses the scaled row height.
 - The scroll view has `autohidesScrollers = true`. Leave `scrollerStyle` at the system preference (UI-14: overlay scrollers are native; no custom right inset).
 - `PickerRowView: NSTableRowView` only overrides `isEmphasized` (`get { window?.isKeyWindow ?? false } set { }`: AppKit's writes are ignored), so the current row shows the accent while the search field has focus (as in Xcode's Open Quickly). It does **not** override any drawing method.
-- `doubleAction` calls `coordinator.handleDoubleClick(row: tableView.clickedRow)`, which selects and uses that row when it is selectable and does nothing otherwise. Clicking a row selects it; the preview tries it after the debounce.
+- `doubleAction` calls `coordinator.handleDoubleClick(row: tableView.clickedRow)`, which selects and uses the row only if the same selectable row was under the first click and is still there after pending filtering. Clicking a row selects it; the preview tries it after the debounce.
 
 **Row cell (`FontRowCellView: NSTableCellView`)** draws in `draw(_:)` with CoreText. There are no `NSTextField`s, so each row is one layer.
 - Name line (top 26 pt): the family (14 pt, own face per S6 rule 4), then after an 8 pt gap the native name (11 pt, own face per rule 4, secondary colour), both elided at the tail with `CTLineCreateTruncatedLine` and "…". The tag "in your font" (11 pt system, `MixPalette.successText`, ui-shell.md §S9) is right-aligned and reserves its width first.
@@ -613,25 +613,11 @@ Table configuration:
 - For tests, the cell records `private(set) var drewInOwnFace: Bool` in every `draw(_:)`: true when the sample line was drawn with the face's own `CTFont`.
 - Group row cell: the header text (`.headline`-sized system font, secondary), baseline 6 pt above the bottom. Truncate in the middle to preserve the filtered count and show the complete header in the tooltip.
 
-**Fonts for rows (`RowFontCache`, main actor).**
+**Fonts for rows.** `AppModel` retains one main-actor `RowFontCache` across picker sessions. Closing the picker drops queued rows and keeps completed fonts. On reopening, workers recheck each requested file-backed font against its original file stamp before reuse. A changed or missing file goes through the renderer again. A scan start or changed catalog clears it, discards late completions and restarts visible loads even if the rows stay the same. Cache keys include the byte-exact path, face index, point size, file revision and rendering metadata so a delayed row cannot populate a replacement's entry. The 512-entry cache evicts the least recently used font. Each failed request logs once and keeps the placeholder until invalidation. Font Diagnostics lists each failed face once, including after reopening. Cells still visible during the closing transition can read cached fonts without starting more loads.
 
-```swift
-@MainActor final class RowFontCache {
-    init(renderer: any FontRendering, capacity: Int = 512, budgetPerTurn: Duration = .milliseconds(8))
-    /// Cached font, or one created now while this run-loop turn has budget left; else nil and queued.
-    func font(for face: FaceRecord, size: CGFloat) -> CTFont?
-    /// Queue fonts for rows about to scroll in (lowest priority, same budget).
-    func prefetch(_ faces: [FaceRecord], sizes: [CGFloat])
-    /// Called once per drained batch with the keys whose fonts became available.
-    var onFontsReady: (Set<FaceKey>) -> Void
-    func removeAll()     // after a rescan: a key may now mean another file
-}
-```
-
-- Keys are `(FaceKey, size)`. Eviction is least-recently-used. A creation failure is cached as a failure: the row keeps the system font and the failure is logged once per key.
-- The budget is measured with `ContinuousClock` from the first creation in the current turn. It resets when the queue drain task runs (`Task { @MainActor in … }`, one batch per turn, until the queue is empty). Each batch is logged as a `RowFonts` signpost interval and ends with `onFontsReady` → `reloadData(forRowIndexes:columnIndexes:)` for the visible rows with those keys.
-- Prefetch runs on `NSView.boundsDidChangeNotification` of the clip view (and after `reloadData`). It covers the rows in the visible rect grown by one viewport height up and down.
-- Nothing ever loads more than one turn's budget. This replaces the original rule "nothing is ever loaded inside paint()" (`picker.py:8-10`); URL descriptors are cheap enough to allow a bounded amount.
+- `font(for:size:)` returns a hit immediately. On a miss it queues a request and returns nil. The next main-actor turn starts up to four detached workers to load through `FontRendering`. Multiple viewport changes during a draw share this scheduled start. Workers prepare the sample and family glyphs before first display. Only prefetch the detail size for viewports that include native names. No font creation runs synchronously in a cell.
+- `updateViewport(visible:margin:sizes:)` replaces pending requests on scroll or reload. Prioritize visible samples, then other visible requests, then nearby rows. Keep at most 128 pending requests.
+- `onFontsReady` batches face keys on the main actor. Set `needsDisplay` on matching existing cells, including rows AppKit prepares just beyond the viewport. Do not create cells or reload the table for these notifications.
 
 **`PickerModel` (`@MainActor @Observable`)** owns the picker state and is testable without views:
 
@@ -640,11 +626,13 @@ Table configuration:
     struct Context: Equatable { var request: PickRequest; var main: FaceRecord?; var recipeKeys: Set<FaceKey>
                                 var suggestions: [FaceRecord]; var preferredFamilies: [String: String] } // language id → family
     init(locale: Locale = .current, candidateDelay: Duration = .milliseconds(120), refreshInterval: Duration = .milliseconds(300),
-         clock: any Clock<Duration> = ContinuousClock())   // tests pass a manual clock (AC-503-13, -14, -16)
+         queryDelay: Duration = .milliseconds(60), clock: any Clock<Duration> = ContinuousClock())   // manual clock (AC-503-13, -14, -16)
     private(set) var isOpen: Bool
     private(set) var context: Context
     var languageID: String            // didSet → rebuild
-    var query: String                 // didSet → rebuild (no debounce: a rebuild is cheap, see AC-503-26)
+    var query: String                 // Direct assignments rebuild immediately.
+    func setTypedQuery(_ text: String) // Debounce interactive typing for 60 ms, excluding marked text.
+    func flushPendingQuery()           // Apply before navigation, measuring a page, Return or double-click.
     var showsUnshapable: Bool         // didSet → rebuild
     private(set) var rows: [PickerRow]
     private(set) var currentRowID: PickerRow.ID?
@@ -853,14 +841,16 @@ Model tests call `open(...)` with that catalog directly.
   (`PickerFlowTests.chooseTryCancelAndReplace`)
 - **AC-503-24** Setting `isBuilding = true` while the picker is open closes it (`pickRequest == nil`, `trial == nil`). Setting it within 20 ms after a row change (while the debounce runs) leaves `trial == nil` 200 ms later. `openPicker` is ignored while building (`test_app.py:182-196`). (`PickerFlowTests.buildingClosesAndBlocksThePicker`)
 - **AC-503-25** Row fonts go through `RowFontCache`:
-  - with a fake renderer that sleeps 3 ms per font and a budget of 8 ms, requesting 20 fonts in one turn creates ≤ 3 synchronously and queues the rest;
+  - with a fake renderer that sleeps 3 ms per font, all 20 requests return immediately and load off the main thread.
+  - viewport changes prune stale work and prioritize visible rows. Ready notifications invalidate existing cells in place.
+  - while typing, suspend candidate and filter feedback and disable Use until the displayed selection matches the applied query. Return flushes and chooses immediately. A double-click must still match its displayed row after filtering.
   - later turns create all of them and call `onFontsReady`;
   - a second request returns the same object (`===`);
   - capacity 4 evicts the least recently used;
   - a failing face is not retried.
   (`PickerModelTests.rowFontsRespectTheBudgetAndCache`)
 - **AC-503-26** Performance, rows: `PickerRows.build` over 1,200 synthetic FaceRecords in 420 families (the audit catalog's size), for "any" and for chinese_s with a 2-character query, has a median ≤ 25 ms × `FP_PERF_FACTOR` (debug build). (`PickerPerformanceTests.rowsBuildWithin25ms`)
-- **AC-503-27** Performance, open: 420 families (synthetic records whose fake renderer maps each face round-robin onto the `file:` URLs from `CTFontManagerCopyAvailableFontURLs()` whose file exists, via `CTFontManagerCreateFontDescriptorsFromURL`; never by name). The time from `openPicker` to the first `cacheDisplay` of the 360 × 640 pt list in a never-shown window has a median ≤ 150 ms × factor. The prototype measured 41 ms (debug, M5 Pro). (`PickerPerformanceTests.openWithin150ms`)
+- **AC-503-27** Performance, open: 420 families (synthetic records whose fake renderer maps each face round-robin onto the system `file:` URLs under `/System/` from `CTFontManagerCopyAvailableFontURLs()` whose file exists, via `CTFontManagerCreateFontDescriptorsFromURL`; never by name). The time from `openPicker` to the first `cacheDisplay` of the 360 × 640 pt list in a never-shown window has a median ≤ 150 ms × factor. The prototype measured 41 ms (debug, M5 Pro). (`PickerPerformanceTests.openWithin150ms`)
 - **AC-503-28** Performance, scrolling: in the same harness, scroll through the whole list in half-viewport steps, each step `scroll(to:)` + `reflectScrolledClipView` + `cacheDisplay`, and steps one 16 ms frame apart. The test spends that frame yielding to the main actor (queued font batches run), not sleeping: a coarse-timer runner stretches a sleep and lets the core idle, which about doubles the next step's time (docs/testing.md §3). Step time must be p95 ≤ 16.7 ms and max ≤ 33 ms × factor, and every family row that is visible at a step has `FontRowCellView.drewInOwnFace == true` by the second step after it first became visible (faces whose fake font creation failed are excluded). The prototype measured p95 13.7 ms and max 16.6 ms (debug). (`PickerPerformanceTests.scrollWithoutDroppedFrames`)
 - **AC-503-29** Accessibility: in the off-screen table (latin, `recipeKeys` = {Z}), the cell returned by `view(atColumn: 0, row:, makeIfNecessary: true)` for Z's row has `accessibilityLabel() == "Picker Zeta, 测试黑体, in your font"` and `accessibilityHelp() == "Sample: Aa Bb Cc 0123"`. The header row's cell label is "All Latin fonts, 2". `PickerText.searchAccessibilityLabel` is "Search fonts" (its use on the `NSSearchField` is checked in AC-503-M4). (`PickerTableTests.voiceOverLabels`)
 - **AC-503-30** `PickerText.trialBanner` returns the four forms of `test_app.py:101-106` with "Return uses it." at the end. (`PickerModelTests.trialBannerSaysWhatIsTried`)

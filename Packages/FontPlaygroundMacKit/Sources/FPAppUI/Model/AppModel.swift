@@ -80,13 +80,21 @@ private struct MissingNoteCacheKey: Equatable {
         didSet {
             if !applyingSnapshotFaces { appliedFacesRevision = 0 }
             if oldValue != catalogFaces {
+                // Installs and removals can replace a face at the same key without starting a scan.
+                rowFontCache.invalidateCatalog()
                 faceCatalog = FaceCatalog(catalogFaces)
                 faceCatalogBuildCount += 1
             }
         }
     }
     public private(set) var faceCatalog = FaceCatalog([])
-    public internal(set) var catalogStatus = CatalogStatus()
+    public internal(set) var catalogStatus = CatalogStatus() {
+        didSet {
+            if !oldValue.isScanning && catalogStatus.isScanning {
+                rowFontCache.invalidateCatalog()
+            }
+        }
+    }
     public var isBuilding = false {
         didSet {
             if isBuilding {
@@ -104,6 +112,7 @@ private struct MissingNoteCacheKey: Equatable {
     }
     public var pickRequest: PickRequest?
     let picker: PickerModel
+    @ObservationIgnored let rowFontCache: RowFontCache
     var platformPreferredNames: [String: String] = [:]
     @ObservationIgnored var platformFontLookup: (@Sendable ([String: String]) async -> [String: String])? = nil
     public var trial: PreviewTrial? {
@@ -209,7 +218,17 @@ private struct MissingNoteCacheKey: Equatable {
         settings = SettingsStore(defaults: services.defaults, probe: services.fileProbe)
         renderer = services.renderer; build = BuildController()
         announcements = AccessibilityAnnouncementCoordinator(system: services.system, clock: clock)
-        picker = PickerModel(clock: clock)
+        let picker = PickerModel(clock: clock)
+        self.picker = picker
+        let rowFontCache = RowFontCache(
+            renderer: services.renderer,
+            canLoad: { [weak picker] in
+                picker?.isOpen == true
+            })
+        self.rowFontCache = rowFontCache
+        rowFontCache.onFailedFace = { [weak picker] in picker?.recordPreviewFailure($0) }
+        rowFontCache.onFailuresCleared = { [weak picker] in picker?.clearPreviewFailures() }
+        picker.scanStarted = { [weak rowFontCache] in rowFontCache?.invalidateCatalog() }
         let empty = Recipe()
         let initialAnalysis = empty.analyze()
         recipeStorage = empty

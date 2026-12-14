@@ -3,12 +3,11 @@ import SwiftUI
 
 public struct FontPickerView: View {
     let model: AppModel
-    @State private var cache: RowFontCache
     public static func showsDiagnosticTrigger(statusHelp: String) -> Bool {
         !statusHelp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     public init(model: AppModel) {
-        self.model = model; _cache = State(initialValue: RowFontCache(renderer: model.renderer))
+        self.model = model
     }
     public var body: some View {
         @Bindable var picker = model.picker
@@ -36,7 +35,7 @@ public struct FontPickerView: View {
             if picker.unshapableCount > 0 {
                 Toggle(picker.unshapableTitle, isOn: $picker.showsUnshapable).toggleStyle(.checkbox)
             }
-            FontListView(model: picker, cache: cache).frame(maxWidth: .infinity, maxHeight: .infinity)
+            FontListView(model: picker, cache: model.rowFontCache).frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack {
                 Text(picker.statusText).font(.caption).foregroundStyle(.secondary).help(statusHelp)
                 if Self.showsDiagnosticTrigger(statusHelp: statusHelp) {
@@ -73,9 +72,11 @@ public struct FontPickerView: View {
             HStack {
                 Spacer()
                 Button(PickerText.cancel) { model.cancelPicker() }.keyboardShortcut(.cancelAction)
-                Button(picker.useTitle) { picker.choose() }.keyboardShortcut(.defaultAction).buttonStyle(
-                    .borderedProminent
-                ).disabled(!picker.isUseEnabled)
+                let displayedFace = picker.currentFace
+                Button(picker.useTitle) {
+                    guard picker.isUseEnabled, picker.currentFace == displayedFace else { return }
+                    picker.choose()
+                }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!picker.isUseEnabled)
             }
         }.padding(12)
             .onChange(of: model.catalogFaces) { _, faces in picker.catalogChanged(faces, status: model.catalogStatus) }

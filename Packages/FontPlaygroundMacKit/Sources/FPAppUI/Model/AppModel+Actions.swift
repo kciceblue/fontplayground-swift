@@ -66,7 +66,11 @@ extension AppModel {
             message: ShellText.startOverMessage + (isBuilding ? ShellText.startOverBuilding : ""),
             buttons: [
                 AlertButton(title: ShellText.startOver, isDefault: true) { [weak self] in
-                    guard let self else { return }; build.reset(); pickRequest = nil; trial = nil; recipe.reset()
+                    guard let self else { return }
+                    build.reset()
+                    if pickRequest != nil || picker.isOpen { cancelPicker() }
+                    trial = nil
+                    recipe.reset()
                 }, AlertButton(title: ShellText.cancel, role: .cancel) {},
             ])
     }
