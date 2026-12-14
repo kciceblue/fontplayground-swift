@@ -418,6 +418,49 @@ import Testing
         #expect(try pixels() == off)
     }
 
+    @Test func mixAttributionBadgeAndSwatchScaleWithEditingTextScale() {
+        _ = NSApplication.shared.setActivationPolicy(.prohibited)
+        let unconstrained = CGSize(width: CGFloat.infinity, height: .infinity)
+        func measure(_ view: some View) -> CGSize {
+            NSHostingController(rootView: view).sizeThatFits(in: unconstrained)
+        }
+
+        let defaultSwatch = measure(MixUnderlineSwatch(pattern: .dashDot, colour: .accentColor))
+        let unitSwatch = measure(
+            MixUnderlineSwatch(pattern: .dashDot, colour: .accentColor).environment(\.editingTextScale, 1))
+        let largeSwatch = measure(
+            MixUnderlineSwatch(pattern: .dashDot, colour: .accentColor).environment(\.editingTextScale, 2))
+        #expect(defaultSwatch == CGSize(width: 18, height: 8))
+        #expect(unitSwatch == defaultSwatch)
+        #expect(largeSwatch == CGSize(width: 36, height: 16))
+
+        for showsColour in [true, false] {
+            let singleDigit = MixAttributionToken(materialIndex: 0)
+            let twoDigit = MixAttributionToken(materialIndex: 11)
+            let defaultSingle = measure(MixAttributionBadge(token: singleDigit, showsColour: showsColour))
+            let unitSingle = measure(
+                MixAttributionBadge(token: singleDigit, showsColour: showsColour).environment(\.editingTextScale, 1))
+            let largeSingle = measure(
+                MixAttributionBadge(token: singleDigit, showsColour: showsColour).environment(\.editingTextScale, 2))
+            #expect(unitSingle == defaultSingle)
+            #expect(defaultSingle.height >= 18)
+            #expect(defaultSingle.width >= (showsColour ? 41 : 18))
+            #expect(largeSingle.width > defaultSingle.width)
+            #expect(largeSingle.height > defaultSingle.height)
+            #expect(largeSingle.height >= 36)
+
+            let defaultTwoDigit = measure(MixAttributionBadge(token: twoDigit, showsColour: showsColour))
+            let unitTwoDigit = measure(
+                MixAttributionBadge(token: twoDigit, showsColour: showsColour).environment(\.editingTextScale, 1))
+            let largeTwoDigit = measure(
+                MixAttributionBadge(token: twoDigit, showsColour: showsColour).environment(\.editingTextScale, 2))
+            #expect(unitTwoDigit == defaultTwoDigit)
+            #expect(largeTwoDigit.width > defaultTwoDigit.width)
+            #expect(largeTwoDigit.height > defaultTwoDigit.height)
+            #expect(largeTwoDigit.width >= largeSingle.width)
+        }
+    }
+
     private static func waitUntil(_ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }

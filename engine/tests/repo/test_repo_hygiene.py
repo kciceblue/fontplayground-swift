@@ -121,6 +121,18 @@ def test_tooling_6_dev_docs_have_no_windows_only_commands() -> None:
     assert "uv" in development
 
 
+def test_ci_only_coalesces_updates_to_the_same_pr() -> None:
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+    header = workflow.split("\njobs:\n", 1)[0]
+    assert "  push:\n    branches: [main]" in header
+    assert "  workflow_dispatch:" in header
+    assert "types: [opened, synchronize, reopened, closed]" in header
+    # A shared ref replaces an older pending push even with cancel-in-progress disabled.
+    group = "ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}"
+    assert f"  group: {group}" in header.split("\n")
+    assert "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in header.split("\n")
+
+
 def test_tooling_4_ci_runs_the_macos_job() -> None:
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     section = workflow.split("\njobs:\n", 1)[1]
