@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import struct
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1135,13 +1135,39 @@ def strip_tables(font: TTFont) -> None:
 
 
 def prepare(
-    material: MaterialSpec, codepoints, target_upem: int, weight: int | None, scale: float, workdir: Path, index: int
+    material: MaterialSpec,
+    codepoints,
+    target_upem: int,
+    weight: int | None,
+    scale: float,
+    workdir: Path,
+    index: int,
+    *,
+    progress: Callable[[float], None] | None = None,
 ) -> PreparedFont:
     face = material.face
     warnings: list[str] = []
     issues: list[Issue] = []
     bold_added_bytes = 0
     outlines_modified = False
+    will_cff = face.outline == "CFF"
+    will_embolden = weight is not None and not face.has_wght_axis and (weight - face.weight_class) >= 50
+    will_scale = round(target_upem * scale) != face.upem
+    subset_w = 0.45 if face.is_variable else 0.40
+    cff_w = 0.25 if will_cff else 0.0
+    bold_w = 0.35 if will_embolden else 0.0
+    scale_w = 0.15 if will_scale else 0.0
+    save_w = 0.25
+    total_w = subset_w + cff_w + bold_w + scale_w + save_w
+    done_w = 0.0
+
+    def advance(weight_delta: float) -> None:
+        nonlocal done_w
+        if progress is None or weight_delta <= 0.0:
+            return
+        done_w = min(total_w, done_w + weight_delta)
+        progress(done_w / total_w)
+
     font = load_face(material)
     notices = source_notices(font["name"])  # ADR-0012: read before instancing and subsetting change the font
     # ENGINE-7: inspect source capabilities before the early table filter removes AAT.
@@ -1186,6 +1212,7 @@ def prepare(
     else:
         dropped = drop_unused_tables(font)
         subset_font(font, codepoints)
+    advance(subset_w)
     if synthesized:
         _note(
             warnings,
@@ -1207,6 +1234,7 @@ def prepare(
     if face.outline == "CFF":
         cff_to_glyf(font)
         outlines_modified = True
+        advance(cff_w)
     # Synthetic bold runs in the material's own units, before scaling, so the extra
     # stem thickness shrinks or grows together with the glyphs.
     if weight is not None and not face.has_wght_axis:
@@ -1223,10 +1251,13 @@ def prepare(
                     f"bolder and keep their regular outline ({shown})"
                 )
                 _note(warnings, issues, "bold_glyphs_skipped", note, index, face.display_name)
+            advance(bold_w)
         elif delta <= -50:
             warnings.append("cannot make lighter than source; weight left as is")
     if scale_font(font, target_upem, scale):
         outlines_modified = True
+    if will_scale:
+        advance(scale_w)
     strip_tables(font)
     out = Path(workdir) / f"{index}.ttf"
     try:
@@ -1235,6 +1266,7 @@ def prepare(
             font.recalcBBoxes = False
             sync_bounds_from_headers(font)
         font.save(str(out))
+        advance(save_w)
     except (struct.error, OverflowError, ValueError) as e:
         raise ForgeError(
             "prepare",

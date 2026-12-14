@@ -97,9 +97,15 @@ import Testing
         repeat {
             let start = ContinuousClock.now
             rig.scroll.contentView.scroll(to: CGPoint(x: 0, y: min(y, end)))
-            rig.scroll.reflectScrolledClipView(rig.scroll.contentView); rig.draw()
-            samples.append(milliseconds(start))
+            rig.scroll.reflectScrolledClipView(rig.scroll.contentView)
+            let moved = milliseconds(start)
+            rig.draw()
+            let elapsed = milliseconds(start)
+            samples.append(elapsed)
             let visible = rig.table.rows(in: rig.table.visibleRect)
+            if elapsed > 16.7 * factor {
+                print("WP503 step \(step), rows \(visible), scroll \(moved) ms, draw \(elapsed - moved) ms")
+            }
             if visible.location != NSNotFound {
                 for index in visible.location..<min(rig.model.rows.count, NSMaxRange(visible)) {
                     guard let face = rig.model.rows[index].familyRow?.face else { continue }
@@ -125,6 +131,26 @@ import Testing
         )
         #expect(p95 <= 16.7 * factor && maximum <= 33 * factor)
     }
+    @Test func scrollWithoutDroppedFramesWithSimulatedSlowFontLoads() async throws {
+        let renderer = PickerTestRenderer(delay: 0.005), catalog = faces(420)
+        let rig = PickerTableRig(model: PickerTestFaces.model(catalog: catalog), renderer: renderer)
+        defer { rig.cache.removeAll(); rig.window.close() }
+        rig.draw()
+        var samples: [Double] = []
+        var y: CGFloat = 0
+        let end = max(0, rig.table.bounds.height - rig.scroll.contentSize.height)
+        repeat {
+            let start = ContinuousClock.now
+            rig.scroll.contentView.scroll(to: CGPoint(x: 0, y: min(y, end)))
+            rig.scroll.reflectScrolledClipView(rig.scroll.contentView); rig.draw()
+            samples.append(milliseconds(start))
+            y += rig.scroll.contentSize.height / 2
+            await Task.yield()
+        } while y < end + rig.scroll.contentSize.height / 2
+        let sorted = samples.sorted(), p95 = sorted[Int(Double(sorted.count - 1) * 0.95)], maximum = sorted.last!
+        print("WP503 slow-font scroll: p95 \(p95) ms, max \(maximum) ms, \(samples.count) steps")
+        #expect(p95 <= 16.7 * factor && maximum <= 33 * factor)
+    }
 }
 
 private final class PickerURLRenderer: FontRendering, @unchecked Sendable {
@@ -135,7 +161,7 @@ private final class PickerURLRenderer: FontRendering, @unchecked Sendable {
     var failed: Set<FaceKey> { lock.withLock { failures } }
     init() throws {
         urls = (CTFontManagerCopyAvailableFontURLs() as? [URL] ?? []).filter {
-            $0.isFileURL && FileManager.default.fileExists(atPath: $0.path)
+            $0.isFileURL && $0.path.hasPrefix("/System/") && FileManager.default.fileExists(atPath: $0.path)
         }
         try #require(!urls.isEmpty)
     }

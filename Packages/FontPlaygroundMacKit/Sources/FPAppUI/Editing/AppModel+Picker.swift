@@ -54,6 +54,10 @@ extension AppModel {
         }
         picker.onUse = { [weak self] in self?.usePickedFace($0) }
         picker.onCancel = { [weak self] in self?.cancelPicker() }
+        picker.onQueryPending = { [weak self] in
+            self?.announcements.cancel(.pickerFilter)
+            self?.trial = nil
+        }
         picker.onFilterStatusChanged = { [weak self] in
             // Resolved on delivery: a scan or close in the meantime drops it, and each settled search speaks.
             self?.announcements.announceDebounced(priority: .low, channel: .pickerFilter, deduplicate: false) {
@@ -68,10 +72,12 @@ extension AppModel {
         picker.onClosed = { [weak self] in
             // Forget, not only drop: a picker opened again speaks its banner and scan status afresh.
             guard let self else { return }
+            self.rowFontCache.clearViewport()
             self.announcements.clear(.pickerFilter)
             self.announcements.clear(.trialBanner)
             self.announcements.clear(.pickerScan)
         }
+        rowFontCache.beginSession()
         picker.open(
             .init(
                 request: request, main: recipe.main, recipeKeys: Set(recipe.keys), suggestions: suggestions,

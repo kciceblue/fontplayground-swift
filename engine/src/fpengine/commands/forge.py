@@ -20,22 +20,46 @@ class ForgeProgress:
         self.out, self.n = out, n
         self.stage, self.material_index = "validate", None
         self._next_prepare, self._fraction = 0, 0.0
+        self._parallel_started = False
+        self._parallel_done = 0
+        self._last_serial_stage: str | None = None
         self.engine_done = False
 
     def __call__(self, engine_stage: str, fraction: float) -> None:
         cancel.checkpoint()
         extra = {}
         if engine_stage.startswith("prepare"):
-            if self._next_prepare >= self.n:
-                logging.getLogger(__name__).warning("More prepare events than materials; clamping the index")
-            i = min(self._next_prepare, self.n - 1)
-            self._next_prepare += 1
             stage = "prepare"
             if engine_stage == "prepare":
                 # Pool completions have no single current material. Keep the error fallback empty too.
+                if not self._parallel_started:
+                    self._parallel_started = True
+                    self._parallel_done = 0
+                else:
+                    if self._parallel_done + 1 >= self.n:
+                        logging.getLogger(__name__).warning("More prepare events than materials; clamping the index")
+                    self._parallel_done = min(self._parallel_done + 1, self.n - 1)
                 self.material_index = None
-                extra = {"done": i, "total": self.n}
+                extra = {"done": self._parallel_done, "total": self.n}
+            elif engine_stage == "prepare:progress":
+                self.material_index = None
+                extra = {"done": min(self._parallel_done, self.n - 1), "total": self.n}
             else:
+                token = engine_stage[len("prepare:") :].split(":", 1)[0]
+                if token.isdigit():
+                    idx = int(token)
+                    if idx >= self.n:
+                        logging.getLogger(__name__).warning("Prepare material index out of range; clamping the index")
+                    i = min(idx, self.n - 1)
+                    self._next_prepare = max(self._next_prepare, i + 1)
+                elif engine_stage == self._last_serial_stage and self.material_index is not None:
+                    i = self.material_index
+                else:
+                    if self._next_prepare >= self.n:
+                        logging.getLogger(__name__).warning("More prepare events than materials; clamping the index")
+                    i = min(self._next_prepare, self.n - 1)
+                    self._next_prepare += 1
+                self._last_serial_stage = engine_stage
                 self.material_index = i
                 extra["material_index"] = i
         elif engine_stage in ("plan", "merge", "finish", "verify"):

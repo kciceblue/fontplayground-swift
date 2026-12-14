@@ -4,7 +4,7 @@ import FPCore
 import Foundation
 import os
 
-struct FontFileStamp: Hashable, Sendable {
+package struct FontFileStamp: Hashable, Sendable {
     let path: String
     let device: dev_t
     let inode: ino_t
@@ -12,7 +12,7 @@ struct FontFileStamp: Hashable, Sendable {
     let seconds: Int
     let nanoseconds: Int
 
-    init(url: URL) throws {
+    package init(url: URL) throws {
         path = url.standardizedFileURL.path
         var information = stat()
         guard stat(path, &information) == 0 else { throw RenderError.fileMissing(path: path) }

@@ -1020,3 +1020,25 @@ def test_subset_font_and_final_subset_bypass_name_record_visitor(tmp_path, monke
         final_subset(font, cps("a"))
         assert "prune_post_subset" not in font["name"].__dict__
         assert set(font.getBestCmap() or {}) == cps("a")
+
+
+def test_prepare_reports_weighted_substage_progress(tmp_path):
+    cff_path = build_font(tmp_path / "SubstageCFF.otf", "SubstageCFF", "Regular", cps("abc"), cff=True)
+    face = read_faces(cff_path)[0]
+    ticks: list[float] = []
+    prepare(
+        MaterialSpec(face),
+        cps("ab"),
+        target_upem=2048,
+        weight=700,
+        scale=1.0,
+        workdir=tmp_path,
+        index=0,
+        progress=ticks.append,
+    )
+    # CFF + embolden + scale + subset + save => 5 sub-stage checkpoints.
+    assert len(ticks) == 5
+    assert all(0.0 < value <= 1.0 for value in ticks)
+    assert ticks == sorted(ticks)
+    assert len(set(ticks)) == 5
+    assert ticks[-1] == pytest.approx(1.0)

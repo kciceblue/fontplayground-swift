@@ -3,10 +3,14 @@ import Foundation
 public struct ActionBarState: Equatable {
     public enum Tone: Equatable { case plain, muted, ok, warn, danger }
     public enum LinkKind: Equatable { case showInFinder, openInFontBook, uninstall, notes(Int), details }
+    public enum Progress: Equatable, Sendable {
+        case determinate(Double)
+        case indeterminate
+    }
     public var status: String; public var tone: Tone
     public var detailLines: [String]
     public var links: [LinkKind]
-    public var progress: Double?
+    public var progress: Progress?
     public var showsCancel: Bool; public var cancelEnabled: Bool
     public var showsSaveCopy: Bool; public var saveCopyEnabled: Bool
     public var primaryTitle: String; public var primaryEnabled: Bool; public var primaryIsDone: Bool
@@ -30,7 +34,7 @@ public struct ActionBarState: Equatable {
         switch build.state {
         case .building(let intent, let stage, let fraction, let stopping):
             result.status = BuildText.buildingStatus(StageText.lowerFirst(stage)); result.tone = .plain
-            result.detailLines = []; result.progress = fraction; result.showsCancel = true
+            result.detailLines = []; result.progress = .determinate(fraction); result.showsCancel = true
             result.cancelEnabled = !stopping
             switch intent {
             case .install?: result.primaryTitle = BuildText.installing
@@ -41,7 +45,7 @@ public struct ActionBarState: Equatable {
         case .installing, .saving:
             result.status = build.state == .installing ? BuildText.installingStatus : BuildText.savingStatus
             result.primaryTitle = build.state == .installing ? BuildText.installing : BuildText.saving
-            result.tone = .plain; result.detailLines = []; return result
+            result.tone = .plain; result.detailLines = []; result.progress = .indeterminate; return result
         default: break
         }
         if engineMissing {

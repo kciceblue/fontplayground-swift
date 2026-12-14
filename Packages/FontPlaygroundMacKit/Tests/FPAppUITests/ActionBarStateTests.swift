@@ -47,6 +47,34 @@ extension BuildFlowIntegration {
             try await r.finishInstall(warnings: [])
             #expect(r.bar.links == [.showInFinder, .uninstall])
         }
+        @Test func installingAndSavingUseIndeterminateProgress() {
+            let installing = ActionBarState.make(
+                problem: nil, engineMissing: false, glyphWarning: nil,
+                build: .init(
+                    state: .installing, isFresh: true, isUpdate: false, installedFullName: nil, savedPath: nil,
+                    hasShownFile: false, notice: nil, notesCount: 0),
+                licenceLines: [], fontBookAvailable: true, home: "/Users/x")
+            #expect(installing.progress == .indeterminate && installing.status == BuildText.installingStatus)
+            #expect(!installing.showsCancel && !installing.primaryEnabled && !installing.namesEditable)
+
+            let saving = ActionBarState.make(
+                problem: nil, engineMissing: false, glyphWarning: nil,
+                build: .init(
+                    state: .saving, isFresh: true, isUpdate: false, installedFullName: nil, savedPath: nil,
+                    hasShownFile: false, notice: nil, notesCount: 0),
+                licenceLines: [], fontBookAvailable: true, home: "/Users/x")
+            #expect(saving.progress == .indeterminate && saving.status == BuildText.savingStatus)
+            #expect(!saving.showsCancel && !saving.primaryEnabled && !saving.namesEditable)
+
+            let building = ActionBarState.make(
+                problem: nil, engineMissing: false, glyphWarning: nil,
+                build: .init(
+                    state: .building(intent: .install, stage: BuildText.merge, fraction: 0.7, stopping: false),
+                    isFresh: false, isUpdate: false, installedFullName: nil, savedPath: nil,
+                    hasShownFile: false, notice: nil, notesCount: 0),
+                licenceLines: [], fontBookAvailable: true, home: "/Users/x")
+            #expect(building.progress == .determinate(0.7) && building.showsCancel)
+        }
     }
 
 }

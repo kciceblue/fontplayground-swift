@@ -83,6 +83,26 @@ extension EnvironmentValues {
     }
 }
 
+@MainActor public struct AccessibleIndeterminateProgressBar: View {
+    let accessibilityLabel: String
+    let accessibilityValue: String
+
+    public init(
+        accessibilityLabel: String,
+        accessibilityValue: String
+    ) {
+        self.accessibilityLabel = accessibilityLabel
+        self.accessibilityValue = accessibilityValue
+    }
+
+    public var body: some View {
+        ProgressView()
+            .progressViewStyle(.linear)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityValue(accessibilityValue)
+    }
+}
+
 /// The shared size field: the recipe card's Size and the Advanced inspector's Default size. A text field, a "%"
 /// suffix hidden from VoiceOver, a stepper, and the allowed range in caption text below. Only a whole number from
 /// 10 to 1000 is committed (`SizePercentValidation`); anything else stays as typed, and an inline error replaces

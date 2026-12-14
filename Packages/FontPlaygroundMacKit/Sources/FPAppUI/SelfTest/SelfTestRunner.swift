@@ -296,21 +296,24 @@ private actor SelfTestState {
         let helperProcessIDs = dependencies.helperProcessIDs
         let before = try await selfTestDetached { helperProcessIDs() }
         try checkActive()
-        let probe = SelfTestCancelProbe()
+        // React to the first progress event directly. A deferred timer tick can arrive after a fast forge commits.
+        let progress = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
         let operation = try await start { engine.startForge(request) }
         let worker = Task.detached {
-            defer { probe.finish() }
+            defer { progress.continuation.finish() }
             try await operation.consume { event in
-                if case .progress = event { probe.progress() }
+                if case .progress = event { progress.continuation.yield(()) }
                 try Task.checkCancellation()
             }
         }
         return try await withTaskCancellationHandler {
             do {
-                while !probe.hasProgress {
-                    guard !probe.finished else { throw SelfTestFailure("cancel forge stopped before progress") }
-                    try await Task.sleep(for: .milliseconds(10))
+                var events = progress.stream.makeAsyncIterator()
+                guard await events.next() != nil else {
+                    try Task.checkCancellation()
+                    throw SelfTestFailure("cancel forge stopped before progress")
                 }
+                try Task.checkCancellation()
                 let deadline = ContinuousClock.now.advanced(by: .seconds(1))
                 var during = try await selfTestDetached { helperProcessIDs().subtracting(before) }
                 while during.isEmpty && ContinuousClock.now < deadline {
@@ -356,13 +359,4 @@ private actor SelfTestState {
             fpengineVersion: engineVersion,
             macos: "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)")
     }
-}
-
-private final class SelfTestCancelProbe: @unchecked Sendable {
-    private let lock = NSLock()
-    private var seen = false, ended = false
-    func progress() { lock.withLock { seen = true } }
-    func finish() { lock.withLock { ended = true } }
-    var hasProgress: Bool { lock.withLock { seen } }
-    var finished: Bool { lock.withLock { ended } }
 }

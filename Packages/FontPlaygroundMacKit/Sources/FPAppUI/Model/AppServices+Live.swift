@@ -29,7 +29,7 @@ extension AppServices {
             engine: engine, catalog: CatalogStore(engine: engine, configuration: config), renderer: FontRenderer(),
             installer: FontInstaller(fontsFolder: paths.userFonts, manifestURL: paths.installedManifest),
             system: LiveSystemActions(), panels: LiveFilePanels(), fileProbe: LocalFileSystem(), paths: paths,
-            defaults: .standard, now: { Date() }, writeFile: { try AtomicFile.write($0, to: $1.path) },
+            defaults: .standard, now: { Date() }, writeFile: { try AtomicFile.write($0, to: $1.path, permit: $2) },
             sweepHelperLeftovers: {
                 EngineClient.sweepLeftovers(temporaryDirectory: $0, outputDirectories: $1, now: $2)
             }, helpURL: help, acknowledgements: acknowledgements, donateURL: donate)

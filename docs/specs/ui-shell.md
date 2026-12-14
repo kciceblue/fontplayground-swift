@@ -182,7 +182,7 @@ The stub's methods do nothing, and `cancelAndWait()` returns at once. WP-505 kee
 | `RecipeDocument.decode(_:) throws` (throws `RecipeDocumentError` only), `init(recipe:)`, `encoded() throws -> Data`, `makeRecipe(catalog:) -> (recipe: Recipe, report: LoadReport)`; `LoadReport.outcomes`, `.unresolved`; `EnglishText.unresolvedSummary(_:)`, `EnglishText.replacementOffer(missing:replacement:)` | WP-305 | 501 |
 | `AppSettings` (value; `Appearance`), `normalized(using:) -> (settings:, issues: [SettingsIssue])`, `FolderCheck.check(_:using:) -> Result<Accepted, Failure>`, `FileSystemProbe`, `LocalFileSystem` | WP-301, WP-305 | 501 |
 | `LegacyImport.legacyFolder(home:)`, `.recipeFileName`, `.settingsFileName`, `.recipe(fromForgeLast:catalog:probe:) -> (recipe:, report: LegacyRecipeReport)` (`readable`, `load: LoadReport`, `lastSaveDirectory`), `.settings(from:probe:) -> (settings:, report: LegacySettingsReport)` (`readable`, `droppedFolders`) | WP-305 | 501 |
-| `AtomicFile.write(_:to:)` (through `AppServices.writeFile`) | WP-305 | 501, 505 |
+| `AtomicFile.write(_:to:permit:)` (through `AppServices.writeFile`) | WP-305 | 501, 505 |
 | `Naming.fileName(family:style:)` (strips leading dots), `Naming.cleanName(_:)`, `Naming.postscriptName(family:style:)` | WP-303/304 | 505 |
 | `RuleResolver.smartSupplier(_:counts:order:)`, `RuleResolver.counts(for:)`, `ScriptGroup.allCases` (in GROUPS order), `needsShaping`, `FaceRecord.canShape(_:)`, `EnglishText.groupLabel(_:)`, `EnglishText.weightSwap(_:)` | WP-301/303/304 | 506 |
 | `Languages.all`, `EnglishText.languageLabel(_:)`, `Samples.presets: [(id:, text:)]`, `EnglishText.samplePresetLabel(_:)` | WP-301 | 501 (menus) |
@@ -283,9 +283,9 @@ The live `FilePanels` configures the panels as follows.
     public var paths: AppPaths
     public var defaults: UserDefaults
     public var now: @Sendable () -> Date
-    /// Every app-written file goes through this (AGENTS.md rule 8). Live: `try AtomicFile.write(data, to: url.path)`.
+    /// Every app-written file goes through this (AGENTS.md rule 8). Live: `try AtomicFile.write(data, to: url.path, permit: permit)`.
     /// Tests wrap it to count writes or inject an error.
-    public var writeFile: @Sendable (_ data: Data, _ url: URL) throws -> Void
+    public var writeFile: @Sendable (_ data: Data, _ url: URL, _ permit: AtomicFile.WritePermit?) throws -> Void
     /// helper.md H7 sweep. Live: `{ EngineClient.sweepLeftovers(temporaryDirectory: $0, outputDirectories: $1, now: $2) }`.
     public var sweepHelperLeftovers: @Sendable (_ temporaryDirectory: URL, _ outputDirectories: [URL], _ now: Date) -> Int
     public var helpURL: URL?                        // bundled UserGuide.html (WP-602), else Info.plist FPHelpURL, else nil
@@ -863,7 +863,7 @@ The live `QuitCoordinator` closures: `isBuilding = { model.isBuilding }`, `stopB
 - **Catalog** (mac-services.md WP-401): `CatalogStore(engine: engine, configuration: c)` where `var c = CatalogConfiguration.standard(); c.cacheDirectory = paths.caches`.
 - **Renderer**: WP-402's `FontRenderer` production initialiser, as mac-services.md defines it.
 - **Installer** (mac-services.md WP-403 §8): `FontInstaller(fontsFolder: paths.userFonts, manifestURL: paths.installedManifest)`.
-- `writeFile` is `{ try AtomicFile.write($0, to: $1.path) }`; `sweepHelperLeftovers` calls `EngineClient.sweepLeftovers`.
+- `writeFile` is `{ try AtomicFile.write($0, to: $1.path, permit: $2) }`; `sweepHelperLeftovers` calls `EngineClient.sweepLeftovers`.
 - `helpURL` is `bundle.url(forResource: "UserGuide", withExtension: "html")`, else `URL(string:)` of a non-empty `FPHelpURL`, else nil.
 - `acknowledgements` is the UTF-8 contents of `bundle.url(forResource: "Acknowledgements", withExtension: "txt")`, or nil.
 - `donateURL` is `URL(string:)` of a non-empty `FPDonateURL`, else nil. `bundle.object(forInfoDictionaryKey:)` returns the running language's value: Info.plist and the `en` entry of `App/Resources/InfoPlist.xcstrings` give `https://buymeacoffee.com/kciceblue`, and its `zh-Hans` entry gives Afdian (爱发电), `https://afdian.com/a/kciceblue`. The language only changes at launch (localisation.md D5), so one URL per run is enough.
@@ -1343,7 +1343,7 @@ Entering `building`, `installing` or `saving` clears `notice` and the previous f
   - `BuildOutputs.delete(_ url: URL, builds: URL)` deletes only a file directly inside `builds/` whose name matches `^forged-.*\.ttf$`; for any other URL it does nothing and logs.
 - `cancelAndWait()`: cancels the build `Task` if one runs (off the main actor, as above), then awaits `task.value`, but at most 2.8 s (a racing `Task.sleep`, leaving headroom inside the 3 s quit deadline), then deletes the output file. The helper itself exits within about 1 s of SIGTERM (helper.md AC-201-16).
 
-**D3. Stage text (port of `model.py:50-63`; stage values from contracts §5).** `StageText.text(for stage: EngineStage, materialIndex: Int?, materials: [Material]) -> String?` maps each stage to a `BuildText` string; `nil` means "keep the previous text":
+**D3. Stage text (port of `model.py:50-63`; stage values from contracts §5).** `StageText.text(for stage: EngineStage, materialIndex: Int?, done: Int? = nil, total: Int? = nil, materials: [Material]) -> String?` maps each stage to a `BuildText` string; `nil` means "keep the previous text":
 
 | Stage | Text |
 |---|---|
@@ -1351,7 +1351,8 @@ Entering `building`, `installing` or `saving` clears `notice` and the previous f
 | `validate` | "Checking your fonts…" (`build.stage.validate`) |
 | `plan` | "Deciding which font supplies each character…" (`build.stage.plan`) |
 | `prepare` with `materialIndex` i in range | "Preparing %@…" (`build.stage.prepare`), with `materials[i].face.displayName` |
-| `prepare` without an index, or out of range | "Preparing the fonts…" (`build.stage.prepareAny`) |
+| Parallel `prepare` with completed and total counts | "Preparing fonts (%@ of %@)…" (`build.prepareProgress`). Fraction-only changes do not repeat VoiceOver announcements. |
+| `prepare` without usable index or counts | "Preparing the fonts…" (`build.stage.prepareAny`) |
 | `merge` | "Combining the fonts…" (`build.stage.merge`) |
 | `finish` | "Finishing the font…" (`build.stage.finish`) |
 | `verify` | "Checking the result…" (`build.stage.verify`) |
@@ -1407,7 +1408,7 @@ The status line is "Building your font — %@" (`build.status.building`). The st
    If the result is `nil` (cancelled), do nothing.
 3. **Extension safety net.** If the chosen URL's extension is not `ttf` (any case), append `.ttf`. The native panel already enforces it, and the UI-9 verifier found the extra check harmless.
 4. **Remember and build.** Store the chosen parent folder with `settings.update { $0.lastSaveDirectory = u.deletingLastPathComponent().path }`. If `isFresh`, go to `saving`. Otherwise build with the intent `.save(u)`, then go to `saving`.
-5. **Save.** In `saving`, read the result file (`Data(contentsOf:)`) and call `services.writeFile(data, u)` (AtomicFile: it renames over an existing file; the panel has already asked "Replace?").
+5. **Save.** Enter `saving` before reading the result and calling `services.writeFile(data, u, permit)` off the main actor. Each save has its own `AtomicFile.WritePermit`. Reset and confirmed quit synchronously revoke pending permits without waiting for I/O. Cancellation schedules removal of any staged file independently of the writer so a slow write or sync cannot hold up cleanup. Background writers serialize publication and claim a permit immediately before rename. A rename already claimed can finish, and a newer save publishes after it. At the quit deadline a completed rename reports success, a pending rename reports an unconfirmed save, and a revoked permit reports cancellation. Persistent cleanup failures are logged and reported as errors for active saves. After cancellation the error names the temporary file removal problem. If the save itself failed, its error stays primary and the cleanup problem appears in the details. Stale completions cannot update UI state. Autosave passes a nil permit.
    - Success: `savedURL = u`, state `saved`.
    - Failure (reading or writing): `failed("Couldn't save the font: %@")` (`build.error.save`) with the error's `localizedDescription`.
 
@@ -1494,7 +1495,7 @@ Other parts of the bar:
 
 - `canSaveCopy` and `canInstall` follow the two buttons;
 - `installTitle` is "Update Installed Font" when `isUpdate`, else "Install";
-- `canShowInFinder = shownFile != nil`;
+- `canShowInFinder = state != .saving && shownFile != nil`. While a copy is being saved, Finder would still refer to the previous result.
 - `canOpenInFontBook = state == .saved && isFresh && fontBookAvailable`;
 - `canUninstall = installed != nil && !isBusy`.
 
@@ -1505,7 +1506,7 @@ Other parts of the bar:
 - **Compact:** like two rows, with "Save a Copy…" hidden. It stays in the File menu (⇧⌘S). The primary button shrinks to its title, and the status wraps (up to three lines; a saved path stays on one line, truncated in the middle, with the full path as help), so nothing is cut at half-screen width (*WP-701 finding A*).
 
 **Parts of the bar.**
-- **Status column.** The status line (icon and text, one line, tail truncation, the full text in `.help`). Below it, either an `AccessibleProgressBar` while busy (`BuildText.progressAccessibilityLabel` "Building your font" and `progressAccessibilityValue` "%@ percent", WP-507 D1; never a raw `ProgressView`, §S8 lint L13), or the detail lines and links (`.buttonStyle(.link)`).
+- **Status column.** The status line (icon and text, one line, tail truncation, the full text in `.help`). Below it, either an `AccessibleIndeterminateProgressBar` while installing or saving, an `AccessibleProgressBar` while building (`BuildText.progressAccessibilityLabel` "Building your font" and `progressAccessibilityValue` "%@ percent", WP-507 D1; never a raw `ProgressView`, §S8 lint L13), or the detail lines and links (`.buttonStyle(.link)`).
 - **Full Path.** `ActionBarState.savedPath` is the full saved path, set only in the "Saved to" row above (nil after an edit makes the copy stale, and for every other row). While it is set, the status text's `.help` and `.accessibilityValue` are that path, and a "Full Path" link (`build.fullPath`) opens `DiagnosticDetailButton`'s popover: the title "Saved Path" (`build.savedPath.title`), the path in selectable monospaced text, Copy (which, once the pasteboard accepts the text, announces "Saved Path copied.", `shell.detailCopied`), and Done (Esc). The link's accessibility hint is "Show full saved path" (`build.fullPath.accessibility`); its name stays the visible title (WCAG 2.5.3).
 - **Primary button.** `.borderedProminent` and `.controlSize(.large)`. `ActionBarView.primaryShortcut` is `nil`, so the button has no shortcut (§S6).
 - **Cancel button.** Uses `ActionBarView.cancelShortcut = .cancelAction`, so Esc and ⌘. both trigger it.
@@ -1704,7 +1705,7 @@ make test
 ### Notes for the implementer
 - **Port the tests.** Port `reference/fontplayground-py/tests/test_build.py` and `test_action_bar.py` one to one; the porting map is below. The original's catalog-based `conflict()` logic (`build.py:142-179`) belongs to WP-403's installer. Don't re-implement it here: map the installer's answer to text.
 - **Tests not ported.** `test_without_install_support_the_primary_saves` and `test_apply_theme_restyles_the_bar` are dropped. Install is always supported on macOS (ADR-0009), and colours are native.
-- **Keep the main thread free.** `FontInstaller` and `CatalogStore` are actors with async APIs, so `await` them from the main actor; they never block it. Never block the main thread on file IO longer than a `stat`, except `Data(contentsOf:)` + `writeFile` of one font for Save a Copy… (a few MB).
+- **Keep the main thread free.** `FontInstaller` and `CatalogStore` are actors with async APIs, so `await` them from the main actor; they never block it. Keep Save a Copy reads, writes and synchronization off the main actor.
 - **Delete narrowly.** Delete only `forged-*.ttf` files directly inside `builds/`. This WP never deletes anything else. Uninstall goes through the installer, which moves only our own files to the Trash.
 - **Keep the `.ttf` safety net.** `NSSavePanel` with `allowedContentTypes` already enforces `.ttf` (UI-9 verifier; `UTType(filenameExtension: "ttf")` is `public.truetype-ttf-font`). Keep the extra check anyway.
 - **One forge at a time.** A forge needs 0.7–0.95 GB (ENGINE-9), so never start a second one while one runs. The state machine guarantees this.

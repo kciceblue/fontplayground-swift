@@ -16,6 +16,7 @@ struct FontListView: NSViewRepresentable {
         let model: PickerModel
         let cache: RowFontCache
         let table = PickerTableView()
+        private var firstClick: (index: Int, row: PickerRow)?
         private var previousRows: [PickerRow] = []
         private var previousRowsVersion: UInt64?
         private var previousLanguage: String?
@@ -36,6 +37,7 @@ struct FontListView: NSViewRepresentable {
             table.setAccessibilityLabel(PickerText.tableLabel)
             let column = NSTableColumn(identifier: .init("font")); column.resizingMask = .autoresizingMask
             table.addTableColumn(column); table.target = self; table.doubleAction = #selector(doubleClick)
+            table.onFirstClick = { [weak self] row in self?.recordFirstClick(row: row) }
             scroll.documentView = table
             scroll.contentView.postsBoundsChangedNotifications = true
             notification = PickerObservationToken(
@@ -45,23 +47,27 @@ struct FontListView: NSViewRepresentable {
                 ) { [weak self] _ in
                     MainActor.assumeIsolated { self?.prefetch() }
                 })
-            cache.onFontsReady = { [weak self] keys in
-                guard let self, !keys.isEmpty else { return }
-                let visible = self.table.rows(in: self.table.visibleRect)
-                guard visible.location != NSNotFound else { return }
-                var indexes = IndexSet()
-                for index in visible.location..<min(self.previousRows.count, NSMaxRange(visible)) {
-                    if let face = self.previousRows[index].familyRow?.face, keys.contains(face.key) {
-                        indexes.insert(index)
-                    }
-                }
-                if !indexes.isEmpty {
-                    self.table.reloadData(forRowIndexes: indexes, columnIndexes: IndexSet(integer: 0))
-                }
+            cache.onFontsReady = { [weak self] keys in self?.redrawPreparedRows(matching: keys) }
+            cache.onInvalidated = { [weak self] in
+                self?.prefetch()
+                self?.redrawPreparedRows()
             }
             model.visibleRowCount = { [weak table] in table?.visibleRowCount ?? 1 }
-            model.scanStarted = { [weak cache] in cache?.removeAll() }
+            model.scanStarted = { [weak cache] in cache?.invalidateCatalog() }
             update(textScale: textScale); return scroll
+        }
+        private func redrawPreparedRows(matching keys: Set<FaceKey>? = nil) {
+            guard model.isOpen else { return }
+            // Responsive scrolling keeps some rows prepared just outside visibleRect. Refresh
+            // those instances too, without creating cells for unprepared rows or reloading data.
+            let rows = previousRows
+            table.enumerateAvailableRowViews { rowView, index in
+                guard rows.indices.contains(index), let face = rows[index].familyRow?.face,
+                    keys?.contains(face.key) != false,
+                    let cell = rowView.view(atColumn: 0) as? FontRowCellView
+                else { return }
+                cell.needsDisplay = true
+            }
         }
         func update(textScale: CGFloat = 1) {
             // SwiftUI can coalesce a filter change and its reversal. Compare snapshots only when
@@ -143,22 +149,66 @@ struct FontListView: NSViewRepresentable {
             guard !synchronizing, previousRows.indices.contains(table.selectedRow) else { return }
             model.select(previousRows[table.selectedRow].id)
         }
+        private func recordFirstClick(row: Int) {
+            firstClick = previousRows.indices.contains(row) ? (row, previousRows[row]) : nil
+        }
         @objc private func doubleClick() { handleDoubleClick(row: table.clickedRow) }
         func handleDoubleClick(row: Int) {
-            guard previousRows.indices.contains(row), previousRows[row].isSelectable,
-                model.rows.contains(where: { $0.id == previousRows[row].id && $0.isSelectable })
+            defer { firstClick = nil }
+            guard let click = firstClick, click.index == row, click.row.isSelectable,
+                previousRows.indices.contains(row), previousRows[row] == click.row
             else { return }
-            model.select(previousRows[row].id); model.choose()
+            model.flushPendingQuery()
+            guard model.rows.indices.contains(row), model.rows[row] == click.row else { return }
+            model.select(click.row.id)
+            model.choose()
         }
         private func prefetch() {
-            let visible = table.visibleRect
-            guard visible.height > 0 else { return }
-            let range = table.rows(in: visible.insetBy(dx: 0, dy: -visible.height))
-            guard range.location != NSNotFound else { return }
-            let indices = range.location..<min(previousRows.count, NSMaxRange(range))
-            cache.prefetch(
-                indices.compactMap { previousRows[$0].familyRow?.face },
-                sizes: [metrics.sample, metrics.family, metrics.detail])
+            guard model.isOpen else { return }
+            let visibleRect = table.visibleRect
+            let visibleRange = table.rows(in: visibleRect)
+            guard visibleRect.height > 0, visibleRange.length > 0, previousRows.indices.contains(visibleRange.location)
+            else {
+                cache.clearViewport()
+                return
+            }
+            let visibleIndices = visibleRange.location..<min(previousRows.count, NSMaxRange(visibleRange))
+            var needsDetail = false
+            func record(at index: Int) -> FaceRecord? {
+                guard let row = previousRows[index].familyRow else { return nil }
+                if !row.nativeName.isEmpty { needsDetail = true }
+                return row.face
+            }
+            let visibleFaces = visibleIndices.compactMap { record(at: $0) }
+
+            let expandedRange = table.rows(in: visibleRect.insetBy(dx: 0, dy: -visibleRect.height))
+            var marginFaces: [FaceRecord] = []
+            if expandedRange.location != NSNotFound {
+                let expandedIndices = expandedRange.location..<min(previousRows.count, NSMaxRange(expandedRange))
+                let belowStart = min(expandedIndices.upperBound, visibleIndices.upperBound)
+                let below = belowStart..<expandedIndices.upperBound
+                let aboveEnd = max(expandedIndices.lowerBound, visibleIndices.lowerBound)
+                let above = (expandedIndices.lowerBound..<aboveEnd).reversed()
+                var belowIterator = below.makeIterator()
+                var aboveIterator = above.makeIterator()
+                while true {
+                    let belowIndex = belowIterator.next()
+                    let aboveIndex = aboveIterator.next()
+                    if belowIndex == nil && aboveIndex == nil { break }
+                    if let belowIndex, let face = record(at: belowIndex) {
+                        marginFaces.append(face)
+                    }
+                    if let aboveIndex, let face = record(at: aboveIndex) {
+                        marginFaces.append(face)
+                    }
+                }
+            }
+            // The detail face is only used for native names. Tags use the system font.
+            var sizes = [metrics.sample, metrics.family]
+            if needsDetail { sizes.append(metrics.detail) }
+            cache.updateViewport(
+                visible: visibleFaces, margin: marginFaces, sizes: sizes,
+                preview: (model.language.pickerSample, metrics.sample, metrics.family))
         }
 
     }
@@ -166,10 +216,22 @@ struct FontListView: NSViewRepresentable {
 
 @MainActor final class PickerTableView: NSTableView {
     weak var model: PickerModel?
+    var onFirstClick: (Int) -> Void = { _ in }
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 1 {
+            onFirstClick(row(at: convert(event.locationInWindow, from: nil)))
+        }
+        super.mouseDown(with: event)
+    }
     private(set) var reloadCount = 0
+    private(set) var partialReloadCount = 0
     override func reloadData() {
         reloadCount += 1
         super.reloadData()
+    }
+    override func reloadData(forRowIndexes rowIndexes: IndexSet, columnIndexes: IndexSet) {
+        partialReloadCount += 1
+        super.reloadData(forRowIndexes: rowIndexes, columnIndexes: columnIndexes)
     }
     var visibleRowCount: Int {
         // An unattached AppKit view may report an unbounded visibleRect; use the viewport's actual height.

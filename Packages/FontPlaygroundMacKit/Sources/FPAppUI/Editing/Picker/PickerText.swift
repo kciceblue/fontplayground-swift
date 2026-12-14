@@ -126,6 +126,11 @@ enum PickerText {
             : String(localized: "\(k) files couldn't be read", bundle: .module, comment: "picker.error.many")
         return String(localized: "\(fonts) · \(failures)", bundle: .module, comment: "picker.count.errors")
     }
+    static func previewFailure(family: String, path: String) -> String {
+        String(
+            localized: "Couldn't load the font preview for \(family) (\(path)).", bundle: .module,
+            comment: "picker.preview.failure")
+    }
     static func statusHelp(
         unreadable: [CatalogStatus.Unreadable], hidden: Int, duplicates: Int, locale: Locale = .current
     ) -> String {

@@ -6,8 +6,15 @@ import Observation
 
 @MainActor @Observable final class PreviewController {
     @ObservationIgnored weak var textView: PreviewTextView?
-    // Keep only the active output. A new build can replace a file without changing its URL.
-    @ObservationIgnored private var builtCache: (url: URL, font: RenderedFont, coverage: CharacterSet)?
+    private struct BuiltCache {
+        let url: URL
+        let stamp: FontFileStamp?
+        let coverage: CharacterSet?
+        // A transient read error can clear without any change to file identity.
+        let retryAfter = ContinuousClock.now + .seconds(1)
+    }
+    @ObservationIgnored private var builtCache: BuiltCache?
+    @ObservationIgnored var onBuiltCoverageChanged: ((URL, Bool) -> Void)?
     @ObservationIgnored private var failedURLs = Set<URL>()
     private(set) var builtFileRevision = 0
 
@@ -27,29 +34,30 @@ import Observation
     }
     func focus() { if let view = textView { view.window?.makeFirstResponder(view) } }
     func builtCoverage(for url: URL, renderer: any FontRendering) -> CharacterSet? {
+        // Cache failures as well as successes. A replacement bypasses the retry delay immediately.
+        let stamp = try? FontFileStamp(url: url)
         let previous = builtCache.flatMap { $0.url == url ? $0 : nil }
-        if let previous, previous.font.isFileCurrent { return previous.coverage }
-        builtCache = nil
+        if let previous, previous.stamp == stamp, previous.coverage != nil || .now < previous.retryAfter {
+            return previous.coverage
+        }
+        let coverage: CharacterSet?
         do {
             let font = try renderer.builtFont(at: url, pointSize: 30)
-            let coverage = CTFontCopyCharacterSet(font.ctFont) as CharacterSet
-            builtCache = (url, font, coverage)
-            if let previous {
-                if previous.font.hasFileStamp || previous.coverage != coverage { builtFileChanged() }
-            } else if failedURLs.contains(url) {
-                builtFileChanged()
-            }
-            return coverage
+            coverage = CTFontCopyCharacterSet(font.ctFont) as CharacterSet
         } catch {
-            if previous != nil { builtFileChanged() }
-            // Log once, but a restored file must become available again.
+            coverage = nil
             if failedURLs.insert(url).inserted {
                 AppLog.app.error(
                     "Couldn't preview the built font at \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)"
                 )
             }
-            return nil
         }
+        builtCache = BuiltCache(url: url, stamp: stamp, coverage: coverage)
+        if let previous, previous.coverage != nil || coverage != nil {
+            if previous.coverage != coverage { onBuiltCoverageChanged?(url, coverage != nil) }
+            builtFileChanged()
+        }
+        return coverage
     }
 }
 extension AppModel {

@@ -483,6 +483,42 @@ import Testing
         #expect(rig.system.announcements.filter { $0 == badge }.count == 2)
     }
 
+    @Test func restoringAnOutputRearmsBuiltSpeechWithoutReparsingAnUnchangedBrokenFile() throws {
+        let f = try PreviewFixtureFonts()
+        let rig = try ShellRig()
+        var services = rig.services
+        let spy = CountingFontRenderer()
+        services.renderer = spy
+        let m = AppModel(services: services)
+        defer { m.prepareForTermination() }
+        m.edit { $0.add(f.a) }
+        let url = rig.temp.url.appendingPathComponent("Output.ttf")
+        let data = try Data(contentsOf: URL(fileURLWithPath: f.a.path))
+        try data.write(to: url, options: .atomic)
+        let badge = RecordedAnnouncement(message: PreviewText.builtBadgeAccessibilityLabel, priority: .medium)
+        m.builtFont = .init(url: url, displayName: "Built", spec: m.recipe.forgeSpec())
+        #expect(m.previewConfiguration.isBuilt)
+        #expect(rig.system.announcements.filter { $0 == badge }.count == 1)
+
+        try Data([0, 1, 2]).write(to: url, options: .atomic)
+        spy.resetCounts()
+        #expect(!m.previewConfiguration.isBuilt)
+        for _ in 0..<12 { _ = m.previewConfiguration }
+        #expect(spy.builtFontCalls == 1)
+        try data.write(to: url, options: .atomic)
+        #expect(m.previewConfiguration.isBuilt)
+        #expect(spy.builtFontCalls == 2)
+        #expect(rig.system.announcements.filter { $0 == badge }.count == 2)
+
+        try FileManager.default.removeItem(at: url)
+        #expect(!m.previewConfiguration.isBuilt)
+        try data.write(to: url, options: .atomic)
+        #expect(m.previewConfiguration.isBuilt)
+        m.recipe.setSampleText("abc")
+        _ = m.previewConfiguration
+        #expect(rig.system.announcements.filter { $0 == badge }.count == 3)
+    }
+
     @Test func builtPreviewIsNotAnnouncedWhenTheBuiltFontCannotBeShown() throws {
         let rig = try ShellRig()
         var services = rig.services

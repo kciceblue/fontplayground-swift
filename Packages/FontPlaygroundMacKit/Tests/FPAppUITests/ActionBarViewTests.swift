@@ -33,5 +33,19 @@ extension BuildFlowIntegration {
                 }
             }
         }
+        @Test func indeterminateProgressIndicatorRendersOffscreen() throws {
+            let view = AccessibleIndeterminateProgressBar(
+                accessibilityLabel: BuildText.savingStatus,
+                accessibilityValue: BuildText.progressInProgressAccessibilityValue)
+            let host = NSHostingView(rootView: view)
+            host.frame = NSRect(x: 0, y: 0, width: 240, height: 40)
+            let window = NSWindow(
+                contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            #expect(!window.isVisible && bitmap.pixelsWide > 0 && bitmap.pixelsHigh > 0)
+        }
     }
 }

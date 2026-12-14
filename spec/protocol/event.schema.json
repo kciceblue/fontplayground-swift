@@ -19,7 +19,7 @@
   ],
   "$defs": {
     "progress": {
-      "description": "Serial prepare names a material. Parallel prepare counts completed materials. Scan counts files.",
+      "description": "Forge fractions never decrease. Prepare (0.05 to 0.65) and finish (0.85 to below 0.95) may repeat. Serial prepare repeats the current zero-based material_index. Parallel prepare reports completed materials (0 <= done < total), including intermediate updates with unchanged done. Scan counts files.",
       "type": "object",
       "additionalProperties": false,
       "required": [ "protocol", "type", "stage", "fraction" ],

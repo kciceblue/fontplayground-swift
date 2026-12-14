@@ -16,7 +16,14 @@ import Observation
     public internal(set) var lastErrorDetail: String?
     public private(set) var nameFocusRequest = 0
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var runID = UUID()
+    private let savePublicationLock = NSLock()
+    @ObservationIgnored private var savePermit: AtomicFile.WritePermit?
+    @ObservationIgnored private var runID = UUID() {
+        willSet {
+            savePermit?.cancel()
+            savePermit = nil
+        }
+    }
     @ObservationIgnored private var outputURL: URL?
     @ObservationIgnored private var activity: ActivityToken?
     @ObservationIgnored private var pendingOperation = false
@@ -60,7 +67,7 @@ import Observation
         let bar = actionBarState(fresh: fresh, update: update)
         return .init(
             canSaveCopy: bar.saveCopyEnabled, canInstall: bar.primaryEnabled,
-            canShowInFinder: shownFile != nil,
+            canShowInFinder: state != .saving && shownFile != nil,
             canOpenInFontBook: state == .saved && fresh && (app?.services.system.isFontBookAvailable ?? false),
             canUninstall: installed != nil && !isBusy,
             installTitle: update ? BuildText.update : BuildText.install)
@@ -212,15 +219,50 @@ import Observation
             app.settings.update { $0.lastSaveDirectory = url.deletingLastPathComponent().path }
             if !self.isFresh { guard await self.forge(intent: .save(url), id: id) else { return } }
             guard self.current(id), let result = self.result else { return }
+            let sourceURL = result.url
+            let writeFile = app.services.writeFile
+            let permit = AtomicFile.WritePermit(publicationLock: self.savePublicationLock)
+            self.savePermit = permit
+            defer { if self.savePermit === permit { self.savePermit = nil } }
             self.enter(.saving)
             do {
-                try app.services.writeFile(Data(contentsOf: result.url), url)
-                self.savedURL = url; self.state = .saved; self.attention()
-                app.announcements.announce(
-                    BuildText.savedStatus(ShellText.shortPath(url.path, home: NSHomeDirectory())),
-                    priority: .medium, channel: .buildStatus)
-            } catch { self.fail(BuildText.saveError(error.localizedDescription)) }
+                try await Task.detached(priority: .userInitiated) {
+                    try permit.writeCopy(of: sourceURL) { try writeFile($0, url, permit) }
+                }.value
+                guard self.current(id) else { return }
+                self.didSave(url)
+            } catch {
+                guard self.current(id) else { return }
+                await permit.waitForCleanupIfNeeded()
+                guard self.current(id) else { return }
+                if case .failed(let failure) = permit.status {
+                    self.reportSaveFailure(failure)
+                } else if permit.isCancelled || error is CancellationError {
+                    self.state = .cancelled
+                    app.announcements.announce(BuildText.cancelled, priority: .medium, channel: .buildStatus)
+                } else {
+                    self.reportSaveFailure(error)
+                }
+            }
         }
+    }
+    private func reportSaveFailure(_ error: any Error) {
+        guard let failure = error as? AtomicFile.WriteAndCleanupError else {
+            fail(BuildText.saveError(error.localizedDescription))
+            return
+        }
+        let cleanup = BuildText.cleanupError(failure.cleanup.localizedDescription)
+        if failure.cause is CancellationError {
+            fail(cleanup)
+        } else {
+            fail(BuildText.saveError(failure.cause.localizedDescription), detail: cleanup)
+        }
+    }
+    private func didSave(_ url: URL) {
+        savedURL = url; state = .saved; attention()
+        app?.announcements.announce(
+            BuildText.savedStatus(ShellText.shortPath(url.path, home: NSHomeDirectory())),
+            priority: .medium, channel: .buildStatus)
     }
     func build() {
         guard mayStart else { return }
@@ -281,6 +323,7 @@ import Observation
                         let stage =
                             StageText.text(
                                 for: progress.stage, materialIndex: progress.materialIndex,
+                                done: progress.done, total: progress.total,
                                 materials: recipe.materials) ?? previous
                         state = .building(intent: intent, stage: stage, fraction: progress.fraction, stopping: false)
                         if stage != previous {
@@ -337,6 +380,7 @@ import Observation
     /// A conflict check or save panel can still be pending while the build
     /// state is idle. Invalidate its continuation before yielding to AppKit.
     func beginTermination() {
+        savePermit?.cancel()
         if isBusy {
             cancel()
         } else {
@@ -348,7 +392,8 @@ import Observation
     }
     public func cancelAndWait() async {
         guard let task else { return }
-        let id = runID, output = outputURL
+        let id = runID, output = outputURL, permit = savePermit
+        permit?.cancel()
         cancel(); Self.cancelOffMainThread(task)
         await withCheckedContinuation { continuation in
             let race = BuildWaitRace(continuation)
@@ -363,8 +408,18 @@ import Observation
         if current(id) {
             runID = UUID(); self.task = nil; pendingOperation = false
             if isBusy {
-                state = .cancelled
-                app?.announcements.announce(BuildText.cancelled, priority: .medium, channel: .buildStatus)
+                // A slow directory sync can outlast the deadline after the file is already visible.
+                switch permit?.status {
+                case .published(let path):
+                    didSave(URL(fileURLWithPath: path, isDirectory: false))
+                case .publishing:
+                    fail(BuildText.saveUnconfirmed)
+                case .failed(let error):
+                    reportSaveFailure(error)
+                default:
+                    state = .cancelled
+                    app?.announcements.announce(BuildText.cancelled, priority: .medium, channel: .buildStatus)
+                }
             }
             if let output, let app { BuildOutputs.delete(output, builds: app.services.paths.builds) }
             outputURL = nil; endActivity()
@@ -389,6 +444,9 @@ import Observation
         }
     }
     public func showInFinder() {
+        // During a save the previous result is still recorded. A missing-file notice for it
+        // would mask the new save's eventual success or error.
+        guard state != .saving else { return }
         guard let file = shownFile, FileManager.default.fileExists(atPath: file.path) else {
             notice = BuildText.fileGone
             app?.announcements.announce(
