@@ -57,6 +57,12 @@ struct PreviewTextEditor: NSViewRepresentable {
             textView: view, renderer: model.renderer, configuration: model.previewConfiguration,
             recordsHistory: coordinator.recordsHistory)
         view.pointSize = model.previewPointSize
+        view.syncPendingSample = { [weak coordinator] in
+            guard let coordinator, coordinator.syncedSampleTextRevision != coordinator.model.sampleTextRevision else {
+                return
+            }
+            coordinator.refresh()
+        }
         view.onZoom = { [weak model, weak view] size in
             model?.previewPointSize = size; view?.pointSize = size
         }
