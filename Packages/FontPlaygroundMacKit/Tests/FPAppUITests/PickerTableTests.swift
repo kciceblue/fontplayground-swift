@@ -45,6 +45,18 @@ import Testing
         #expect(field.stringValue == "a" && model.query == "a")
         #expect((rig.window.firstResponder as? NSTextView)?.delegate as AnyObject? === field)
     }
+    @Test func pendingSearchCannotRedirectADoubleClick() {
+        let rig = PickerTableRig(model: F.model("latin"))
+        defer { rig.cache.removeAll(); rig.window.close() }
+        var chosen: FaceRecord?
+        rig.model.onUse = { chosen = $0 }
+        rig.model.setTypedQuery("zeta")
+        rig.coordinator.handleDoubleClick(row: 1)
+        #expect(chosen == nil && rig.model.isOpen && rig.model.currentFace == F.z)
+        rig.coordinator.update()
+        rig.coordinator.handleDoubleClick(row: 1)
+        #expect(chosen == F.z)
+    }
     @Test func selectionScrollsAndPendingTableCallbacksUseTheDisplayedSnapshot() {
         let faces = (0..<40).map { F.make("Family \($0)") }
         let rig = PickerTableRig(model: F.model(catalog: faces))
@@ -201,8 +213,18 @@ import Testing
         let cellBefore = try #require(
             rig.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? FontRowCellView)
         #expect(!cellBefore.drewInOwnFace)
-        try await pickerEventually { rig.cache.font(for: F.l, size: 18) != nil }
-        await Task.yield()
+        let invalidate = rig.cache.onFontsReady
+        var invalidated = false
+        rig.cache.onFontsReady = { keys in
+            if keys.contains(F.l.key) {
+                cellBefore.needsDisplay = false
+                invalidate(keys)
+                invalidated = cellBefore.needsDisplay
+            } else {
+                invalidate(keys)
+            }
+        }
+        try await pickerEventually { invalidated && rig.cache.font(for: F.l, size: 18) != nil }
         #expect(rig.table.partialReloadCount == 0)
         let cellAfter = try #require(
             rig.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? FontRowCellView)
@@ -241,6 +263,14 @@ import Testing
         let cell = try #require(
             secondRig.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? FontRowCellView)
         #expect(cell.drewInOwnFace)
+
+        app.cancelPicker()
+        app.receiveSnapshot(ShellSnapshot.make(faces: [F.z], facesRevision: 1))
+        #expect(app.rowFontCache.cachedCount == 0)
+        app.receiveSnapshot(ShellSnapshot.make(faces: F.catalog, facesRevision: 2))
+        #expect(app.rowFontCache.font(for: F.l, size: 18) == nil)
+        try await pickerEventually { app.rowFontCache.font(for: F.l, size: 18) != nil }
+        #expect(renderer.count > loadsAfterFirstOpen)
 
         // Starting a catalog rescan clears the hoisted cache.
         var scanning = CatalogStatus()

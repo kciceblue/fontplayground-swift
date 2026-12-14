@@ -80,6 +80,8 @@ private struct MissingNoteCacheKey: Equatable {
         didSet {
             if !applyingSnapshotFaces { appliedFacesRevision = 0 }
             if oldValue != catalogFaces {
+                // Installs and removals can replace a face at the same key without starting a scan.
+                rowFontCache.removeAll()
                 faceCatalog = FaceCatalog(catalogFaces)
                 faceCatalogBuildCount += 1
             }

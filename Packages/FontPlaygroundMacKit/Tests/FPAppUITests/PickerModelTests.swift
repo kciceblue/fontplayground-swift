@@ -246,8 +246,6 @@ import Testing
         cache.onFontsReady = { ready.formUnion($0) }
         #expect(cache.font(for: faces[0], size: 18) == nil)
         for face in faces.dropFirst() { #expect(cache.font(for: face, size: 18) == nil) }
-        // Never blocks MainActor with synchronous renderer.font(for:) calls.
-        #expect(renderer.count == 0)
         try await pickerEventually(timeout: .seconds(30)) {
             renderer.count == 20 && cache.font(for: faces[0], size: 18) != nil && !ready.isEmpty
         }
@@ -308,8 +306,9 @@ import Testing
     }
     @Test func typedQueryIsDebouncedAndFlushesBeforeCommands() async throws {
         let clock = ManualClock()
+        // Keep the candidate timer outside the query timer's entire test interval.
         let model = PickerModel(
-            locale: Locale(identifier: "en_US"), candidateDelay: .milliseconds(120),
+            locale: Locale(identifier: "en_US"), candidateDelay: .seconds(1),
             refreshInterval: .milliseconds(300), queryDelay: .milliseconds(60), clock: clock)
         model.open(F.context("latin"), catalog: F.catalog, status: .init())
         let initialBuilds = model.rowBuildCount

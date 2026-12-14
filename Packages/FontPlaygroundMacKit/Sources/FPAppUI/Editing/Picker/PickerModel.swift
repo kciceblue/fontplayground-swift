@@ -65,7 +65,7 @@ import os
     @ObservationIgnored private var prepared: PickerRows.Prepared?
     private var wish: PickerRow.ID?
     private var opening = false
-    @ObservationIgnored private var appliedQuery = ""
+    private var appliedQuery = ""
     @ObservationIgnored private var deferringQuery = false
     @ObservationIgnored private var queryTask: Task<Void, Never>?
     @ObservationIgnored private var candidateTask: Task<Void, Never>?
@@ -220,7 +220,7 @@ import os
         guard appliedQuery != text else { return }
         queryTask = Task { [weak self, queryDelay, clock] in
             do { try await clock.sleep(for: queryDelay) } catch { return }
-            guard let self, self.isOpen else { return }
+            guard !Task.isCancelled, let self, self.isOpen else { return }
             self.flushPendingQuery()
         }
     }
@@ -323,7 +323,7 @@ import os
         guard isOpen else { return }
         candidateTask = Task { [weak self, candidateDelay, clock] in
             do { try await clock.sleep(for: candidateDelay) } catch { return }
-            guard let self, self.isOpen else { return }
+            guard !Task.isCancelled, let self, self.isOpen else { return }
             self.onCandidate(self.currentFace)
         }
     }

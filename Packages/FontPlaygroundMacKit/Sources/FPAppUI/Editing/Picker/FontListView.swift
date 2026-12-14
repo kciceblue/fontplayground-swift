@@ -143,10 +143,12 @@ struct FontListView: NSViewRepresentable {
         }
         @objc private func doubleClick() { handleDoubleClick(row: table.clickedRow) }
         func handleDoubleClick(row: Int) {
-            guard previousRows.indices.contains(row), previousRows[row].isSelectable,
-                model.rows.contains(where: { $0.id == previousRows[row].id && $0.isSelectable })
-            else { return }
-            model.select(previousRows[row].id); model.choose()
+            guard previousRows.indices.contains(row), previousRows[row].isSelectable else { return }
+            let clicked = previousRows[row]
+            model.flushPendingQuery()
+            guard model.rows.contains(clicked) else { return }
+            model.select(clicked.id)
+            model.choose()
         }
         private func prefetch() {
             let visibleRect = table.visibleRect

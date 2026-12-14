@@ -222,7 +222,7 @@ import os
     func removeAll() {
         generation &+= 1
         for task in workerTasks.values { task.cancel() }
-        workerTasks.removeAll()
+        // Cancelled loads still occupy a worker slot until the renderer returns.
         notifyTask?.cancel()
         notifyTask = nil
         entries = [:]
