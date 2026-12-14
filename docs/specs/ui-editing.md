@@ -613,7 +613,7 @@ Table configuration:
 - For tests, the cell records `private(set) var drewInOwnFace: Bool` in every `draw(_:)`: true when the sample line was drawn with the face's own `CTFont`.
 - Group row cell: the header text (`.headline`-sized system font, secondary), baseline 6 pt above the bottom. Truncate in the middle to preserve the filtered count and show the complete header in the tooltip.
 
-**Fonts for rows.** `AppModel` retains one main-actor `RowFontCache` across picker sessions. A scan start or changed catalog clears it and discards late completions. Cache keys include the face key, point size, file revision and rendering metadata so a delayed row cannot populate a replacement's entry. The 512-entry cache evicts the least recently used font. A failed request logs once and keeps the placeholder until invalidation.
+**Fonts for rows.** `AppModel` retains one main-actor `RowFontCache` across picker sessions. Closing the picker drops queued rows and keeps completed fonts. A scan start or changed catalog clears it and discards late completions. Cache keys include the byte-exact path, face index, point size, file revision and rendering metadata so a delayed row cannot populate a replacement's entry. The 512-entry cache evicts the least recently used font. A failed request logs once and keeps the placeholder until invalidation.
 
 - `font(for:size:)` returns a hit immediately. On a miss it queues a request and returns nil. Up to four detached workers load through `FontRendering`. No font creation runs synchronously in a cell.
 - `updateViewport(visible:margin:sizes:)` replaces pending requests on scroll or reload. Prioritize visible samples, then other visible requests, then nearby rows. Keep at most 128 pending requests.

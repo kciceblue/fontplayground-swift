@@ -92,7 +92,9 @@ final class PickerTestRenderer: FontRendering, @unchecked Sendable {
             keys.append(request.face.key)
         }
         if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-        if request.face.path == failurePath { throw RenderError.fileMissing(path: request.face.path) }
+        if let failurePath, request.face.path.utf8.elementsEqual(failurePath.utf8) {
+            throw RenderError.fileMissing(path: request.face.path)
+        }
         return RenderedFont(
             ctFont: CTFontCreateUIFontForLanguage(.system, request.pointSize, nil)!,
             fileURL: URL(fileURLWithPath: request.face.path), postscriptName: "PickerSystem",

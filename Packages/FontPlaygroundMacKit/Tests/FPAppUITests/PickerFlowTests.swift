@@ -66,6 +66,33 @@ import Testing
         #expect(replacing.recipe.materials.map(\.face.family) == ["Latin Sans", "Han Sans"])
         #expect(replacing.recipe.pins[.hangul] == replacing.catalogFaces[1].key)
     }
+    @Test func typingClearsTheOldTrialUntilTheNewCandidateSettles() async throws {
+        let temp = try ShellTempDirectory(), app = model(temp)
+        app.openPicker(.init(languageID: "latin"))
+        defer { app.cancelPicker() }
+        app.picker.query = "Latin Sans"
+        try await pickerEventually { app.trial?.banner.contains("Latin Sans") == true }
+        app.picker.setTypedQuery("Han Sans")
+        #expect(app.trial == nil && !app.picker.isUseEnabled)
+        try await pickerEventually { app.trial?.banner.contains("Han Sans") == true }
+        #expect(app.picker.isUseEnabled)
+    }
+    @Test(arguments: [true, false])
+    func closingPickerDropsQueuedRowsAndKeepsCompletedFonts(build: Bool) async throws {
+        let temp = try ShellTempDirectory(), app = model(temp)
+        app.openPicker(.init(languageID: "latin"))
+        let cache = app.rowFontCache
+        defer { cache.removeAll() }
+        _ = cache.font(for: F.l, size: 18)
+        try await pickerEventually { cache.isIdle }
+        let faces = (0..<12).map { F.make("Queued \($0)") }
+        cache.updateViewport(visible: Array(faces.prefix(6)), margin: Array(faces.suffix(6)), sizes: [18])
+        #expect(cache.pendingCount > 0)
+        if build { app.isBuilding = true } else { app.cancelPicker() }
+        #expect(cache.pendingCount == 0)
+        try await pickerEventually { cache.isIdle }
+        #expect(cache.cachedCount <= 5 && cache.font(for: F.l, size: 18) != nil)
+    }
     @Test func buildingClosesAndBlocksThePicker() async throws {
         let temp = try ShellTempDirectory(), app = model(temp)
         app.openPicker(.init(languageID: "latin"))

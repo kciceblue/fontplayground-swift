@@ -56,7 +56,7 @@ extension AppModel {
         picker.onCancel = { [weak self] in self?.cancelPicker() }
         picker.onQueryPending = { [weak self] in
             self?.announcements.cancel(.pickerFilter)
-            self?.announcements.cancel(.trialBanner)
+            self?.trial = nil
         }
         picker.onFilterStatusChanged = { [weak self] in
             // Resolved on delivery: a scan or close in the meantime drops it, and each settled search speaks.
@@ -72,6 +72,7 @@ extension AppModel {
         picker.onClosed = { [weak self] in
             // Forget, not only drop: a picker opened again speaks its banner and scan status afresh.
             guard let self else { return }
+            self.rowFontCache.clearViewport()
             self.announcements.clear(.pickerFilter)
             self.announcements.clear(.trialBanner)
             self.announcements.clear(.pickerScan)

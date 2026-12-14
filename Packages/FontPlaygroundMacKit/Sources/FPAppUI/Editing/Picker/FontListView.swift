@@ -46,7 +46,7 @@ struct FontListView: NSViewRepresentable {
                     MainActor.assumeIsolated { self?.prefetch() }
                 })
             cache.onFontsReady = { [weak self] keys in
-                guard let self, !keys.isEmpty else { return }
+                guard let self, self.model.isOpen, !keys.isEmpty else { return }
                 let visible = self.table.rows(in: self.table.visibleRect)
                 guard visible.location != NSNotFound else { return }
                 for index in visible.location..<min(self.previousRows.count, NSMaxRange(visible)) {
@@ -151,11 +151,12 @@ struct FontListView: NSViewRepresentable {
             model.choose()
         }
         private func prefetch() {
+            guard model.isOpen else { return }
             let visibleRect = table.visibleRect
             let visibleRange = table.rows(in: visibleRect)
             guard visibleRect.height > 0, visibleRange.length > 0, previousRows.indices.contains(visibleRange.location)
             else {
-                cache.updateViewport(visible: [], margin: [], sizes: [])
+                cache.clearViewport()
                 return
             }
             let visibleIndices = visibleRange.location..<min(previousRows.count, NSMaxRange(visibleRange))

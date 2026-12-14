@@ -5,8 +5,16 @@ import Foundation
 import os
 
 @MainActor final class RowFontCache {
+    // FaceKey accepts normalized aliases. A failed file lookup belongs only to the exact spelling tried.
+    private struct FileFace: Hashable, Sendable {
+        let key: FaceKey
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.key.index == rhs.key.index && lhs.key.path.utf8.elementsEqual(rhs.key.path.utf8)
+        }
+        func hash(into hasher: inout Hasher) { hasher.combine(key) }
+    }
     private struct Key: Hashable, Sendable {
-        let face: FaceKey
+        let face: FileFace
         let size: CGFloat
         let fileSize: Int
         let mtime: Double
@@ -17,7 +25,7 @@ import os
         // A throttled table can still request an old record during a rescan. Keep those loads
         // separate without hashing the entire coverage of a CJK face on every draw.
         init(face: FaceRecord, size: CGFloat) {
-            self.face = face.key
+            self.face = FileFace(key: face.key)
             self.size = size
             fileSize = face.size
             mtime = face.mtime
@@ -73,11 +81,14 @@ import os
         return nil
     }
 
-    func updateViewport(visible: [FaceRecord], margin: [FaceRecord], sizes: [CGFloat]) {
+    func clearViewport() {
         visiblePending.removeAll(keepingCapacity: true)
         marginPending.removeAll(keepingCapacity: true)
         queued.removeAll(keepingCapacity: true)
+    }
 
+    func updateViewport(visible: [FaceRecord], margin: [FaceRecord], sizes: [CGFloat]) {
+        clearViewport()
         for size in sizes {
             for face in visible {
                 let key = Key(face: face, size: size)
@@ -186,7 +197,7 @@ import os
         case .loaded(let key, let rendered):
             inFlight.remove(key)
             entries.insert(rendered.ctFont, for: key)
-            readyFaces.insert(key.face)
+            readyFaces.insert(key.face.key)
             scheduleNotify()
         case .failed(let key, let face, let message):
             inFlight.remove(key)
@@ -230,9 +241,7 @@ import os
         notifyTask = nil
         entries.removeAll()
         failures = []
-        visiblePending = []
-        marginPending = []
-        queued = []
+        clearViewport()
         inFlight = []
         readyFaces = []
     }

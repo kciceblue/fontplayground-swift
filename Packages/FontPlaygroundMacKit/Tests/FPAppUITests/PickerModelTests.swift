@@ -333,6 +333,19 @@ import Testing
         try await pickerEventually { cache.isIdle }
         #expect(renderer.count == 2 && cache.cachedCount == 2)
     }
+    @Test func failedRowDoesNotHideANormalizedReplacement() async throws {
+        let old = F.make("Alias", path: "/picker/Caf\u{e9}.ttf")
+        let new = F.make("Alias", path: "/picker/Cafe\u{301}.ttf")
+        #expect(old.key == new.key && old != new)
+        let renderer = PickerTestRenderer(failurePath: old.path)
+        let cache = RowFontCache(renderer: renderer)
+        defer { cache.removeAll() }
+        #expect(cache.font(for: old, size: 18) == nil)
+        try await pickerEventually { cache.isIdle }
+        #expect(cache.font(for: new, size: 18) == nil)
+        try await pickerEventually { cache.isIdle }
+        #expect(cache.font(for: new, size: 18) != nil && renderer.count == 2)
+    }
     @Test func pendingQueryPausesUseAndFeedbackUntilRestored() async throws {
         let clock = ManualClock()
         let model = PickerModel(clock: clock)
