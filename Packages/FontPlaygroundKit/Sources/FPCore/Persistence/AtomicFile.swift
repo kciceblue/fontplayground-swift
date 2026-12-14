@@ -8,13 +8,28 @@ public enum AtomicFile {
         private let stateLock = NSLock()
         private enum State { case pending, cancelled, publishing }
         private var state = State.pending
+        private var temporary: String?
 
         public init(publicationLock: NSLock = NSLock()) { self.publicationLock = publicationLock }
 
         /// Never wait for disk I/O on the caller. An already claimed rename is irreversible.
         public func cancel() {
-            stateLock.withLock {
-                if state == .pending { state = .cancelled }
+            let staged = stateLock.withLock { () -> String? in
+                guard state == .pending else { return nil }
+                state = .cancelled
+                return temporary
+            }
+            // A save can be stuck in write or fsync past the quit deadline. Unlink its staging
+            // file independently. The open descriptor remains valid until the writer closes it.
+            if let staged {
+                DispatchQueue.global(qos: .userInitiated).async { _ = unlink(staged) }
+            }
+        }
+
+        fileprivate func track(_ path: String) throws {
+            try stateLock.withLock {
+                guard state == .pending, temporary == nil else { throw CancellationError() }
+                temporary = path
             }
         }
 
@@ -32,13 +47,15 @@ public enum AtomicFile {
     }
 
     public static func write(_ data: Data, to path: String, permit: WritePermit? = nil) throws {
+        if permit?.isCancelled == true { throw CancellationError() }
         let destination = URL(fileURLWithPath: path)
         let parent = destination.deletingLastPathComponent()
         let temporary = parent.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
         let files = FileManager.default
         try files.createDirectory(at: parent, withIntermediateDirectories: true)
         guard files.createFile(atPath: temporary.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
-        defer { try? files.removeItem(at: temporary) }
+        defer { _ = unlink(temporary.path) }
+        try permit?.track(temporary.path)
         let handle = try FileHandle(forWritingTo: temporary)
         do {
             try handle.write(contentsOf: data)

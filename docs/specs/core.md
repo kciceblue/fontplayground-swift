@@ -1254,9 +1254,11 @@ public enum AtomicFile {
     /// Writes `data` to `path` atomically: temporary file ".<name>.<UUID>.tmp" in the same folder, write, fsync
     /// (FileHandle.synchronize()), close, then POSIX rename(2) over the destination. On any failure the temporary
     /// file is removed and the destination is untouched. Missing parent folders are created first.
-    public static func write(_ data: Data, to path: String) throws
+    public static func write(_ data: Data, to path: String, permit: WritePermit? = nil) throws
 }
 ```
+
+Save a Copy passes a single-use `AtomicFile.WritePermit`. Cancelling a pending permit prevents rename and schedules removal of the staged file on a separate queue, even if the writer is blocked in a disk operation. The writer also cleans up on return. Background writers for that controller share a lock around publication. Once a writer claims the rename it can finish, and any later save publishes after it. Other clients use the default nil permit.
 
 `rename` comes from the C library that `import Foundation` re-exports on Darwin and Linux. If a Linux toolchain does not expose it, this one file may add the AGENTS-rule-2 guard `#if canImport(Glibc) import Glibc #elseif canImport(Darwin) import Darwin #endif`, and the PR lists that as a spec deviation. Other WPs (WP-401 cache, WP-403 manifest) may reuse `AtomicFile`.
 

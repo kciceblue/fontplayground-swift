@@ -38,6 +38,45 @@ struct AtomicFileTests {
             #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["new.ttf"])
         }
     }
+    @Test func cancellationUnlinksStagedDataWhileTheWriterIsStillBlocked() throws {
+        try withTemporaryDirectory { directory in
+            let path = directory.appendingPathComponent("Saved.ttf")
+            let original = Data("original".utf8)
+            let replacement = Data("replacement".utf8)
+            try AtomicFile.write(original, to: path.path)
+            let publication = NSLock()
+            let permit = AtomicFile.WritePermit(publicationLock: publication)
+            let writer = DispatchGroup()
+            let files = FileManager.default
+            // Keep the writer away from rename and its cleanup defer until cancellation has removed the file.
+            try publication.withLock {
+                DispatchQueue.global().async(group: writer) {
+                    #expect(throws: CancellationError.self) {
+                        try AtomicFile.write(replacement, to: path.path, permit: permit)
+                    }
+                }
+                let deadline = ContinuousClock.now + .seconds(5)
+                var staged: URL?
+                repeat {
+                    staged = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first {
+                        $0.pathExtension == "tmp" && (try? Data(contentsOf: $0)) == replacement
+                    }
+                    if staged == nil { Thread.sleep(forTimeInterval: 0.005) }
+                } while staged == nil && ContinuousClock.now < deadline
+                permit.cancel()
+                let temporary = try #require(staged)
+                let cleanupDeadline = ContinuousClock.now + .seconds(5)
+                while files.fileExists(atPath: temporary.path), ContinuousClock.now < cleanupDeadline {
+                    Thread.sleep(forTimeInterval: 0.005)
+                }
+                #expect(!files.fileExists(atPath: temporary.path))
+                #expect(writer.wait(timeout: .now()) == .timedOut)
+            }
+            #expect(writer.wait(timeout: .now() + 5) == .success)
+            #expect(try Data(contentsOf: path) == original)
+            #expect(try files.contentsOfDirectory(atPath: directory.path) == ["Saved.ttf"])
+        }
+    }
     @Test func createsMissingParentFolders() throws {
         try withTemporaryDirectory { directory in
             let path = directory.appendingPathComponent("one/two/recipe.fontrecipe")
