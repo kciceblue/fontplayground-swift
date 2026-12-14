@@ -154,7 +154,9 @@ def _ot_table_references_any(root: object, candidates: set[str]) -> bool:
 def _cmap_has_extra_codepoints_or_refs(font: TTFont, codepoints: set[int], candidates: set[str]) -> bool:
     for table in font["cmap"].tables:
         if table.format == 14:
-            for entries in table.uvsDict.values():
+            for selector, entries in table.uvsDict.items():
+                if selector not in codepoints:
+                    return True
                 for cp, glyph_name in entries:
                     if cp not in codepoints or (glyph_name is not None and glyph_name in candidates):
                         return True
@@ -173,10 +175,12 @@ def _prune_gdef_glyph_class_def(font: TTFont, drop: set[str]) -> None:
         return
     gdef_table = font["GDEF"].table
     glyph_class_def = getattr(gdef_table, "GlyphClassDef", None)
-    if glyph_class_def is not None and getattr(glyph_class_def, "classDefs", None):
-        for name in drop:
-            glyph_class_def.classDefs.pop(name, None)
-        if not glyph_class_def.classDefs:
+    if glyph_class_def is not None:
+        classes = getattr(glyph_class_def, "classDefs", None)
+        if classes:
+            for name in drop:
+                classes.pop(name, None)
+        if not classes:
             gdef_table.GlyphClassDef = None
     if not any(getattr(gdef_table, attr, None) is not None for attr in _GDEF_SUBTABLE_ATTRS):
         del font["GDEF"]
@@ -226,6 +230,7 @@ def prune_duplicate_notdefs(font: TTFont, codepoints) -> None:
     # classes must not suppress automatic mark classification.
     unencoded = set(order) - reachable
     if not unencoded:
+        _prune_gdef_glyph_class_def(font, unencoded)
         return
     _include_components(font, reachable)
     if not named_duplicates.isdisjoint(reachable):

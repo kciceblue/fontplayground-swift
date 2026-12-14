@@ -1200,3 +1200,25 @@ def test_lazy_gsub_preserves_unencoded_substitution_output(tmp_path: Path) -> No
         font.save(tmp_path / "pruned.ttf")
     with TTFont(tmp_path / "pruned.ttf") as font:
         assert font["GSUB"].table.LookupList.Lookup[0].SubTable[0].mapping == {"uni0061": "alt"}
+
+
+@pytest.mark.parametrize("unencoded", [False, True])
+def test_pruning_discards_an_already_empty_gdef_class(tmp_path: Path, unencoded: bool) -> None:
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+
+    order = [".notdef", "uni0061"]
+    if unencoded:
+        order.append("unused")
+    path = _build_custom_rect_font(
+        tmp_path / "empty-class.ttf",
+        "Empty Class",
+        dict.fromkeys(order, (50, 0, 150, 700)),
+        {ord("a"): "uni0061"},
+        dict.fromkeys(order, (200, 50)),
+    )
+    with TTFont(path) as font:
+        addOpenTypeFeaturesFromString(font, "table GDEF { GlyphClassDef [uni0061], [], [], []; } GDEF;")
+        font["GDEF"].table.GlyphClassDef.classDefs.clear()
+        M.prune_duplicate_notdefs(font, cps("a"))
+        assert "GDEF" not in font
+        assert font.getGlyphOrder() == order[:2]
