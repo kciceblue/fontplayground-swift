@@ -146,7 +146,7 @@ struct PreviewTextEditor: NSViewRepresentable {
                 isApplyingModelText = true
                 view.noteTextEdit()
                 undo.disableUndoRegistration()
-                let replace = {
+                let replace: () -> Void = {
                     view.textStorage?.replaceCharacters(
                         in: NSRange(location: 0, length: (view.string as NSString).length), with: modelText)
                 }

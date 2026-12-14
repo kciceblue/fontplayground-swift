@@ -30,7 +30,9 @@ public enum PreviewText {
     }
     public static func sampleSelectionLabel(_ text: String) -> String {
         // Derive the selection from the recipe so typing, undo and document loads stay in sync.
-        guard text.utf8.count <= maxSamplePresetUTF8Count else { return customText }
+        let bytes = text.utf8
+        let limit = maxSamplePresetUTF8Count + 1
+        if bytes.index(bytes.startIndex, offsetBy: limit, limitedBy: bytes.endIndex) != nil { return customText }
         Self.samplePresetScanObserver?()
         guard let preset = Samples.presets.first(where: { $0.text.utf8.elementsEqual(text.utf8) }) else {
             return customText
