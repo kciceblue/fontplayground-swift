@@ -120,6 +120,33 @@ struct AtomicFileTests {
             #expect(try Data(contentsOf: path) == Data("nested".utf8))
         }
     }
+    @Test func quitCannotMaskAnEarlierStagingFailure() throws {
+        try withTemporaryDirectory { directory in
+            let parent = directory.appendingPathComponent("parent-file")
+            try Data("keep".utf8).write(to: parent)
+            let target = parent.appendingPathComponent("copy.ttf").path
+            let permit = AtomicFile.WritePermit()
+            do {
+                try AtomicFile.write(Data(), to: target, permit: permit)
+                Issue.record("A file cannot contain a child")
+            } catch {
+                permit.cancel()
+                guard case .failed(let recorded) = permit.status else {
+                    Issue.record("Late cancellation hid the staging error")
+                    return
+                }
+                #expect((recorded as NSError).domain == (error as NSError).domain)
+                #expect((recorded as NSError).code == (error as NSError).code)
+            }
+            let cancelled = AtomicFile.WritePermit()
+            cancelled.cancel()
+            #expect(throws: CancellationError.self) {
+                try AtomicFile.write(Data(), to: target, permit: cancelled)
+            }
+            #expect(cancelled.isCancelled)
+            #expect(try Data(contentsOf: parent) == Data("keep".utf8))
+        }
+    }
     @Test func failureLeavesDestinationUntouched() throws {
         try withTemporaryDirectory { directory in
             let file = directory.appendingPathComponent("parent-file")

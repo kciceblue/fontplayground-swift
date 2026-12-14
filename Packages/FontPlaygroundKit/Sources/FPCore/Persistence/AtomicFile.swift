@@ -43,6 +43,13 @@ public enum AtomicFile {
             return false
         }
 
+        fileprivate func recordStagingFailure(_ error: any Error) {
+            stateLock.withLock {
+                guard case .pending = state else { return }
+                state = .failed(error)
+            }
+        }
+
         fileprivate func recordFailure(_ error: any Error) {
             stateLock.withLock { state = .failed(error) }
         }
@@ -93,9 +100,11 @@ public enum AtomicFile {
         let parent = destination.deletingLastPathComponent()
         let temporary = parent.appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
         let files = FileManager.default
-        try files.createDirectory(at: parent, withIntermediateDirectories: true)
-        guard files.createFile(atPath: temporary.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        var created = false
         do {
+            try files.createDirectory(at: parent, withIntermediateDirectories: true)
+            guard files.createFile(atPath: temporary.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+            created = true
             try permit?.track(temporary.path)
             try stage(data, at: temporary)
             // TOOLING-2: Foundation replaceItem differs across platforms. Same-folder POSIX rename is atomic.
@@ -110,7 +119,9 @@ public enum AtomicFile {
                 try publish()
             }
         } catch {
-            if let cleanupError = removeStagedFile(temporary.path) {
+            // Settle a disk error before cleanup or a late quit request can turn it into cancellation.
+            permit?.recordStagingFailure(error)
+            if created, let cleanupError = removeStagedFile(temporary.path) {
                 permit?.recordFailure(cleanupError)
                 throw cleanupError
             }
