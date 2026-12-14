@@ -237,6 +237,23 @@ import Testing
         #expect(m.recipe.sampleText == v.string && v.string == "external")
         #expect(v.undoManager?.canUndo == false)
     }
+    @Test(arguments: [false, true])
+    func documentBeforeFirstCommitDoesNotRequireAViewRefresh(matchesCommit: Bool) async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "a")
+        let e = PreviewTextEditor.makeEditor(model: m), v = e.textView
+        let undo = try #require(v.undoManager)
+        v.insertText("b", replacementRange: NSRange(location: 1, length: 0))
+        #expect(undo.canUndo)
+        v.setMarkedText(
+            "ha", selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: 2, length: 0))
+        let expected = matchesCommit ? "ab漢" : "external"
+        m.recipe.setSampleText(expected)
+        let revision = m.sampleTextRevision
+        v.insertText("漢", replacementRange: v.markedRange())
+        await shellEventually { e.coordinator.syncedSampleTextRevision == revision }
+        #expect(v.string == expected && m.recipe.sampleText == expected && !undo.canUndo)
+    }
     @Test func matchingCommittedTextStillStartsANewDocumentHistory() async throws {
         let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "a")
         let e = PreviewTextEditor.makeEditor(model: m), v = e.textView

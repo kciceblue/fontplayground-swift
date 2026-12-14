@@ -92,6 +92,7 @@ struct PreviewTextEditor: NSViewRepresentable {
             var firstCommit: (composition: UInt64, text: String)?
         }
         private var deferredSample: DeferredSample?
+        private var lastCommittedComposition: UInt64 = 0
         fileprivate var needsSampleSync: Bool {
             syncedSampleTextRevision != model.sampleTextRevision || deferredSample != nil
         }
@@ -136,6 +137,11 @@ struct PreviewTextEditor: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard !isApplyingModelText, let view = textView, !view.hasMarkedText() else { return }
             let text = view.string
+            if lastCommittedComposition != view.compositionID {
+                lastCommittedComposition = view.compositionID
+                // The first unmarked callback can beat SwiftUI's update for a newly loaded document.
+                if deferredSample == nil && needsSampleSync { deferredSample = pendingSample() }
+            }
             // Ignore repeated notifications for this IME commit only. A new edit (including a
             // preset chosen before the queued refresh) must supersede the deferred sample.
             if let pending = deferredSample {
