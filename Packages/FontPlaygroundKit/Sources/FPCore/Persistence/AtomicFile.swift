@@ -1,6 +1,12 @@
 import Foundation
 
 public enum AtomicFile {
+    public struct WriteAndCleanupError: LocalizedError {
+        public let cause: any Error
+        public let cleanup: POSIXError
+        public var errorDescription: String? { cause.localizedDescription }
+    }
+
     /// One permit per save. The controller shares a publication lock across its background
     /// writers so a rename already in progress cannot overtake a newer save after reset.
     public final class WritePermit: @unchecked Sendable {
@@ -41,6 +47,20 @@ public enum AtomicFile {
         public var isCancelled: Bool {
             if case .cancelled = status { return true }
             return false
+        }
+
+        /// Run both source reading and the injected writer on the same background task.
+        /// Record disk errors before control returns to a potentially busy main actor.
+        public func writeCopy(of source: URL, using write: (Data) throws -> Void) throws {
+            guard !isCancelled else { throw CancellationError() }
+            do {
+                let data = try Data(contentsOf: source)
+                guard !isCancelled else { throw CancellationError() }
+                try write(data)
+            } catch {
+                if !(error is CancellationError) { recordStagingFailure(error) }
+                throw error
+            }
         }
 
         fileprivate func recordStagingFailure(_ error: any Error) {
@@ -122,8 +142,13 @@ public enum AtomicFile {
             // Settle a disk error before cleanup or a late quit request can turn it into cancellation.
             permit?.recordStagingFailure(error)
             if created, let cleanupError = removeStagedFile(temporary.path) {
-                permit?.recordFailure(cleanupError)
-                throw cleanupError
+                if error is CancellationError {
+                    permit?.recordFailure(cleanupError)
+                    throw cleanupError
+                }
+                let failure = WriteAndCleanupError(cause: error, cleanup: cleanupError)
+                permit?.recordFailure(failure)
+                throw failure
             }
             throw error
         }

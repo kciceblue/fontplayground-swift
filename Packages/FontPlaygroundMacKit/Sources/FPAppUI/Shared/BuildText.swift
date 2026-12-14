@@ -136,6 +136,11 @@ public enum BuildText {
     public static func saveError(_ reason: String) -> String {
         String(localized: "Couldn't save the font: \(reason)", bundle: .module, comment: "build.saveError")
     }
+    public static func cleanupError(_ reason: String) -> String {
+        String(
+            localized: "The temporary file couldn't be removed. \(reason)", bundle: .module,
+            comment: "build.cleanupError")
+    }
     public static func removeError(_ reason: String) -> String {
         String(localized: "Couldn't remove the font: \(reason)", bundle: .module, comment: "build.removeError")
     }

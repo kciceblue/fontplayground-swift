@@ -227,25 +227,28 @@ import Observation
             self.enter(.saving)
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    guard !permit.isCancelled else { throw CancellationError() }
-                    let data = try Data(contentsOf: sourceURL)
-                    guard !permit.isCancelled else { throw CancellationError() }
-                    try writeFile(data, url, permit)
+                    try permit.writeCopy(of: sourceURL) { try writeFile($0, url, permit) }
                 }.value
                 guard self.current(id) else { return }
                 self.didSave(url)
             } catch {
                 guard self.current(id) else { return }
                 if case .failed(let failure) = permit.status {
-                    self.fail(BuildText.saveError(failure.localizedDescription))
+                    self.reportSaveFailure(failure)
                 } else if permit.isCancelled || error is CancellationError {
                     self.state = .cancelled
                     app.announcements.announce(BuildText.cancelled, priority: .medium, channel: .buildStatus)
                 } else {
-                    self.fail(BuildText.saveError(error.localizedDescription))
+                    self.reportSaveFailure(error)
                 }
             }
         }
+    }
+    private func reportSaveFailure(_ error: any Error) {
+        let cleanup = (error as? AtomicFile.WriteAndCleanupError).map {
+            BuildText.cleanupError($0.cleanup.localizedDescription)
+        }
+        fail(BuildText.saveError(error.localizedDescription), detail: cleanup)
     }
     private func didSave(_ url: URL) {
         savedURL = url; state = .saved; attention()
@@ -404,7 +407,7 @@ import Observation
                 case .publishing:
                     fail(BuildText.saveUnconfirmed)
                 case .failed(let error):
-                    fail(BuildText.saveError(error.localizedDescription))
+                    reportSaveFailure(error)
                 default:
                     state = .cancelled
                     app?.announcements.announce(BuildText.cancelled, priority: .medium, channel: .buildStatus)

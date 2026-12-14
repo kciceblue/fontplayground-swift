@@ -4481,6 +4481,24 @@
         }
       }
     },
+    "The temporary file couldn't be removed. %@": {
+      "comment": "build.cleanupError",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The temporary file couldn't be removed. %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法移除临时文件。%@"
+          }
+        }
+      }
+    },
     "Couldn't remove the font: %@": {
       "comment": "build.removeError",
       "generatesSymbol": false,

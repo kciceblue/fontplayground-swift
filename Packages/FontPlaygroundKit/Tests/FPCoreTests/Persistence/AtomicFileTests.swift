@@ -120,6 +120,58 @@ struct AtomicFileTests {
             #expect(try Data(contentsOf: path) == Data("nested".utf8))
         }
     }
+    @Test func quitCannotMaskAnEarlierReadFailure() throws {
+        try withTemporaryDirectory { directory in
+            let permit = AtomicFile.WritePermit()
+            let source = directory.appendingPathComponent("missing.ttf")
+            #expect(throws: (any Error).self) {
+                try permit.writeCopy(of: source) { _ in Issue.record("No source was read") }
+            }
+            permit.cancel()
+            guard case .failed(let error) = permit.status else {
+                Issue.record("Late cancellation hid the read failure")
+                return
+            }
+            #expect((error as NSError).code == NSFileReadNoSuchFileError)
+        }
+    }
+    @Test func failedPublicationAndCleanupRemainDistinct() throws {
+        try withTemporaryDirectory { directory in
+            let file = directory.appendingPathComponent("Saved.ttf")
+            let original = Data("original".utf8), replacement = Data("new".utf8)
+            try original.write(to: file)
+            let lock = NSLock(), writer = DispatchGroup()
+            let permit = AtomicFile.WritePermit(publicationLock: lock)
+            let files = FileManager.default
+            try lock.withLock {
+                DispatchQueue.global().async(group: writer) {
+                    #expect(throws: AtomicFile.WriteAndCleanupError.self) {
+                        try AtomicFile.write(replacement, to: file.path, permit: permit)
+                    }
+                }
+                let deadline = ContinuousClock.now + .seconds(5)
+                var staged: URL?
+                repeat {
+                    staged = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first {
+                        $0.pathExtension == "tmp" && (try? Data(contentsOf: $0)) == replacement
+                    }
+                    if staged == nil { Thread.sleep(forTimeInterval: 0.005) }
+                } while staged == nil && ContinuousClock.now < deadline
+                // A directory can neither replace an existing file nor be removed by unlink.
+                let temporary = try #require(staged)
+                try files.removeItem(at: temporary)
+                try files.createDirectory(at: temporary, withIntermediateDirectories: false)
+            }
+            #expect(writer.wait(timeout: .now() + 5) == .success)
+            guard case .failed(let error) = permit.status else {
+                Issue.record("The failed publication was lost")
+                return
+            }
+            let pair = try #require(error as? AtomicFile.WriteAndCleanupError)
+            #expect(pair.cause is POSIXError && pair.localizedDescription == pair.cause.localizedDescription)
+            #expect(try Data(contentsOf: file) == original)
+        }
+    }
     @Test func quitCannotMaskAnEarlierStagingFailure() throws {
         try withTemporaryDirectory { directory in
             let parent = directory.appendingPathComponent("parent-file")
