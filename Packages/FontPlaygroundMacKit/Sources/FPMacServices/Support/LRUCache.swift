@@ -1,5 +1,5 @@
 /// Callers serialize access. Weak backward links avoid retaining an evicted list.
-final class LRUCache<Key: Hashable, Value> {
+package final class LRUCache<Key: Hashable, Value> {
     private final class Node {
         let key: Key
         var value: Value
@@ -13,16 +13,21 @@ final class LRUCache<Key: Hashable, Value> {
     private var first: Node?
     private var last: Node?
 
-    init(capacity: Int) { self.capacity = max(0, capacity) }
+    package init(capacity: Int) { self.capacity = max(0, capacity) }
 
-    func value(for key: Key) -> Value? {
+    package var count: Int { nodes.count }
+
+    /// Checking prefetch eligibility must not promote an offscreen entry.
+    package func contains(_ key: Key) -> Bool { nodes[key] != nil }
+
+    package func value(for key: Key) -> Value? {
         guard let node = nodes[key] else { return nil }
         unlink(node)
         prepend(node)
         return node.value
     }
 
-    func insert(_ value: Value, for key: Key) {
+    package func insert(_ value: Value, for key: Key) {
         guard capacity > 0 else { return }
         if let existing = nodes[key] {
             existing.value = value
@@ -45,7 +50,7 @@ final class LRUCache<Key: Hashable, Value> {
         }
     }
 
-    func removeAll() { nodes.removeAll(); first = nil; last = nil }
+    package func removeAll() { nodes.removeAll(); first = nil; last = nil }
 
     private func unlink(_ node: Node) {
         if let previous = node.previous { previous.next = node.next } else { first = node.next }

@@ -150,9 +150,14 @@ struct PickerRowMetrics {
     ) {
         guard width > 0, !text.isEmpty else { return }
         let source = line(text, font: font)
-        // At 200% the reserved slot can be narrower than the truncation token.
-        guard let drawn = CTLineCreateTruncatedLine(source, Double(width), truncation, line("…", font: font)) else {
-            return
+        let drawn: CTLine
+        if CTLineGetTypographicBounds(source, nil, nil, nil) <= Double(width) {
+            drawn = source
+        } else {
+            // At 200% the reserved slot can be narrower than the truncation token.
+            guard let shorter = CTLineCreateTruncatedLine(source, Double(width), truncation, line("…", font: font))
+            else { return }
+            drawn = shorter
         }
         context.setFillColor(colour.cgColor); context.textPosition = CGPoint(x: x, y: baseline);
         CTLineDraw(drawn, context)

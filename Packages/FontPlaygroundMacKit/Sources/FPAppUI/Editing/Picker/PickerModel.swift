@@ -169,7 +169,14 @@ import os
         guard self.status != status else { return }
         let finished = applyStatus(status)
         guard isOpen, finished else { return }
-        refreshTask?.cancel(); refreshTask = nil; rebuild()
+        finishScan()
+    }
+    private func finishScan() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        cancelQueryDebounce()
+        appliedQuery = query
+        rebuild()
         onScanStatusChanged(statusText, .medium)
     }
     func catalogChanged(_ catalog: [FaceRecord], status: CatalogStatus) {
@@ -180,15 +187,18 @@ import os
         }
         let finished = applyStatus(status)
         guard isOpen else { return }
+        if finished {
+            finishScan()
+            return
+        }
         if !status.isScanning {
             refreshTask?.cancel(); refreshTask = nil; rebuild()
-            if finished { onScanStatusChanged(statusText, .medium) }
             return
         }
         guard facesChanged, refreshTask == nil else { return }
         refreshTask = Task { [weak self, refreshInterval, clock] in
             do { try await clock.sleep(for: refreshInterval) } catch { return }
-            guard let self, self.isOpen else { return }
+            guard !Task.isCancelled, let self, self.isOpen else { return }
             self.refreshTask = nil; self.rebuild()
         }
     }

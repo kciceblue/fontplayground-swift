@@ -65,6 +65,25 @@ import Testing
         #expect(clock.waiting.isEmpty && clock.cancelled == 2)
         clock.advance(by: .seconds(1)); #expect(count == 0)
     }
+    @Test(arguments: [true, false])
+    func finishingScanAnnouncesTheLatestSearch(catalogChanged: Bool) {
+        let model = F.model("latin")
+        defer { model.cancel() }
+        var scanning = model.status
+        scanning.isScanning = true
+        model.statusChanged(scanning)
+        model.query = "absent"
+        model.setTypedQuery("")
+        var announcements: [String] = []
+        model.onScanStatusChanged = { message, _ in announcements.append(message) }
+        if catalogChanged {
+            model.catalogChanged([F.l], status: .init())
+        } else {
+            model.statusChanged(.init())
+        }
+        #expect(model.currentFace == F.l && model.isUseEnabled)
+        #expect(!model.statusText.contains("absent") && announcements == [model.statusText])
+    }
     @Test func scanLifecycleTexts() {
         let model = PickerModel(locale: Locale(identifier: "en_US"))
         var status = CatalogStatus(); status.isScanning = true

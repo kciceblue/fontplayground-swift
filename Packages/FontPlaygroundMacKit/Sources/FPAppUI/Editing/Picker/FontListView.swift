@@ -152,9 +152,12 @@ struct FontListView: NSViewRepresentable {
         }
         private func prefetch() {
             let visibleRect = table.visibleRect
-            guard visibleRect.height > 0 else { return }
             let visibleRange = table.rows(in: visibleRect)
-            guard visibleRange.location != NSNotFound else { return }
+            guard visibleRect.height > 0, visibleRange.length > 0, previousRows.indices.contains(visibleRange.location)
+            else {
+                cache.updateViewport(visible: [], margin: [], sizes: [])
+                return
+            }
             let visibleIndices = visibleRange.location..<min(previousRows.count, NSMaxRange(visibleRange))
             let visibleFaces = visibleIndices.compactMap { previousRows[$0].familyRow?.face }
 

@@ -205,6 +205,16 @@ import Testing
         #expect(header.accessibilityLabel() == "All Latin fonts, 2")
         #expect(PickerText.searchAccessibilityLabel == "Search fonts")
     }
+    @Test func filteringToAnEmptyViewportDropsQueuedFonts() {
+        let faces = (0..<30).map { F.make("Family \($0)") }
+        let rig = PickerTableRig(model: F.model(catalog: faces), renderer: PickerTestRenderer(delay: 0.01))
+        defer { rig.cache.removeAll(); rig.window.close() }
+        rig.draw()
+        #expect(rig.cache.pendingCount > 0)
+        rig.model.query = "absent"
+        rig.coordinator.update()
+        #expect(rig.cache.pendingCount == 0)
+    }
     @Test func fontsReadyRedrawsVisibleCellsWithoutPartialTableReload() async throws {
         let renderer = PickerTestRenderer(delay: 0.03)
         let rig = PickerTableRig(model: F.model("latin"), renderer: renderer)

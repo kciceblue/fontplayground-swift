@@ -30,20 +30,15 @@ import os
         let key: Key
         let face: FaceRecord
     }
-    private struct Entry {
-        let font: CTFont
-        var used: UInt64
-    }
     private enum LoadOutcome: Sendable {
         case loaded(Key, RenderedFont)
         case failed(Key, FaceRecord, String)
     }
 
     private let renderer: any FontRendering
-    private let capacity: Int
     private let maxConcurrentLoads: Int
     private let maxPending: Int
-    private var entries: [Key: Entry] = [:]
+    private let entries: LRUCache<Key, CTFont>
     private var failures: Set<Key> = []
     private var visiblePending: [Request] = []
     private var marginPending: [Request] = []
@@ -51,7 +46,6 @@ import os
     private var inFlight: Set<Key> = []
     private var workerTasks: [UUID: Task<Void, Never>] = [:]
     private var generation: UInt64 = 0
-    private var tick: UInt64 = 0
     private var readyFaces: Set<FaceKey> = []
     private var notifyTask: Task<Void, Never>?
     private nonisolated static let signposter = OSSignposter(
@@ -65,19 +59,14 @@ import os
         renderer: any FontRendering, capacity: Int = 512, maxConcurrentLoads: Int = 4, maxPending: Int = 128
     ) {
         self.renderer = renderer
-        self.capacity = max(1, capacity)
+        entries = LRUCache(capacity: max(1, capacity))
         self.maxConcurrentLoads = max(1, maxConcurrentLoads)
         self.maxPending = max(1, maxPending)
     }
 
     func font(for face: FaceRecord, size: CGFloat) -> CTFont? {
         let key = Key(face: face, size: size)
-        tick &+= 1
-        if var entry = entries[key] {
-            entry.used = tick
-            entries[key] = entry
-            return entry.font
-        }
+        if let font = entries.value(for: key) { return font }
         guard !failures.contains(key) else { return nil }
         enqueueVisible(Request(key: key, face: face))
         startWorkersIfNeeded()
@@ -92,7 +81,7 @@ import os
         for size in sizes {
             for face in visible {
                 let key = Key(face: face, size: size)
-                guard entries[key] == nil, !failures.contains(key), !inFlight.contains(key) else { continue }
+                guard !entries.contains(key), !failures.contains(key), !inFlight.contains(key) else { continue }
                 if queued.insert(key).inserted {
                     visiblePending.append(Request(key: key, face: face))
                 }
@@ -101,7 +90,7 @@ import os
         for size in sizes {
             for face in margin {
                 let key = Key(face: face, size: size)
-                guard entries[key] == nil, !failures.contains(key), !inFlight.contains(key) else { continue }
+                guard !entries.contains(key), !failures.contains(key), !inFlight.contains(key) else { continue }
                 if queued.insert(key).inserted {
                     marginPending.append(Request(key: key, face: face))
                 }
@@ -112,7 +101,7 @@ import os
     }
 
     private func enqueueVisible(_ request: Request) {
-        guard entries[request.key] == nil, !failures.contains(request.key), !inFlight.contains(request.key) else {
+        guard !entries.contains(request.key), !failures.contains(request.key), !inFlight.contains(request.key) else {
             return
         }
         if queued.contains(request.key) {
@@ -143,14 +132,14 @@ import os
         while !visiblePending.isEmpty {
             let request = visiblePending.removeFirst()
             queued.remove(request.key)
-            if entries[request.key] == nil, !failures.contains(request.key), !inFlight.contains(request.key) {
+            if !entries.contains(request.key), !failures.contains(request.key), !inFlight.contains(request.key) {
                 return request
             }
         }
         while !marginPending.isEmpty {
             let request = marginPending.removeFirst()
             queued.remove(request.key)
-            if entries[request.key] == nil, !failures.contains(request.key), !inFlight.contains(request.key) {
+            if !entries.contains(request.key), !failures.contains(request.key), !inFlight.contains(request.key) {
                 return request
             }
         }
@@ -178,7 +167,7 @@ import os
     }
 
     private nonisolated static func loadFont(_ request: Request, renderer: any FontRendering) -> LoadOutcome {
-        let interval = signposter.beginInterval("RowFonts")
+        let interval = signposter.beginInterval("RowFonts", id: signposter.makeSignpostID())
         defer { signposter.endInterval("RowFonts", interval) }
         do {
             let rendered = try renderer.font(for: .init(face: request.face, pointSize: request.key.size))
@@ -196,11 +185,7 @@ import os
         switch outcome {
         case .loaded(let key, let rendered):
             inFlight.remove(key)
-            tick &+= 1
-            entries[key] = Entry(font: rendered.ctFont, used: tick)
-            if entries.count > capacity, let oldest = entries.min(by: { $0.value.used < $1.value.used })?.key {
-                entries.removeValue(forKey: oldest)
-            }
+            entries.insert(rendered.ctFont, for: key)
             readyFaces.insert(key.face)
             scheduleNotify()
         case .failed(let key, let face, let message):
@@ -243,7 +228,7 @@ import os
         // Cancelled loads still occupy a worker slot until the renderer returns.
         notifyTask?.cancel()
         notifyTask = nil
-        entries = [:]
+        entries.removeAll()
         failures = []
         visiblePending = []
         marginPending = []
