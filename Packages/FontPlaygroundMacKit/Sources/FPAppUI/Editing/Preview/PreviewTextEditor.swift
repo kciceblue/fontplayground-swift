@@ -58,11 +58,10 @@ struct PreviewTextEditor: NSViewRepresentable {
             recordsHistory: coordinator.recordsHistory)
         view.pointSize = model.previewPointSize
         view.syncPendingSample = { [weak coordinator] in
-            guard let coordinator, coordinator.syncedSampleTextRevision != coordinator.model.sampleTextRevision else {
-                return
-            }
+            guard let coordinator, coordinator.needsSampleSync else { return }
             coordinator.refresh()
         }
+        view.deferPreset = { [weak coordinator] in coordinator?.deferPreset() }
         view.onZoom = { [weak model, weak view] size in
             model?.previewPointSize = size; view?.pointSize = size
         }
@@ -81,7 +80,13 @@ struct PreviewTextEditor: NSViewRepresentable {
         var styler: PreviewStyler!
         private let undo = UndoManager()
         private var isApplyingModelText = false
-        private var deferredSample: (revision: Int, firstCommit: String?)?
+        private var deferredSample: (revision: Int, firstCommit: String?, isPreset: Bool)?
+        fileprivate var needsSampleSync: Bool {
+            syncedSampleTextRevision != model.sampleTextRevision || deferredSample?.isPreset == true
+        }
+        fileprivate func deferPreset() {
+            deferredSample = (model.sampleTextRevision, nil, true)
+        }
         var syncedSampleTextRevision = 0
         var recordsHistory = false
         private(set) var recipeUpdates: [String] = []
@@ -117,7 +122,7 @@ struct PreviewTextEditor: NSViewRepresentable {
                     deferredSample = nil
                 } else {
                     // A document can change between SwiftUI updates, including during a second composition.
-                    deferredSample = (revision, text)
+                    deferredSample = (revision, text, pending.isPreset && pending.revision == revision)
                     Task { @MainActor [weak self] in
                         guard let self, self.deferredSample?.revision == revision,
                             self.textView?.hasMarkedText() == false
@@ -162,12 +167,13 @@ struct PreviewTextEditor: NSViewRepresentable {
             let nextConfiguration = model.previewConfiguration
             let configurationChanged = styler.configuration != nextConfiguration
             var pendingModelText: String?
-            let needsSync = syncedSampleTextRevision != model.sampleTextRevision
+            let needsSync = needsSampleSync
+            let isPreset = deferredSample?.isPreset == true && deferredSample?.revision == model.sampleTextRevision
             if needsSync && view.hasMarkedText() {
                 // A second composition can start before the first commit's queued refresh runs.
                 // Only a newer external sample should replace the first commit snapshot.
                 if deferredSample?.revision != model.sampleTextRevision {
-                    deferredSample = (model.sampleTextRevision, nil)
+                    deferredSample = (model.sampleTextRevision, nil, false)
                 }
             } else {
                 deferredSample = nil
@@ -183,18 +189,32 @@ struct PreviewTextEditor: NSViewRepresentable {
             if let modelText = pendingModelText {
                 isApplyingModelText = true
                 view.noteTextEdit()
-                undo.disableUndoRegistration()
+                if isPreset {
+                    // An IME commit and this queued edit can share a run-loop turn. Finish the
+                    // automatic group so one Undo restores the commit without undoing it too.
+                    if undo.groupsByEvent, undo.groupingLevel == 1, !undo.isUndoing, !undo.isRedoing {
+                        undo.endUndoGrouping()
+                    }
+                } else {
+                    undo.disableUndoRegistration()
+                }
                 let replace: () -> Void = {
-                    view.textStorage?.replaceCharacters(
-                        in: NSRange(location: 0, length: (view.string as NSString).length), with: modelText)
+                    if isPreset {
+                        view.replaceSampleUndoably(with: modelText)
+                    } else {
+                        view.textStorage?.replaceCharacters(
+                            in: NSRange(location: 0, length: (view.string as NSString).length), with: modelText)
+                    }
                 }
                 if configurationChanged {
                     styler.apply(nextConfiguration, replacingText: replace)
                 } else {
                     replace()
                 }
-                undo.enableUndoRegistration()
-                undo.removeAllActions()
+                if !isPreset {
+                    undo.enableUndoRegistration()
+                    undo.removeAllActions()
+                }
                 isApplyingModelText = false
                 needsCaretUpdate = true
             } else if configurationChanged {

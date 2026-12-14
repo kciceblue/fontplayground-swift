@@ -8,7 +8,8 @@ extension AppModel {
         guard let sample = Samples.presets.first(where: { $0.id == id }) else { return }
         if !previewController.replaceAllUndoably(with: sample.text) {
             recipe.setSampleText(sample.text)
-            previewController.textView?.syncPendingSample()
+            // The editor may still contain marked text, even if this is already the selected preset.
+            previewController.textView?.deferPreset()
         }
     }
     public func focusPreview() { previewController.focus() }
