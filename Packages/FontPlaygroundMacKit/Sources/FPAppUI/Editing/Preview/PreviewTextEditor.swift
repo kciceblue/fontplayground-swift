@@ -89,7 +89,7 @@ struct PreviewTextEditor: NSViewRepresentable {
             var revision: Int
             var document: String?
             var presets: [String] = []
-            var firstCommit: String?
+            var firstCommit: (composition: UInt64, text: String)?
         }
         private var deferredSample: DeferredSample?
         fileprivate var needsSampleSync: Bool {
@@ -140,14 +140,14 @@ struct PreviewTextEditor: NSViewRepresentable {
             // preset chosen before the queued refresh) must supersede the deferred sample.
             if let pending = deferredSample {
                 let revision = model.sampleTextRevision
-                if pending.revision == revision, let first = pending.firstCommit,
-                    !text.utf8.elementsEqual(first.utf8)
+                if let first = pending.firstCommit, !text.utf8.elementsEqual(first.text.utf8),
+                    first.composition == view.compositionID || pending.revision == revision
                 {
                     deferredSample = nil
                 } else {
                     // A document can change between SwiftUI updates, including during a second composition.
                     deferredSample = pendingSample()
-                    deferredSample?.firstCommit = text
+                    deferredSample?.firstCommit = (view.compositionID, text)
                     Task { @MainActor [weak self] in
                         guard let self, self.deferredSample?.revision == revision,
                             self.textView?.hasMarkedText() == false
@@ -186,12 +186,6 @@ struct PreviewTextEditor: NSViewRepresentable {
                 view.scheduleAttributionAnnouncement(for: next)
             }
         }
-        private func finishEditGroup() {
-            // Several menu actions can settle in the same run-loop turn as the IME commit.
-            if undo.groupsByEvent, undo.groupingLevel == 1, !undo.isUndoing, !undo.isRedoing {
-                undo.endUndoGrouping()
-            }
-        }
         private func replace(_ pending: DeferredSample, in view: PreviewTextView) {
             if let document = pending.document {
                 undo.disableUndoRegistration()
@@ -200,11 +194,7 @@ struct PreviewTextEditor: NSViewRepresentable {
                 undo.enableUndoRegistration()
                 undo.removeAllActions()
             }
-            if !pending.presets.isEmpty { finishEditGroup() }
-            for preset in pending.presets {
-                view.replaceSampleUndoably(with: preset)
-                finishEditGroup()
-            }
+            for preset in pending.presets { view.replaceSampleUndoably(with: preset) }
         }
         private func sampleChange(for view: PreviewTextView) -> DeferredSample? {
             guard needsSampleSync else { return nil }
@@ -217,6 +207,8 @@ struct PreviewTextEditor: NSViewRepresentable {
             sampleTextSyncCount += 1
             syncedSampleTextRevision = pending.revision
             if let document = pending.document, view.string.utf8.elementsEqual(document.utf8) {
+                // The new document can happen to equal the IME commit. Its undo history is still new.
+                undo.removeAllActions()
                 pending.document = nil
             }
             return pending.document == nil && pending.presets.isEmpty ? nil : pending

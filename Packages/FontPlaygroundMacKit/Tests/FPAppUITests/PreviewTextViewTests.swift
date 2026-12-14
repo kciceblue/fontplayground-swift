@@ -237,6 +237,39 @@ import Testing
         #expect(m.recipe.sampleText == v.string && v.string == "external")
         #expect(v.undoManager?.canUndo == false)
     }
+    @Test func matchingCommittedTextStillStartsANewDocumentHistory() async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "a")
+        let e = PreviewTextEditor.makeEditor(model: m), v = e.textView
+        let undo = try #require(v.undoManager)
+        let preset = try #require(Samples.presets.first { $0.id == "korean" })
+        v.insertText("b", replacementRange: NSRange(location: 1, length: 0))
+        #expect(undo.canUndo)
+        v.setMarkedText(
+            "ha", selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: 2, length: 0))
+        m.recipe.setSampleText("ab漢")
+        m.applySample(id: preset.id)
+        v.insertText("漢", replacementRange: v.markedRange())
+        await shellEventually { v.string == preset.text }
+        undo.undo()
+        #expect(v.string == "ab漢" && m.recipe.sampleText == v.string && !undo.canUndo)
+    }
+    @Test func ordinaryEditAfterUnmarkWinsOverAnUnrenderedRevision() async throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab")
+        let e = PreviewTextEditor.makeEditor(model: m), v = e.textView
+        v.setMarkedText(
+            "h", selectedRange: NSRange(location: 1, length: 0),
+            replacementRange: NSRange(location: 2, length: 0))
+        m.recipe.setSampleText("external")
+        e.coordinator.refresh()
+        v.unmarkText()
+        m.recipe.setSampleText("newer")
+        let committed = v.string
+        v.insertText("c", replacementRange: NSRange(location: (committed as NSString).length, length: 0))
+        await Task.yield()
+        e.coordinator.refresh()
+        #expect(v.string == committed + "c" && m.recipe.sampleText == v.string)
+    }
     enum SampleArrival: CaseIterable, Sendable { case none, beforeRefresh, afterRefresh }
     @Test(arguments: SampleArrival.allCases)
     func consecutiveCompositionsRespectTheLatestSample(arrival: SampleArrival) async throws {
