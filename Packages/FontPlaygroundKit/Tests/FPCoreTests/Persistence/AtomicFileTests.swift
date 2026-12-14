@@ -52,8 +52,9 @@ struct AtomicFileTests {
             #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["new.ttf"])
         }
     }
-    @Test(arguments: [true, false])
-    func cancellationCleansUpStagedDataWhileTheWriterIsStillBlocked(blockCleanup: Bool) throws {
+    enum Removal: CaseIterable, Sendable { case succeeds, transientFailure, persistentFailure }
+    @Test(arguments: Removal.allCases)
+    func cancellationCleansUpStagedDataWhileTheWriterIsStillBlocked(removal: Removal) throws {
         try withTemporaryDirectory { directory in
             let path = directory.appendingPathComponent("Saved.ttf")
             let original = Data("original".utf8)
@@ -66,7 +67,7 @@ struct AtomicFileTests {
             // Block publication until the independent cancellation cleanup has run.
             try publication.withLock {
                 DispatchQueue.global().async(group: writer) {
-                    if blockCleanup {
+                    if removal == .persistentFailure {
                         #expect(throws: POSIXError.self) {
                             try AtomicFile.write(replacement, to: path.path, permit: permit)
                         }
@@ -85,7 +86,7 @@ struct AtomicFileTests {
                     if staged == nil { Thread.sleep(forTimeInterval: 0.005) }
                 } while staged == nil && ContinuousClock.now < deadline
                 let temporary = try #require(staged)
-                if blockCleanup {
+                if removal != .succeeds {
                     // Unlink must fail for a directory, even under a privileged test runner.
                     try files.removeItem(at: temporary)
                     try files.createDirectory(at: temporary, withIntermediateDirectories: false)
@@ -96,10 +97,14 @@ struct AtomicFileTests {
                     if case .failed = permit.status { break }
                     Thread.sleep(forTimeInterval: 0.005)
                 }
-                if blockCleanup {
+                if removal != .succeeds {
                     guard case .failed = permit.status else {
-                        Issue.record("Persistent cleanup failure was lost")
+                        Issue.record("The blocked cleanup was not reported")
                         return
+                    }
+                    if removal == .transientFailure {
+                        try files.removeItem(at: temporary)
+                        try replacement.write(to: temporary)
                     }
                 } else {
                     #expect(!files.fileExists(atPath: temporary.path))
@@ -108,8 +113,12 @@ struct AtomicFileTests {
             }
             #expect(writer.wait(timeout: .now() + 5) == .success)
             #expect(try Data(contentsOf: path) == original)
-            if !blockCleanup {
+            if removal != .persistentFailure {
                 #expect(try files.contentsOfDirectory(atPath: directory.path) == ["Saved.ttf"])
+                guard case .cancelled = permit.status else {
+                    Issue.record("Successful cleanup should restore the cancellation outcome")
+                    return
+                }
             }
         }
     }

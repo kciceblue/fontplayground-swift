@@ -16,23 +16,38 @@ public enum AtomicFile {
             case pending, cancelled, publishing, published(String), failed(any Error)
         }
         private var state = Status.pending
-        public var status: Status { stateLock.withLock { state } }
         private var temporary: String?
+        private var removed = false
+        private var cleanupError: POSIXError?
+        public var status: Status {
+            stateLock.withLock {
+                guard let cleanupError else { return state }
+                switch state {
+                case .cancelled: return .failed(cleanupError)
+                case .failed(let cause): return .failed(WriteAndCleanupError(cause: cause, cleanup: cleanupError))
+                default: return state
+                }
+            }
+        }
 
         public init(publicationLock: NSLock = NSLock()) { self.publicationLock = publicationLock }
 
         /// Never wait for disk I/O on the caller. An already claimed rename is irreversible.
         public func cancel() {
             let staged = stateLock.withLock { () -> String? in
-                guard case .pending = state else { return nil }
-                state = .cancelled
+                switch state {
+                case .pending: state = .cancelled
+                case .failed: break  // A failed writer can still be blocked closing its handle.
+                default: return nil
+                }
+                defer { temporary = nil }
                 return temporary
             }
             // A save can be stuck in write or fsync past the quit deadline. Unlink its staging
             // file independently. The open descriptor remains valid until the writer closes it.
             if let staged {
                 DispatchQueue.global(qos: .userInitiated).async {
-                    if let error = AtomicFile.removeStagedFile(staged) { self.recordFailure(error) }
+                    self.recordCleanup(AtomicFile.removeStagedFile(staged))
                 }
             }
         }
@@ -45,8 +60,23 @@ public enum AtomicFile {
         }
 
         public var isCancelled: Bool {
-            if case .cancelled = status { return true }
-            return false
+            stateLock.withLock {
+                if case .cancelled = state { return true }
+                return false
+            }
+        }
+
+        /// Cancellation and the writer can both unlink the same file. Once either succeeds
+        /// (including ENOENT), a late error from the other attempt is obsolete.
+        fileprivate func recordCleanup(_ error: POSIXError?) {
+            stateLock.withLock {
+                guard !removed else { return }
+                cleanupError = error
+                if error == nil {
+                    removed = true
+                    temporary = nil
+                }
+            }
         }
 
         /// Run both source reading and the injected writer on the same background task.
@@ -70,10 +100,6 @@ public enum AtomicFile {
             }
         }
 
-        fileprivate func recordFailure(_ error: any Error) {
-            stateLock.withLock { state = .failed(error) }
-        }
-
         fileprivate func commit(to path: String, _ renameFile: () throws -> Void) throws {
             try publicationLock.withLock {
                 try stateLock.withLock {
@@ -85,7 +111,7 @@ public enum AtomicFile {
                     // The destination is committed even if syncing its directory later stalls.
                     stateLock.withLock { state = .published(path) }
                 } catch {
-                    recordFailure(error)
+                    stateLock.withLock { state = .failed(error) }
                     throw error
                 }
             }
@@ -102,13 +128,14 @@ public enum AtomicFile {
         return error
     }
 
-    private static func stage(_ data: Data, at temporary: URL) throws {
+    private static func stage(_ data: Data, at temporary: URL, permit: WritePermit?) throws {
         let handle = try FileHandle(forWritingTo: temporary)
         do {
             try handle.write(contentsOf: data)
             try handle.synchronize()
             try handle.close()
         } catch {
+            permit?.recordStagingFailure(error)
             try? handle.close()
             throw error
         }
@@ -126,7 +153,7 @@ public enum AtomicFile {
             guard files.createFile(atPath: temporary.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
             created = true
             try permit?.track(temporary.path)
-            try stage(data, at: temporary)
+            try stage(data, at: temporary, permit: permit)
             // TOOLING-2: Foundation replaceItem differs across platforms. Same-folder POSIX rename is atomic.
             func publish() throws {
                 guard rename(temporary.path, destination.path) == 0 else {
@@ -141,14 +168,13 @@ public enum AtomicFile {
         } catch {
             // Settle a disk error before cleanup or a late quit request can turn it into cancellation.
             permit?.recordStagingFailure(error)
-            if created, let cleanupError = removeStagedFile(temporary.path) {
-                if error is CancellationError {
-                    permit?.recordFailure(cleanupError)
-                    throw cleanupError
+            if created {
+                let cleanupError = removeStagedFile(temporary.path)
+                permit?.recordCleanup(cleanupError)
+                if let cleanupError {
+                    if error is CancellationError { throw cleanupError }
+                    throw WriteAndCleanupError(cause: error, cleanup: cleanupError)
                 }
-                let failure = WriteAndCleanupError(cause: error, cleanup: cleanupError)
-                permit?.recordFailure(failure)
-                throw failure
             }
             throw error
         }
