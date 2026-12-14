@@ -76,10 +76,17 @@ import SwiftUI
                 statusText(state)
             }
             if let progress = state.progress {
-                AccessibleProgressBar(
-                    value: progress,
-                    accessibilityLabel: BuildText.progressAccessibilityLabel,
-                    accessibilityValue: BuildText.progressAccessibilityValue(progress))
+                switch progress {
+                case .determinate(let value):
+                    AccessibleProgressBar(
+                        value: value,
+                        accessibilityLabel: BuildText.progressAccessibilityLabel,
+                        accessibilityValue: BuildText.progressAccessibilityValue(value))
+                case .indeterminate:
+                    AccessibleIndeterminateProgressBar(
+                        accessibilityLabel: state.status,
+                        accessibilityValue: BuildText.progressInProgressAccessibilityValue)
+                }
             } else {
                 ForEach(Array(state.detailLines.enumerated()), id: \.offset) { _, line in
                     Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from fontTools.merge import Merger
@@ -431,10 +431,15 @@ def finish(
     fs_type: int,
     licence_description: str | None,
     notices: Mapping[int, Sequence[str]] | None = None,
+    progress: Callable[[float], None] | None = None,
 ) -> None:
     notices = notices or {}
     prune_duplicate_notdefs(font, codepoints)
+    if progress is not None:
+        progress(0.4)
     repair_bounds_and_maxp(font)
+    if progress is not None:
+        progress(0.75)
     set_names(font, *_spec_names(spec), stamp, notices)
     font["head"].fontRevision = font_revision(stamp)
     if licence_description is not None:
@@ -452,6 +457,8 @@ def finish(
     for tag in LEFTOVER_TABLES:
         if tag in font:
             del font[tag]
+    if progress is not None:
+        progress(1.0)
 
 
 def finalize_cmap(font: TTFont) -> tuple[int, int | None]:

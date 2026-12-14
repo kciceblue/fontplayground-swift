@@ -26,7 +26,7 @@ extension BuildFlowIntegration {
             #expect(r.bar.primaryTitle == "Installing…" && !r.bar.primaryEnabled)
             #expect(r.bar.status == "Building your font — starting…")
             r.engine.emitProgress(.prepare, 0.4, materialIndex: 1)
-            await shellEventually { r.bar.progress == 0.4 }
+            await shellEventually { r.bar.progress == .determinate(0.4) }
             #expect(r.bar.status == "Building your font — preparing Fixture B Bold…")
             #expect(r.bar.showsCancel && r.bar.cancelEnabled && !r.bar.showsSaveCopy && !r.bar.namesEditable)
             #expect(!r.model.edit { $0.setStyle("No", byUser: true) }); await r.build.cancelAndWait()
@@ -328,11 +328,171 @@ extension BuildFlowIntegration {
             #expect(clock.now - start < .seconds(3));
             #expect(!r.model.isBuilding && !FileManager.default.fileExists(atPath: url))
         }
+        @Test func parallelPrepareShowsCompletionCountsWithoutFloodingVoiceOver() async throws {
+            let r = try BuildTestRig(clock: ManualClock()); defer { r.cleanup() }
+            r.system.announcements.removeAll()
+            await r.startInstall()
+            r.engine.emitProgress(.prepare, 0.05, done: 0, total: 3)
+            await shellEventually { r.bar.progress == .determinate(0.05) }
+            #expect(r.bar.status == "Building your font — preparing fonts (0 of 3)…")
+            r.engine.emitProgress(.prepare, 0.18, done: 0, total: 3)
+            await shellEventually { r.bar.progress == .determinate(0.18) }
+            r.engine.emitProgress(.prepare, 0.35, done: 1, total: 3)
+            await shellEventually { r.bar.progress == .determinate(0.35) }
+            #expect(r.bar.status == "Building your font — preparing fonts (1 of 3)…")
+            let zeroCountStatus = BuildText.buildingStatus(
+                StageText.lowerFirst(BuildText.prepareProgress(done: 0, total: 3)))
+            let oneCountStatus = BuildText.buildingStatus(
+                StageText.lowerFirst(BuildText.prepareProgress(done: 1, total: 3)))
+            #expect(r.system.announcements.filter { $0.message == zeroCountStatus }.count == 1)
+            #expect(r.system.announcements.filter { $0.message == oneCountStatus }.count == 1)
+            await r.build.cancelAndWait()
+        }
+        @Test(arguments: [true, false])
+        func cancellingABlockedSaveLeavesTheDestinationAlone(quit: Bool) async throws {
+            let r = try BuildTestRig(); defer { r.cleanup() }
+            try await r.forge()
+            let gate = BlockingFileWriteGate()
+            defer { gate.release() }
+            r.writer.beforeWrite = { _ in gate.recordAndWait(isMainThread: Thread.isMainThread) }
+            let url = r.temp.url.appendingPathComponent("Existing.ttf")
+            let original = Data("keep me".utf8)
+            try AtomicFile.write(original, to: url.path)
+            r.panels.saveAnswers = [url]
+            r.build.saveCopy()
+            await shellEventually { gate.started }
+            if quit {
+                r.model.beginTermination()
+                gate.release()
+                await shellEventually { !r.build.isBusy }
+            } else {
+                // Resume the writer only once cancelAndWait has suspended the main actor.
+                Task { @MainActor in gate.release() }
+                await r.build.cancelAndWait()
+            }
+            #expect(r.build.state == .cancelled && r.build.savedURL == nil)
+            #expect(r.build.lastErrorDetail == nil)
+            #expect(try Data(contentsOf: url) == original)
+        }
+        @Test(arguments: [true, false])
+        func finderCannotMaskAnInProgressSaveWithAMissingPreviousCopy(failing: Bool) async throws {
+            let r = try BuildTestRig(); defer { r.cleanup() }
+            let previous = r.temp.url.appendingPathComponent("Previous.ttf")
+            try await r.save(previous)
+            try FileManager.default.removeItem(at: previous)
+            let gate = BlockingFileWriteGate()
+            defer { gate.release() }
+            r.writer.beforeWrite = { _ in gate.recordAndWait(isMainThread: Thread.isMainThread) }
+            if failing { r.writer.error = CocoaError(.fileWriteUnknown) }
+            let next = r.temp.url.appendingPathComponent("Next.ttf")
+            r.panels.saveAnswers = [next]
+            r.build.saveCopy()
+            await shellEventually { gate.started }
+            #expect(!r.build.commands.canShowInFinder)
+            r.build.showInFinder()
+            gate.release()
+            if failing {
+                await r.failed()
+                #expect(r.build.lastErrorDetail != nil)
+            } else {
+                await shellEventually { r.build.state == .saved && r.build.savedURL == next }
+                #expect(r.build.commands.canShowInFinder)
+            }
+            #expect(r.build.notice == nil && r.bar.status != BuildText.fileGone)
+        }
+        @Test func cancelledSaveWithFailedCleanupIdentifiesTheTemporaryFile() async throws {
+            let r = try BuildTestRig(); defer { r.cleanup() }
+            try await r.forge()
+            let removal = POSIXError(.EACCES)
+            r.writer.error = AtomicFile.WriteAndCleanupError(cause: CancellationError(), cleanup: removal)
+            let url = r.temp.url.appendingPathComponent("Blocked.ttf")
+            r.panels.saveAnswers = [url]
+            r.build.saveCopy()
+            await r.failed()
+            let message = BuildText.cleanupError(removal.localizedDescription)
+            #expect(r.build.state == .failed(message: message))
+            #expect(r.build.lastErrorDetail?.contains(message) == true)
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
+        @Test func quitAfterRenameReportsTheSavedCopyEvenWhenTheWriterIsBlocked() async throws {
+            let r = try BuildTestRig(); defer { r.cleanup() }
+            try await r.forge()
+            let gate = BlockingFileWriteGate()
+            defer { gate.release() }
+            r.writer.afterWrite = { gate.recordAndWait(isMainThread: Thread.isMainThread) }
+            let url = r.temp.url.appendingPathComponent("Committed.ttf")
+            r.panels.saveAnswers = [url]
+            r.build.saveCopy()
+            await shellEventually { gate.started }
+            #expect(r.build.state == .saving && FileManager.default.fileExists(atPath: url.path))
+            r.model.beginTermination()
+            await r.build.cancelAndWait()
+            #expect(r.build.state == .saved && r.build.savedURL == url)
+            #expect(r.build.lastErrorDetail == nil)
+            #expect(!r.system.announcements.contains { $0.message == BuildText.cancelled })
+        }
+        @Test func saveCopyRunsOffMainActorAndIgnoresStaleCompletionAfterReset() async throws {
+            let r = try BuildTestRig(); defer { r.cleanup() }
+            try await r.forge()
+            let gate = BlockingFileWriteGate()
+            r.writer.beforeWrite = { _ in
+                gate.recordAndWait(isMainThread: Thread.isMainThread)
+            }
+            let first = r.temp.url.appendingPathComponent("AsyncCopy.ttf")
+            r.panels.saveAnswers = [first]
+            r.build.saveCopy()
+            await shellEventually { gate.started }
+            #expect(r.build.state == .saving)
+            #expect(r.bar.progress == .indeterminate)
+            #expect(gate.wasMainThread == false)
+            gate.release()
+            await shellEventually { r.build.state == .saved && r.build.savedURL == first }
+            #expect(FileManager.default.fileExists(atPath: first.path))
+
+            // Resetting mid-save ignores the stale background completion.
+            let secondGate = BlockingFileWriteGate()
+            r.writer.beforeWrite = { _ in
+                secondGate.recordAndWait(isMainThread: Thread.isMainThread)
+            }
+            let second = r.temp.url.appendingPathComponent("StaleCopy.ttf")
+            r.panels.saveAnswers = [second]
+            r.build.saveCopy()
+            await shellEventually { secondGate.started }
+            #expect(r.build.state == .saving)
+            r.build.reset()
+            #expect(r.build.state == .idle && r.build.savedURL == nil)
+            let newer = Data("newer file".utf8)
+            try AtomicFile.write(newer, to: second.path)
+            secondGate.release()
+            // The writer releases its lock only after the guarded rename has returned.
+            await shellEventually { r.writer.count(second) == 1 }
+            #expect(try Data(contentsOf: second) == newer)
+            #expect(r.build.state == .idle && r.build.savedURL == nil)
+        }
     }
     private final class BuildOrderRecorder: @unchecked Sendable {
         private let lock = NSLock(); private var values: [Int] = []
         var counts: [Int] { lock.withLock { values } }
         func record(_ n: Int) { lock.withLock { values.append(n) } }
+    }
+    private final class BlockingFileWriteGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private let semaphore = DispatchSemaphore(value: 0)
+        private var didStart = false
+        private var mainThread: Bool?
+        var started: Bool { lock.withLock { didStart } }
+        var wasMainThread: Bool? { lock.withLock { mainThread } }
+        func recordAndWait(isMainThread: Bool) {
+            lock.withLock {
+                didStart = true
+                mainThread = isMainThread
+            }
+            guard !isMainThread else { return }
+            if semaphore.wait(timeout: .now() + 10) == .timedOut {
+                Issue.record("Timed out waiting for the save test to release the writer")
+            }
+        }
+        func release() { semaphore.signal() }
     }
 
 }

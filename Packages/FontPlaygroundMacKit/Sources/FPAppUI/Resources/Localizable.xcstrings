@@ -3581,6 +3581,42 @@
         }
       }
     },
+    "In progress": {
+      "comment": "build.progress.inProgress",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In progress"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "进行中"
+          }
+        }
+      }
+    },
+    "Preparing fonts (%@ of %@)…": {
+      "comment": "build.prepareProgress",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing fonts (%@ of %@)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在准备字体（%1$@ / %2$@）…"
+          }
+        }
+      }
+    },
     "Preparing the fonts…": {
       "comment": "build.prepareAny",
       "generatesSymbol": false,
@@ -4409,6 +4445,24 @@
         }
       }
     },
+    "Check the destination folder to see if the font was saved.": {
+      "comment": "build.saveUnconfirmed",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check the destination folder to see if the font was saved."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查目标文件夹，确认字体是否已存储。"
+          }
+        }
+      }
+    },
     "Couldn't save the font: %@": {
       "comment": "build.saveError",
       "generatesSymbol": false,
@@ -4423,6 +4477,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法存储字体：%@"
+          }
+        }
+      }
+    },
+    "The temporary file couldn't be removed. %@": {
+      "comment": "build.cleanupError",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The temporary file couldn't be removed. %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法移除临时文件。%@"
           }
         }
       }

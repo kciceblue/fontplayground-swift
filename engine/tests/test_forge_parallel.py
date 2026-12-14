@@ -311,8 +311,18 @@ def test_parallel_forge_sfnt_parity_with_serial(fixture_fonts, tmp_path, monkeyp
     serial_stages: list[tuple[str, float]] = []
     report_serial = forge(spec, out_serial, progress=lambda s, f: serial_stages.append((s, f)), stamp=stamp)
 
-    # The pool reports completed counts instead of naming a material in serial order.
-    assert parallel_stages == [(stage.split(":")[0], fraction) for stage, fraction in serial_stages]
+    # Both parallel and serial emit monotonic sub-stage progress through the same stages.
+    for stages in (parallel_stages, serial_stages):
+        fractions = [fraction for _, fraction in stages]
+        assert fractions == sorted(fractions)
+        assert all(0.0 <= fraction <= 1.0 for fraction in fractions)
+        names = [stage.split(":")[0] for stage, _ in stages]
+        runs = [names[0]] + [s for prev, s in zip(names, names[1:]) if s != prev]
+        assert runs == ["plan", "prepare", "merge", "finish", "verify", "done"]
+        assert sum(1 for s in names if s == "prepare") > len(spec.materials)
+        finish_fractions = [f for s, f in stages if s == "finish"]
+        assert len(finish_fractions) >= 4
+        assert all(0.85 <= f < 0.95 for f in finish_fractions)
 
     # Reports match identically (modulo output_path)
     report_parallel.output_path = ""
@@ -402,8 +412,8 @@ def test_parallel_forge_sigterm_exits_143_within_1s(fixture_fonts, tmp_path):
         while line := proc.stdout.readline():
             event = json.loads(line)
             events.append(event)
-            if event.get("stage") == "prepare" and sent_at is None:
-                time.sleep(0.25)
+            # Synchronize with actual worker activity. On fast hosts a fixed sleep can outlast the forge.
+            if event.get("stage") == "prepare" and event["fraction"] > 0.05 and sent_at is None:
                 sent_at = time.monotonic()
                 proc.send_signal(signal.SIGTERM)
         _, stderr = proc.communicate(timeout=10)
@@ -418,3 +428,56 @@ def test_parallel_forge_sigterm_exits_143_within_1s(fixture_fonts, tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.communicate()
+
+
+def test_forge_progress_substage_updates_are_monotonic_and_preserve_counts():
+    emitted: list[dict] = []
+
+    class Output:
+        def emit(self, event, **fields):
+            assert event == "progress"
+            emitted.append(fields)
+
+    # Serial mode: repeated sub-stage events for the same material do not over-increment material_index.
+    serial = ForgeProgress(Output(), 2)
+    serial("prepare:0:Font A", 0.05)
+    serial("prepare:0:Font A", 0.20)
+    serial("prepare:0:Font A", 0.35)
+    serial("prepare:1:Font B", 0.35)
+    serial("prepare:1:Font B", 0.50)
+    serial("prepare:1:Font B", 0.65)
+    serial("finish", 0.85)
+    serial("finish", 0.89)
+    serial("finish", 0.94)
+    assert [(e["stage"], e.get("material_index"), e["fraction"]) for e in emitted] == [
+        ("prepare", 0, 0.05),
+        ("prepare", 0, 0.2),
+        ("prepare", 0, 0.35),
+        ("prepare", 1, 0.35),
+        ("prepare", 1, 0.5),
+        ("prepare", 1, 0.65),
+        ("finish", None, 0.85),
+        ("finish", None, 0.89),
+        ("finish", None, 0.94),
+    ]
+
+    # Parallel mode: prepare:progress advances fraction while keeping done < total without incrementing done.
+    emitted.clear()
+    parallel = ForgeProgress(Output(), 3)
+    parallel("prepare", 0.05)
+    parallel("prepare:progress", 0.15)
+    parallel("prepare:progress", 0.12)  # out-of-order regression clamped monotonically
+    parallel("prepare", 0.25)
+    parallel("prepare:progress", 0.40)
+    parallel("prepare", 0.45)
+    parallel("prepare:progress", 0.65)
+    assert [(e["done"], e["total"], e["fraction"]) for e in emitted] == [
+        (0, 3, 0.05),
+        (0, 3, 0.15),
+        (0, 3, 0.15),
+        (1, 3, 0.25),
+        (1, 3, 0.4),
+        (2, 3, 0.45),
+        (2, 3, 0.65),
+    ]
+    assert all("material_index" not in e for e in emitted)

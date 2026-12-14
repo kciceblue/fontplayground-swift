@@ -72,9 +72,12 @@ final class ShellFakeEngine: EngineRunning, @unchecked Sendable {
             }
         }
     }
-    func emitProgress(_ stage: EngineStage, _ fraction: Double, materialIndex: Int? = nil) {
-        let c = lock.withLock { continuation };
-        c?.yield(.progress(.init(stage: stage, fraction: fraction, materialIndex: materialIndex)))
+    func emitProgress(
+        _ stage: EngineStage, _ fraction: Double, materialIndex: Int? = nil, done: Int? = nil, total: Int? = nil
+    ) {
+        let c = lock.withLock { continuation }
+        c?.yield(
+            .progress(.init(stage: stage, fraction: fraction, materialIndex: materialIndex, done: done, total: total)))
     }
     func finish(report: ForgeReport, fontData: Data = Data([0, 1, 2, 3])) throws {
         let (request, c) = lock.withLock { (requests.last, continuation) }
@@ -277,15 +280,30 @@ final class ShellFileWriter: @unchecked Sendable {
     private let lock = NSLock()
     private var writes: [URL: Int] = [:]
     private var failure: (any Error)?
+    private var hook: (@Sendable (URL) -> Void)?
+    private var completed: (@Sendable () -> Void)?
     var error: (any Error)? {
         get { lock.withLock { failure } }
         set { lock.withLock { failure = newValue } }
     }
+    var beforeWrite: (@Sendable (URL) -> Void)? {
+        get { lock.withLock { hook } }
+        set { lock.withLock { hook = newValue } }
+    }
+    var afterWrite: (@Sendable () -> Void)? {
+        get { lock.withLock { completed } }
+        set { lock.withLock { completed = newValue } }
+    }
     func count(_ url: URL) -> Int { lock.withLock { writes[url, default: 0] } }
-    func write(_ data: Data, to url: URL) throws {
+    func write(_ data: Data, to url: URL, permit: AtomicFile.WritePermit?) throws {
+        let before = lock.withLock { hook }
+        before?(url)
         try lock.withLock {
-            writes[url, default: 0] += 1; if let failure { throw failure }; try AtomicFile.write(data, to: url.path)
+            writes[url, default: 0] += 1
+            if let failure { throw failure }
+            try AtomicFile.write(data, to: url.path, permit: permit)
         }
+        if permit != nil { afterWrite?() }
     }
 }
 final class ShellSweepRecorder: @unchecked Sendable {
@@ -305,7 +323,8 @@ extension AppServices {
             engine: ShellFakeEngine(), catalog: catalog ?? ShellFakeCatalog(),
             renderer: renderer ?? ShellFakeRenderer(), installer: ShellFakeInstaller(),
             system: ShellFakeSystemActions(), panels: ShellFakeFilePanels(), fileProbe: ShellFakeFileProbe(),
-            paths: .rooted(at: root), defaults: defaults, now: { Date() }, writeFile: { try writer.write($0, to: $1) },
+            paths: .rooted(at: root), defaults: defaults, now: { Date() },
+            writeFile: { try writer.write($0, to: $1, permit: $2) },
             sweepHelperLeftovers: { sweep.sweep($0, $1, $2) })
     }
 }
@@ -320,7 +339,7 @@ extension AppServices {
     var services: AppServices {
         var s = AppServices.testing(root: temp.url, defaults: temp.defaults, catalog: catalog)
         s.engine = engine; s.system = system; s.fileProbe = probe
-        s.writeFile = { [writer] in try writer.write($0, to: $1) };
+        s.writeFile = { [writer] in try writer.write($0, to: $1, permit: $2) };
         s.sweepHelperLeftovers = { [sweep] in sweep.sweep($0, $1, $2) }
         return s
     }

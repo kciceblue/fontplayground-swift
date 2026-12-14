@@ -2,13 +2,21 @@ import FPCore
 import FPEngineClient
 
 public enum StageText {
-    public static func text(for stage: EngineStage, materialIndex: Int?, materials: [Material]) -> String? {
+    public static func text(
+        for stage: EngineStage,
+        materialIndex: Int?,
+        done: Int? = nil,
+        total: Int? = nil,
+        materials: [Material]
+    ) -> String? {
         switch stage {
         case .validate: BuildText.validate
         case .plan: BuildText.plan
         case .prepare:
             if let index = materialIndex, materials.indices.contains(index) {
                 BuildText.prepare(materials[index].face.displayName)
+            } else if let done, let total, total > 0, done >= 0 {
+                BuildText.prepareProgress(done: done, total: total)
             } else {
                 BuildText.prepareAny
             }

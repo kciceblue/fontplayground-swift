@@ -269,7 +269,7 @@ extension AppModel {
         guard autosavePending, launchPhase == .ready else { return }
         autosavePending = false
         do {
-            try services.writeFile(RecipeDocument(recipe: recipe).encoded(), services.paths.lastRecipe)
+            try services.writeFile(RecipeDocument(recipe: recipe).encoded(), services.paths.lastRecipe, nil)
             if settings.legacyRecipePending { settings.legacyRecipePending = false }
         } catch {
             AppLog.app.error("Couldn't save recipe: \(error.localizedDescription, privacy: .public)")
