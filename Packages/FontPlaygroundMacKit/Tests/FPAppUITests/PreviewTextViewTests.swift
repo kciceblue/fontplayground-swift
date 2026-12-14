@@ -157,7 +157,8 @@ import Testing
         #expect(m.recipe.sampleText == preset.text && editor.textView.string == preset.text)
         #expect(editor.coordinator.syncedSampleTextRevision == m.sampleTextRevision)
     }
-    @Test func externalSampleTextUpdateDefersUntilMarkedTextEnds() async throws {
+    @Test(arguments: [false, true])
+    func externalSampleTextUpdateDefersUntilMarkedTextEnds(repeatedCallback: Bool) async throws {
         let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab"),
             e = PreviewTextEditor.makeEditor(model: m, recordHistory: true), v = e.textView
         v.setSelectedRange(NSRange(location: 2, length: 0))
@@ -175,6 +176,11 @@ import Testing
         #expect(e.coordinator.syncedSampleTextRevision == revisionBefore)
 
         v.unmarkText()
+        // A second synchronous IME callback must not publish the old editor before the queued refresh.
+        if repeatedCallback {
+            e.coordinator.textDidChange(Notification(name: NSText.didChangeNotification, object: v))
+        }
+        #expect(m.recipe.sampleText == "external")
         #expect(!v.hasMarkedText())
         await shellEventually { v.string == "external" }
 

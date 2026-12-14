@@ -103,7 +103,6 @@ struct PreviewTextEditor: NSViewRepresentable {
             // AppKit may send textDidChange synchronously from unmarkText. A document or sample
             // loaded during composition takes precedence over the old editor contents.
             if deferredDuringComposition {
-                deferredDuringComposition = false
                 Task { @MainActor [weak self] in
                     guard let self, self.syncedSampleTextRevision != self.model.sampleTextRevision else { return }
                     self.refresh()
