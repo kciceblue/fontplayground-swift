@@ -11,12 +11,18 @@ import Observation
         let stamp: FontFileStamp?
         let coverage: CharacterSet?
         // A transient read error can clear without any change to file identity.
-        let retryAfter = ContinuousClock.now + .seconds(1)
+        let retryAfter: Duration
     }
     @ObservationIgnored private var builtCache: BuiltCache?
     @ObservationIgnored var onBuiltCoverageChanged: ((URL, Bool) -> Void)?
     @ObservationIgnored private var failedURLs = Set<URL>()
     private(set) var builtFileRevision = 0
+    private let elapsed: () -> Duration
+
+    init(clock: some Clock<Duration>) {
+        let start = clock.now
+        elapsed = { start.duration(to: clock.now) }
+    }
 
     // A refresh inside the editor can discover a new file without any structural recipe edit.
     // Publish after the current view update so the badge, missing note and editor refresh together.
@@ -37,7 +43,7 @@ import Observation
         // Cache failures as well as successes. A replacement bypasses the retry delay immediately.
         let stamp = try? FontFileStamp(url: url)
         let previous = builtCache.flatMap { $0.url == url ? $0 : nil }
-        if let previous, previous.stamp == stamp, previous.coverage != nil || .now < previous.retryAfter {
+        if let previous, previous.stamp == stamp, previous.coverage != nil || elapsed() < previous.retryAfter {
             return previous.coverage
         }
         let coverage: CharacterSet?
@@ -52,7 +58,7 @@ import Observation
                 )
             }
         }
-        builtCache = BuiltCache(url: url, stamp: stamp, coverage: coverage)
+        builtCache = BuiltCache(url: url, stamp: stamp, coverage: coverage, retryAfter: elapsed() + .seconds(1))
         if let previous, previous.coverage != nil || coverage != nil {
             if previous.coverage != coverage { onBuiltCoverageChanged?(url, coverage != nil) }
             builtFileChanged()

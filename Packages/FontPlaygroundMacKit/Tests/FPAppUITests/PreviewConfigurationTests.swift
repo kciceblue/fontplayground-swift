@@ -31,6 +31,25 @@ import Testing
         m.builtFont = BuiltFontPreview(url: staleURL, displayName: "missing", spec: m.recipe.forgeSpec())
         #expect(!m.previewConfiguration.isBuilt)
     }
+    @Test func transientBuiltLoadFailureRetriesAtTheDeadlineWithoutAFileChange() throws {
+        let f = try PreviewFixtureFonts()
+        let clock = ManualClock()
+        let spy = CountingFontRenderer(failFirstBuiltLoad: true)
+        let m = f.model([f.a], text: "abc", renderer: spy, clock: clock)
+        defer { m.prepareForTermination() }
+        m.builtFont = .init(url: URL(fileURLWithPath: f.a.path), displayName: "Built", spec: m.recipe.forgeSpec())
+        #expect(!m.previewConfiguration.isBuilt)
+        clock.advance(by: .milliseconds(999))
+        #expect(!m.previewConfiguration.isBuilt)
+        #expect(spy.builtFontCalls == 1)
+
+        clock.advance(by: .milliseconds(1))
+        #expect(m.previewConfiguration.isBuilt)
+        #expect(spy.builtFontCalls == 2)
+        clock.advance(by: .seconds(2))
+        #expect(m.previewConfiguration.isBuilt)
+        #expect(spy.builtFontCalls == 2)
+    }
     @Test func previewModeHasSameRoutingComparesMixAndTrialRouting() {
         let a = ShellFaces.make("A", path: "/A", text: "ab")
         let b = ShellFaces.make("B", path: "/B", text: "漢")

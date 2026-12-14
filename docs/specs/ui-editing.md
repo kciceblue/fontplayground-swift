@@ -893,7 +893,7 @@ FP_APPLE_FONTS=1 make mac-test   # also runs the opt-in CATALOG-11 CoreText look
 ### Touched paths
 - `Packages/FontPlaygroundMacKit/Sources/FPAppUI/Editing/Preview/PreviewPane.swift` (edit: replace the placeholder body)
 - `…/Editing/Preview/PreviewTextEditor.swift`, `PreviewTextView.swift`, `PreviewStyler.swift`, `PreviewRuns.swift`, `PreviewConfiguration.swift`, `PreviewText.swift`, `PreviewController.swift` (new)
-- `…/Editing/AppModel+Preview.swift` (new; plus one stored property `let previewController = PreviewController()` in `AppModel`)
+- `…/Editing/AppModel+Preview.swift` (new; plus one stored property `let previewController: PreviewController` in `AppModel`)
 - `…/Editing/AppModel+EditingSeams.swift` (WP-501, ui-shell.md §S2; edit: delete the `zoomPreviewIn()`, `zoomPreviewOut()`, `resetPreviewZoom()` and `applySample(id:)` stubs, which `AppModel+Preview` replaces with the same signatures)
 - `…/Editing/EditingShared.swift` (new, only if missing; S3)
 - `…/Resources/Localizable.xcstrings` (preview strings)
@@ -932,7 +932,7 @@ struct PreviewConfiguration: Equatable {
 
 `AppModel` passes the current analysis's mix and forge spec. Editor refreshes, zoom changes and delayed missing-character notes reuse that spec for the comparison. Callers without an analysis can omit it and the factory computes it on demand.
 
-Built coverage comes from `CTFontCopyCharacterSet` on the built `CTFont` (`renderer`'s font for the built URL), cached for the active URL and file stamp in `PreviewController.builtCoverage(for:renderer:)`. If the built font can't be created (the file is gone), that returns nil, the pane falls back to `.mix`, and it logs once per URL. Remember a failed load for at most one second at the same file stamp. Recheck replacements and restored files immediately. Leaving built mode re-arms its VoiceOver announcement, and changes to the built coverage update the missing-glyph announcement. When an editor refresh detects an output change, invalidate the pane so its built badge and missing note follow the editor even on a sample-only update. A replacement with new coverage invalidates routing, and a replacement with unchanged coverage still invalidates the displayed font on a zoom back to the starting size. `PreviewConfiguration` stays a plain value. `PreviewStyler` caches `source(of:)` per scalar for its current mode and clears the cache in `apply(_:)` when the mode changes; size and Colour by Font don't change sources (`preview.py:115-125`).
+Built coverage comes from `CTFontCopyCharacterSet` on the built `CTFont` (`renderer`'s font for the built URL), cached for the active URL and file stamp in `PreviewController.builtCoverage(for:renderer:)`. If the built font can't be created (the file is gone), that returns nil, the pane falls back to `.mix`, and it logs once per URL. Remember a failed load for at most one second at the same file stamp. With an unchanged file, a read at 999 ms uses the cached failure and a read at 1,000 ms retries the load on the model’s clock (`PreviewConfigurationTests.transientBuiltLoadFailureRetriesAtTheDeadlineWithoutAFileChange`). Recheck replacements and restored files immediately. Leaving built mode re-arms its VoiceOver announcement, and changes to the built coverage update the missing-glyph announcement. When an editor refresh detects an output change, invalidate the pane so its built badge and missing note follow the editor even on a sample-only update. A replacement with new coverage invalidates routing, and a replacement with unchanged coverage still invalidates the displayed font on a zoom back to the starting size. `PreviewConfiguration` stays a plain value. `PreviewStyler` caches `source(of:)` per scalar for its current mode and clears the cache in `apply(_:)` when the mode changes; size and Colour by Font don't change sources (`preview.py:115-125`).
 
 **Runs** (`PreviewRuns`, pure; port of `preview.py:89-113,128-133`):
 
@@ -1019,7 +1019,8 @@ Pending caret speech is cancelled when the preview mode changes, the editor lose
 **`PreviewController` and the editor factory.**
 
 ```swift
-@MainActor final class PreviewController {
+@MainActor @Observable final class PreviewController {
+    init(clock: some Clock<Duration>)
     weak var textView: PreviewTextView?          // set by PreviewTextEditor.makeNSView, cleared in dismantleNSView
     /// One undoable edit when a text view is attached; otherwise returns false and the caller sets recipe.sampleText.
     func replaceAllUndoably(with text: String) -> Bool

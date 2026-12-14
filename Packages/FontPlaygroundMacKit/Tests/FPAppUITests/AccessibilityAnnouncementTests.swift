@@ -489,7 +489,7 @@ import Testing
         var services = rig.services
         let spy = CountingFontRenderer()
         services.renderer = spy
-        let m = AppModel(services: services)
+        let m = AppModel(services: services, clock: ManualClock())
         defer { m.prepareForTermination() }
         m.edit { $0.add(f.a) }
         let url = rig.temp.url.appendingPathComponent("Output.ttf")

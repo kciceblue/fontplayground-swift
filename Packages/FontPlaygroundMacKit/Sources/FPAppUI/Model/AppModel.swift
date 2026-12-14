@@ -39,7 +39,7 @@ private struct MissingNoteCacheKey: Equatable {
     public let build: BuildController
     public let renderer: any FontRendering
     public let announcements: AccessibilityAnnouncementCoordinator
-    @ObservationIgnored let previewController = PreviewController()
+    @ObservationIgnored let previewController: PreviewController
     @ObservationIgnored private var recipeStorage: Recipe
     @ObservationIgnored private var analysisStorage: RecipeAnalysis
     private(set) var structuralRecipe: Recipe
@@ -218,6 +218,7 @@ private struct MissingNoteCacheKey: Equatable {
         settings = SettingsStore(defaults: services.defaults, probe: services.fileProbe)
         renderer = services.renderer; build = BuildController()
         announcements = AccessibilityAnnouncementCoordinator(system: services.system, clock: clock)
+        previewController = PreviewController(clock: clock)
         let picker = PickerModel(clock: clock)
         self.picker = picker
         let rowFontCache = RowFontCache(
