@@ -1228,3 +1228,38 @@ def test_pruning_discards_an_already_empty_gdef_class(tmp_path: Path, unencoded:
         M.prune_duplicate_notdefs(font, cps("a"))
         assert "GDEF" not in font
         assert font.getGlyphOrder() == order[:2]
+
+
+def test_merged_scripts_keep_sorted_feature_lists_and_matching_indices(tmp_path: Path) -> None:
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+
+    paths = []
+    for index, letter in enumerate("ab"):
+        name = f"uni{ord(letter):04X}"
+        order = [".notdef", name]
+        path = _build_custom_rect_font(
+            tmp_path / f"layout-{index}.ttf",
+            f"Feature List {index}",
+            dict.fromkeys(order, (50, 0, 150, 700)),
+            {ord(letter): name},
+            dict.fromkeys(order, (200, 50)),
+        )
+        with TTFont(path) as font:
+            addOpenTypeFeaturesFromString(
+                font,
+                "languagesystem DFLT dflt; languagesystem latn dflt;"
+                f"feature dist {{ pos {name} 10; }} dist; feature kern {{ pos {name} {name} -20; }} kern;",
+            )
+            font.save(path)
+        paths.append(str(path))
+
+    with M.merge_fonts(paths) as merged:
+        M.prune_duplicate_notdefs(merged, cps("ab"))
+        merged.save(tmp_path / "sorted.ttf")
+    with TTFont(tmp_path / "sorted.ttf") as result:
+        gpos = result["GPOS"].table
+        tags = [record.FeatureTag for record in gpos.FeatureList.FeatureRecord]
+        assert tags == ["dist", "kern"]
+        assert [r.ScriptTag for r in gpos.ScriptList.ScriptRecord] == ["DFLT", "latn"]
+        for record in gpos.ScriptList.ScriptRecord:
+            assert [tags[i] for i in record.Script.DefaultLangSys.FeatureIndex] == ["dist", "kern"]

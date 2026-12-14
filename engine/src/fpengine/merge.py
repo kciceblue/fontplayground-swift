@@ -229,15 +229,25 @@ def prune_duplicate_notdefs(font: TTFont, codepoints) -> None:
     # GDEF describes shaped glyphs. Component-only outlines must survive in glyf but their
     # classes must not suppress automatic mark classification.
     unencoded = set(order) - reachable
+    for tag in ("GSUB", "GPOS"):
+        if tag not in font:
+            continue
+        layout = font[tag].table
+        # The merger can concatenate feature records per script (dist, kern, dist, kern).
+        # The subsetter deduplicates these and remaps script and variation feature indices.
+        if features := getattr(layout, "FeatureList", None):
+            tags = [record.FeatureTag for record in features.FeatureRecord]
+            if tags != sorted(set(tags)):
+                final_subset(font, codepoints)
+                return
+        # Unencoded substitution outputs need full GSUB closure, including their components.
+        if unencoded and _ot_table_references_any(layout, unencoded):
+            final_subset(font, codepoints)
+            return
+
     if not unencoded:
         _prune_gdef_glyph_class_def(font, unencoded)
         return
-
-    # Unencoded substitution outputs need full GSUB closure, including their components.
-    for tag in ("GSUB", "GPOS"):
-        if tag in font and _ot_table_references_any(font[tag].table, unencoded):
-            final_subset(font, codepoints)
-            return
 
     if "GDEF" in font:
         gdef_table = font["GDEF"].table
