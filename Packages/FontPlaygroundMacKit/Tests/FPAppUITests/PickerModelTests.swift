@@ -271,10 +271,9 @@ import Testing
             failing = RowFontCache(renderer: failingRenderer)
         defer { failing.removeAll() }
         #expect(failing.font(for: F.l, size: 18) == nil)
-        try await pickerEventually { failingRenderer.count == 1 }
+        try await pickerEventually { failing.isIdle }
         #expect(failing.font(for: F.l, size: 18) == nil)
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(failingRenderer.count == 1)
+        #expect(failing.isIdle && failingRenderer.count == 1)
     }
     @Test func rowFontCachePrioritizesVisiblePrunesOffscreenAndCapsPending() async throws {
         let renderer = PickerTestRenderer(delay: 0.005)
@@ -303,6 +302,48 @@ import Testing
         // Stale faces beyond the first in-flight worker were pruned from the pending queue.
         let loadedStale = stale.filter { order.contains($0.key) }.count
         #expect(loadedStale <= 1)
+    }
+    @Test func staleRowCannotSupplyAReplacementAtTheSameKey() async throws {
+        let renderer = PickerTestRenderer()
+        let cache = RowFontCache(renderer: renderer)
+        defer { cache.removeAll() }
+        var replacement = F.l
+        replacement.mtime += 1
+        #expect(cache.font(for: F.l, size: 18) == nil)
+        #expect(cache.font(for: replacement, size: 18) == nil)
+        try await pickerEventually { cache.isIdle }
+        #expect(renderer.count == 2 && cache.cachedCount == 2)
+    }
+    @Test func pendingQueryPausesUseAndFeedbackUntilRestored() async throws {
+        let clock = ManualClock()
+        let model = PickerModel(clock: clock)
+        defer { model.cancel() }
+        var candidates: [FaceRecord?] = []
+        var changes = 0
+        model.onCandidate = { candidates.append($0) }
+        model.onFilterStatusChanged = { changes += 1 }
+        model.open(F.context("latin"), catalog: F.catalog, status: .init())
+        try await pickerEventually { clock.waiting == [.milliseconds(120)] }
+        clock.advance(by: .milliseconds(110))
+        model.setTypedQuery("zeta")
+        #expect(!model.isUseEnabled && model.filterAnnouncement == nil)
+        try await pickerEventually { clock.waiting == [.milliseconds(60)] }
+        clock.advance(by: .milliseconds(20))
+        model.setTypedQuery("")
+        #expect(model.isUseEnabled && model.currentFace == F.l && changes == 1)
+        try await pickerEventually { clock.waiting == [.milliseconds(120)] }
+        #expect(candidates.isEmpty)
+        clock.advance(by: .milliseconds(120))
+        try await pickerEventually { candidates == [F.l] }
+    }
+    @Test func pageUsesTheFilteredViewport() {
+        let model = F.model(catalog: (0..<15).map { F.make("Family \($0)") })
+        defer { model.cancel() }
+        model.query = "absent"
+        model.setTypedQuery("")
+        let handled = SearchFieldView.Coordinator.handle(
+            NSSelectorFromString("pageDown:"), model: model, visibleRows: min(5, model.rows.count))
+        #expect(handled && model.currentFace?.family == "Family 5")
     }
     @Test func typedQueryIsDebouncedAndFlushesBeforeCommands() async throws {
         let clock = ManualClock()

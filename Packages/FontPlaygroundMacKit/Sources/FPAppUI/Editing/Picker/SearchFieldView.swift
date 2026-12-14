@@ -50,7 +50,7 @@ struct SearchFieldView: NSViewRepresentable {
             guard !textView.hasMarkedText() else { return false }
             return Self.handle(commandSelector, model: model, visibleRows: visibleRows())
         }
-        static func handle(_ selector: Selector, model: PickerModel, visibleRows: Int) -> Bool {
+        static func handle(_ selector: Selector, model: PickerModel, visibleRows: @autoclosure () -> Int) -> Bool {
             switch NSStringFromSelector(selector) {
             case "moveUp:":
                 model.flushPendingQuery()
@@ -60,10 +60,10 @@ struct SearchFieldView: NSViewRepresentable {
                 model.move(by: 1)
             case "scrollPageUp:", "pageUp:":
                 model.flushPendingQuery()
-                model.page(by: -1, visibleRows: visibleRows)
+                model.page(by: -1, visibleRows: visibleRows())
             case "scrollPageDown:", "pageDown:":
                 model.flushPendingQuery()
-                model.page(by: 1, visibleRows: visibleRows)
+                model.page(by: 1, visibleRows: visibleRows())
             case "moveToBeginningOfDocument:", "scrollToBeginningOfDocument:":
                 model.flushPendingQuery()
                 model.moveToStart()

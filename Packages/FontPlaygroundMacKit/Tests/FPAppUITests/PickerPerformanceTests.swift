@@ -126,7 +126,7 @@ import Testing
         #expect(p95 <= 16.7 * factor && maximum <= 33 * factor)
     }
     @Test func scrollWithoutDroppedFramesWithSimulatedSlowFontLoads() async throws {
-        let renderer = try PickerURLRenderer(simulatedDelay: 0.005), catalog = faces(420)
+        let renderer = PickerTestRenderer(delay: 0.005), catalog = faces(420)
         let rig = PickerTableRig(model: PickerTestFaces.model(catalog: catalog), renderer: renderer)
         defer { rig.cache.removeAll(); rig.window.close() }
         rig.draw()
@@ -149,20 +149,17 @@ import Testing
 
 private final class PickerURLRenderer: FontRendering, @unchecked Sendable {
     private let urls: [URL]
-    private let simulatedDelay: TimeInterval
     private let lock = NSLock()
     private var descriptors: [URL: CTFontDescriptor] = [:]
     private var failures: Set<FaceKey> = []
     var failed: Set<FaceKey> { lock.withLock { failures } }
-    init(simulatedDelay: TimeInterval = 0) throws {
-        self.simulatedDelay = simulatedDelay
+    init() throws {
         urls = (CTFontManagerCopyAvailableFontURLs() as? [URL] ?? []).filter {
-            $0.isFileURL && FileManager.default.fileExists(atPath: $0.path)
+            $0.isFileURL && $0.path.hasPrefix("/System/") && FileManager.default.fileExists(atPath: $0.path)
         }
         try #require(!urls.isEmpty)
     }
     func font(for request: FaceRenderRequest) throws -> RenderedFont {
-        if simulatedDelay > 0 { Thread.sleep(forTimeInterval: simulatedDelay) }
         let index = Int(URL(fileURLWithPath: request.face.path).deletingPathExtension().lastPathComponent) ?? 0
         let url = urls[index % urls.count]
         return try lock.withLock {

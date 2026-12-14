@@ -54,6 +54,10 @@ extension AppModel {
         }
         picker.onUse = { [weak self] in self?.usePickedFace($0) }
         picker.onCancel = { [weak self] in self?.cancelPicker() }
+        picker.onQueryPending = { [weak self] in
+            self?.announcements.cancel(.pickerFilter)
+            self?.announcements.cancel(.trialBanner)
+        }
         picker.onFilterStatusChanged = { [weak self] in
             // Resolved on delivery: a scan or close in the meantime drops it, and each settled search speaks.
             self?.announcements.announceDebounced(priority: .low, channel: .pickerFilter, deduplicate: false) {

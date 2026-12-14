@@ -83,6 +83,7 @@ import os
     @ObservationIgnored var visibleRowCount: () -> Int = { 10 }
     @ObservationIgnored var insertSearchText: (String) -> Void = { _ in }
     @ObservationIgnored var scanStarted: () -> Void = {}
+    @ObservationIgnored var onQueryPending: () -> Void = {}
     @ObservationIgnored var onFilterStatusChanged: () -> Void = {}
     @ObservationIgnored var onScanStatusChanged: (String, AnnouncementPriority) -> Void = { _, _ in }
     @ObservationIgnored var onClosed: () -> Void = {}
@@ -123,7 +124,7 @@ import os
     /// What VoiceOver hears once a filter change settles: the no-match wording, or how many families the list
     /// now shows (not the catalog size that `statusText` reports). Nil while closed or scanning.
     var filterAnnouncement: String? {
-        guard isOpen, !status.isScanning else { return nil }
+        guard isOpen, !status.isScanning, query == appliedQuery else { return nil }
         let listed = rows.filter { $0.familyRow != nil && $0.id.section != .suggested }.count
         return PickerText.status(
             scanning: false, done: 0, total: 0, empty: rows.isEmpty,
@@ -136,7 +137,7 @@ import os
         )
     }
     var useTitle: String { PickerText.use(currentFace?.family) }
-    var isUseEnabled: Bool { isOpen && currentFace != nil }
+    var isUseEnabled: Bool { isOpen && query == appliedQuery && currentFace != nil }
     var unshapableTitle: String {
         PickerText.unshapable(language: language, count: unshapableCount, locale: locale, checkbox: true)
     }
@@ -212,12 +213,19 @@ import os
             query = text
             return
         }
-        guard query != text || queryTask != nil else { return }
+        guard query != text else { return }
         deferringQuery = true
         query = text
         deferringQuery = false
         cancelQueryDebounce()
-        guard appliedQuery != text else { return }
+        candidateTask?.cancel()
+        candidateTask = nil
+        onQueryPending()
+        guard appliedQuery != text else {
+            scheduleCandidate()
+            notifyFilterStatus()
+            return
+        }
         queryTask = Task { [weak self, queryDelay, clock] in
             do { try await clock.sleep(for: queryDelay) } catch { return }
             guard !Task.isCancelled, let self, self.isOpen else { return }
@@ -320,7 +328,7 @@ import os
     func requestCancel() { cancel(); onCancel() }
     private func scheduleCandidate() {
         candidateTask?.cancel(); candidateTask = nil
-        guard isOpen else { return }
+        guard isOpen, query == appliedQuery else { return }
         candidateTask = Task { [weak self, candidateDelay, clock] in
             do { try await clock.sleep(for: candidateDelay) } catch { return }
             guard !Task.isCancelled, let self, self.isOpen else { return }

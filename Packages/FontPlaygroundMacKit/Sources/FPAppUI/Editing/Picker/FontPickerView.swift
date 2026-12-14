@@ -72,9 +72,11 @@ public struct FontPickerView: View {
             HStack {
                 Spacer()
                 Button(PickerText.cancel) { model.cancelPicker() }.keyboardShortcut(.cancelAction)
-                Button(picker.useTitle) { picker.choose() }.keyboardShortcut(.defaultAction).buttonStyle(
-                    .borderedProminent
-                ).disabled(!picker.isUseEnabled)
+                let displayedFace = picker.currentFace
+                Button(picker.useTitle) {
+                    guard picker.isUseEnabled, picker.currentFace == displayedFace else { return }
+                    picker.choose()
+                }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(!picker.isUseEnabled)
             }
         }.padding(12)
             .onChange(of: model.catalogFaces) { _, faces in picker.catalogChanged(faces, status: model.catalogStatus) }

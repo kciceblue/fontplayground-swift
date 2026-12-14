@@ -8,6 +8,23 @@ import os
     private struct Key: Hashable, Sendable {
         let face: FaceKey
         let size: CGFloat
+        let fileSize: Int
+        let mtime: Double
+        let postscriptName: String?
+        let axes: [FaceRecord.Axis]
+        let isVariable: Bool
+
+        // A throttled table can still request an old record during a rescan. Keep those loads
+        // separate without hashing the entire coverage of a CJK face on every draw.
+        init(face: FaceRecord, size: CGFloat) {
+            self.face = face.key
+            self.size = size
+            fileSize = face.size
+            mtime = face.mtime
+            postscriptName = face.postscriptName
+            axes = face.axes
+            isVariable = face.isVariable
+        }
     }
     private struct Request: Sendable {
         let key: Key
@@ -42,6 +59,7 @@ import os
     var onFontsReady: (Set<FaceKey>) -> Void = { _ in }
     var pendingCount: Int { visiblePending.count + marginPending.count }
     var cachedCount: Int { entries.count }
+    var isIdle: Bool { workerTasks.isEmpty && queued.isEmpty }
 
     init(
         renderer: any FontRendering, capacity: Int = 512, maxConcurrentLoads: Int = 4, maxPending: Int = 128
@@ -53,7 +71,7 @@ import os
     }
 
     func font(for face: FaceRecord, size: CGFloat) -> CTFont? {
-        let key = Key(face: face.key, size: size)
+        let key = Key(face: face, size: size)
         tick &+= 1
         if var entry = entries[key] {
             entry.used = tick
@@ -73,7 +91,7 @@ import os
 
         for size in sizes {
             for face in visible {
-                let key = Key(face: face.key, size: size)
+                let key = Key(face: face, size: size)
                 guard entries[key] == nil, !failures.contains(key), !inFlight.contains(key) else { continue }
                 if queued.insert(key).inserted {
                     visiblePending.append(Request(key: key, face: face))
@@ -82,7 +100,7 @@ import os
         }
         for size in sizes {
             for face in margin {
-                let key = Key(face: face.key, size: size)
+                let key = Key(face: face, size: size)
                 guard entries[key] == nil, !failures.contains(key), !inFlight.contains(key) else { continue }
                 if queued.insert(key).inserted {
                     marginPending.append(Request(key: key, face: face))
