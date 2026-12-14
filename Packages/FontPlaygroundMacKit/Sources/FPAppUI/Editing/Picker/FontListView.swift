@@ -47,25 +47,26 @@ struct FontListView: NSViewRepresentable {
                 ) { [weak self] _ in
                     MainActor.assumeIsolated { self?.prefetch() }
                 })
-            cache.onFontsReady = { [weak self] keys in self?.redrawVisibleRows(matching: keys) }
+            cache.onFontsReady = { [weak self] keys in self?.redrawPreparedRows(matching: keys) }
             cache.onInvalidated = { [weak self] in
                 self?.prefetch()
-                self?.redrawVisibleRows()
+                self?.redrawPreparedRows()
             }
             model.visibleRowCount = { [weak table] in table?.visibleRowCount ?? 1 }
             model.scanStarted = { [weak cache] in cache?.invalidateCatalog() }
             update(textScale: textScale); return scroll
         }
-        private func redrawVisibleRows(matching keys: Set<FaceKey>? = nil) {
+        private func redrawPreparedRows(matching keys: Set<FaceKey>? = nil) {
             guard model.isOpen else { return }
-            let visible = table.rows(in: table.visibleRect)
-            guard previousRows.indices.contains(visible.location) else { return }
-            for index in visible.location..<min(previousRows.count, NSMaxRange(visible)) {
-                if let face = previousRows[index].familyRow?.face, keys?.contains(face.key) != false,
-                    let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? FontRowCellView
-                {
-                    cell.needsDisplay = true
-                }
+            // Responsive scrolling keeps some rows prepared just outside visibleRect. Refresh
+            // those instances too, without creating cells for unprepared rows or reloading data.
+            let rows = previousRows
+            table.enumerateAvailableRowViews { rowView, index in
+                guard rows.indices.contains(index), let face = rows[index].familyRow?.face,
+                    keys?.contains(face.key) != false,
+                    let cell = rowView.view(atColumn: 0) as? FontRowCellView
+                else { return }
+                cell.needsDisplay = true
             }
         }
         func update(textScale: CGFloat = 1) {

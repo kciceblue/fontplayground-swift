@@ -83,7 +83,15 @@ final class PickerTestRenderer: FontRendering, @unchecked Sendable {
     var count: Int { lock.withLock { calls } }
     var loadedOnMainThread: Bool { lock.withLock { sawMainThread } }
     var loadedKeys: [FaceKey] { lock.withLock { keys } }
-    init(delay: TimeInterval = 0, failurePath: String? = nil) { self.delay = delay; self.failurePath = failurePath }
+    private let beforeLoad: @Sendable (FaceRecord) -> Void
+    init(
+        delay: TimeInterval = 0, failurePath: String? = nil,
+        beforeLoad: @escaping @Sendable (FaceRecord) -> Void = { _ in }
+    ) {
+        self.delay = delay
+        self.failurePath = failurePath
+        self.beforeLoad = beforeLoad
+    }
     func font(for request: FaceRenderRequest) throws -> RenderedFont {
         let onMain = Thread.isMainThread
         lock.withLock {
@@ -91,6 +99,7 @@ final class PickerTestRenderer: FontRendering, @unchecked Sendable {
             if onMain { sawMainThread = true }
             keys.append(request.face.key)
         }
+        beforeLoad(request.face)
         if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         if let failurePath, request.face.path.utf8.elementsEqual(failurePath.utf8) {
             throw RenderError.fileMissing(path: request.face.path)

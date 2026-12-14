@@ -617,7 +617,7 @@ Table configuration:
 
 - `font(for:size:)` returns a hit immediately. On a miss it queues a request and returns nil. The next main-actor turn starts up to four detached workers to load through `FontRendering`. Multiple viewport changes during a draw share this scheduled start. Workers prepare the sample and family glyphs before first display. Only prefetch the detail size for viewports that include native names. No font creation runs synchronously in a cell.
 - `updateViewport(visible:margin:sizes:)` replaces pending requests on scroll or reload. Prioritize visible samples, then other visible requests, then nearby rows. Keep at most 128 pending requests.
-- `onFontsReady` batches face keys on the main actor. Set `needsDisplay` on existing visible cells without a partial table reload.
+- `onFontsReady` batches face keys on the main actor. Set `needsDisplay` on matching existing cells, including rows AppKit prepares just beyond the viewport. Do not create cells or reload the table for these notifications.
 
 **`PickerModel` (`@MainActor @Observable`)** owns the picker state and is testable without views:
 

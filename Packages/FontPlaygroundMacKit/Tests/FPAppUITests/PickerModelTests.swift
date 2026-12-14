@@ -321,6 +321,27 @@ import Testing
         // Synchronous scrolling replaced the entire viewport before the next actor turn.
         #expect(stale.allSatisfy { !order.contains($0.key) })
     }
+    @Test func invalidationDiscardsLateResultsAndRecoversTheWorkerSlot() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let stale = F.l, current = F.z
+        let renderer = PickerTestRenderer { face in
+            if face.key == stale.key { _ = gate.wait(timeout: .now() + 10) }
+        }
+        let cache = RowFontCache(renderer: renderer, maxConcurrentLoads: 1)
+        defer { gate.signal(); cache.removeAll() }
+        var ready: Set<FaceKey> = []
+        cache.onFontsReady = { ready.formUnion($0) }
+        _ = cache.font(for: stale, size: 18)
+        try await pickerEventually { renderer.count == 1 }
+        cache.invalidateCatalog()
+        cache.updateViewport(visible: [current], margin: [], sizes: [18])
+        await Task.yield()
+        #expect(renderer.count == 1 && cache.pendingCount == 1)
+        gate.signal()
+        try await pickerEventually { cache.isIdle && ready.contains(current.key) }
+        #expect(ready == [current.key] && renderer.loadedKeys == [stale.key, current.key])
+        #expect(!cache.isCached(stale, size: 18) && cache.isCached(current, size: 18))
+    }
     @Test func staleRowCannotSupplyAReplacementAtTheSameKey() async throws {
         let renderer = PickerTestRenderer()
         let cache = RowFontCache(renderer: renderer)
