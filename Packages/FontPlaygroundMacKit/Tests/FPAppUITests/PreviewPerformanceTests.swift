@@ -362,4 +362,41 @@ import Testing
         )
         #expect(optMedian < baseMedian)
     }
+
+    @Test func combinedTextAndModeUpdateRestylesDocumentOnce() throws {
+        let fixtures = try PreviewFixtureFonts()
+        let initialText = String(repeating: "abc1, 漢，한→Ω\n", count: 40)
+        let updatedText = initialText + "abc1, 漢，한→Ω"
+        let paragraphCount = 41
+        let model = fixtures.model([fixtures.a, fixtures.b], text: initialText)
+        let editor = PreviewTextEditor.makeEditor(model: model, recordHistory: true)
+        defer { withExtendedLifetime(editor.scrollView) {} }
+        let styler = try #require(editor.coordinator.styler)
+
+        styler.resetRestyleLog()
+        let runsBeforeModeChange = styler.runComputeCount
+        let clearsBeforeModeChange = styler.sourceCacheClearCount
+        model.recipe.setSampleText(updatedText)
+        model.trial = PreviewTrial(mix: Mix(fonts: [.init(face: fixtures.b), .init(face: fixtures.a)]), banner: "Try")
+        editor.coordinator.refresh()
+
+        #expect(editor.textView.string == updatedText)
+        #expect(styler.restyledRanges == [NSRange(location: 0, length: (updatedText as NSString).length)])
+        #expect(styler.runComputeCount == runsBeforeModeChange + paragraphCount)
+        #expect(styler.sourceCacheClearCount == clearsBeforeModeChange + 1)
+
+        // Combined text replacement and display-only configuration change also restyles once and keeps sources.
+        let secondText = updatedText + "\nabc"
+        styler.resetRestyleLog()
+        let runsBeforeColourChange = styler.runComputeCount
+        let clearsBeforeColourChange = styler.sourceCacheClearCount
+        model.recipe.setSampleText(secondText)
+        model.colourByFont = true
+        editor.coordinator.refresh()
+
+        #expect(editor.textView.string == secondText)
+        #expect(styler.restyledRanges == [NSRange(location: 0, length: (secondText as NSString).length)])
+        #expect(styler.runComputeCount == runsBeforeColourChange + paragraphCount + 1)
+        #expect(styler.sourceCacheClearCount == clearsBeforeColourChange)
+    }
 }

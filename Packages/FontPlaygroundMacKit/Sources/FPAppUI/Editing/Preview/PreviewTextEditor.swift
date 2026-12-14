@@ -57,6 +57,15 @@ struct PreviewTextEditor: NSViewRepresentable {
             textView: view, renderer: model.renderer, configuration: model.previewConfiguration,
             recordsHistory: coordinator.recordsHistory)
         view.pointSize = model.previewPointSize
+        view.syncPendingSample = { [weak coordinator] in
+            guard let coordinator, coordinator.needsSampleSync else { return }
+            coordinator.refresh()
+        }
+        view.deferPreset = { [weak coordinator] text in
+            guard let coordinator else { return false }
+            coordinator.deferPreset(text)
+            return true
+        }
         view.onZoom = { [weak model, weak view] size in
             model?.previewPointSize = size; view?.pointSize = size
         }
@@ -75,6 +84,34 @@ struct PreviewTextEditor: NSViewRepresentable {
         var styler: PreviewStyler!
         private let undo = UndoManager()
         private var isApplyingModelText = false
+        // A document replaces the undo baseline. Presets chosen after it are distinct edits.
+        private struct DeferredSample {
+            var revision: Int
+            var document: String?
+            var presets: [String] = []
+            var firstCommit: (composition: UInt64, text: String)?
+        }
+        private var deferredSample: DeferredSample?
+        private var lastCommittedComposition: UInt64 = 0
+        fileprivate var needsSampleSync: Bool {
+            syncedSampleTextRevision != model.sampleTextRevision || deferredSample != nil
+        }
+        private func pendingSample() -> DeferredSample {
+            if let deferredSample, deferredSample.revision == model.sampleTextRevision { return deferredSample }
+            return DeferredSample(
+                revision: model.sampleTextRevision,
+                document: syncedSampleTextRevision == model.sampleTextRevision ? nil : model.previewSampleText)
+        }
+        fileprivate func deferPreset(_ text: String) {
+            // Capture any unrendered document before updating the recipe. Even reselecting the
+            // current preset must replace the composition once it commits.
+            var pending = pendingSample()
+            model.setSampleText(text)
+            pending.revision = model.sampleTextRevision
+            pending.firstCommit = nil
+            if pending.presets.last != text { pending.presets.append(text) }
+            deferredSample = pending
+        }
         var syncedSampleTextRevision = 0
         var recordsHistory = false
         private(set) var recipeUpdates: [String] = []
@@ -100,8 +137,35 @@ struct PreviewTextEditor: NSViewRepresentable {
         func textDidChange(_ notification: Notification) {
             guard !isApplyingModelText, let view = textView, !view.hasMarkedText() else { return }
             let text = view.string
-            guard model.setSampleText(text, fromEditor: true) else { return }
+            if lastCommittedComposition != view.compositionID {
+                lastCommittedComposition = view.compositionID
+                // The first unmarked callback can beat SwiftUI's update for a newly loaded document.
+                if deferredSample == nil && needsSampleSync { deferredSample = pendingSample() }
+            }
+            // Ignore repeated notifications for this IME commit only. A new edit (including a
+            // preset chosen before the queued refresh) must supersede the deferred sample.
+            if let pending = deferredSample {
+                let revision = model.sampleTextRevision
+                if let first = pending.firstCommit, !text.utf8.elementsEqual(first.text.utf8),
+                    first.composition == view.compositionID || pending.revision == revision
+                {
+                    deferredSample = nil
+                } else {
+                    // A document can change between SwiftUI updates, including during a second composition.
+                    deferredSample = pendingSample()
+                    deferredSample?.firstCommit = (view.compositionID, text)
+                    Task { @MainActor [weak self] in
+                        guard let self, self.deferredSample?.revision == revision,
+                            self.textView?.hasMarkedText() == false
+                        else { return }
+                        self.refresh()
+                    }
+                    return
+                }
+            }
+            let changed = model.setSampleText(text, fromEditor: true)
             syncedSampleTextRevision = model.sampleTextRevision
+            guard changed else { return }
             if recordsHistory { recipeUpdates.append(text) }
             updateCaretAttribution(announce: false)
         }
@@ -128,25 +192,49 @@ struct PreviewTextEditor: NSViewRepresentable {
                 view.scheduleAttributionAnnouncement(for: next)
             }
         }
+        private func replace(_ pending: DeferredSample, in view: PreviewTextView) {
+            if let document = pending.document {
+                undo.disableUndoRegistration()
+                view.textStorage?.replaceCharacters(
+                    in: NSRange(location: 0, length: (view.string as NSString).length), with: document)
+                undo.enableUndoRegistration()
+                undo.removeAllActions()
+            }
+            for preset in pending.presets { view.replaceSampleUndoably(with: preset) }
+        }
+        private func sampleChange(for view: PreviewTextView) -> DeferredSample? {
+            guard needsSampleSync else { return nil }
+            var pending = pendingSample()
+            if view.hasMarkedText() {
+                deferredSample = pending
+                return nil
+            }
+            deferredSample = nil
+            sampleTextSyncCount += 1
+            syncedSampleTextRevision = pending.revision
+            if let document = pending.document, view.string.utf8.elementsEqual(document.utf8) {
+                // The new document can happen to equal the IME commit. Its undo history is still new.
+                undo.removeAllActions()
+                pending.document = nil
+            }
+            return pending.document == nil && pending.presets.isEmpty ? nil : pending
+        }
         func refresh() {
             guard let view = textView else { return }
             var needsCaretUpdate = false
-            if syncedSampleTextRevision != model.sampleTextRevision, !view.hasMarkedText() {
-                sampleTextSyncCount += 1
-                let modelText = model.previewSampleText
-                if !view.string.utf8.elementsEqual(modelText.utf8) {
-                    isApplyingModelText = true
-                    view.noteTextEdit()
-                    undo.disableUndoRegistration()
-                    view.textStorage?.replaceCharacters(
-                        in: NSRange(location: 0, length: (view.string as NSString).length), with: modelText)
-                    undo.enableUndoRegistration(); undo.removeAllActions(); isApplyingModelText = false
-                    needsCaretUpdate = true
-                }
-                syncedSampleTextRevision = model.sampleTextRevision
-            }
             let nextConfiguration = model.previewConfiguration
-            if styler.configuration != nextConfiguration {
+            let configurationChanged = styler.configuration != nextConfiguration
+            if let change = sampleChange(for: view) {
+                isApplyingModelText = true
+                view.noteTextEdit()
+                if configurationChanged {
+                    styler.apply(nextConfiguration) { self.replace(change, in: view) }
+                } else {
+                    replace(change, in: view)
+                }
+                isApplyingModelText = false
+                needsCaretUpdate = true
+            } else if configurationChanged {
                 styler.apply(nextConfiguration)
                 needsCaretUpdate = true
             }

@@ -67,6 +67,30 @@ import os
         rebuildFonts()
         reapplyAttributes()
     }
+    func apply(_ configuration: PreviewConfiguration, replacingText: () -> Void) {
+        let previous = self.configuration
+        let interval = signposter.beginInterval("PreviewModeChange")
+        defer { signposter.endInterval("PreviewModeChange", interval) }
+        let wasRestyling = isRestyling
+        do {
+            isRestyling = true
+            defer { isRestyling = wasRestyling }
+            replacingText()
+        }
+        cachedParagraphs = nil
+        cachedLength = 0
+        if previous != configuration {
+            self.configuration = configuration
+            if previous.mode != configuration.mode {
+                sources = [:]
+                sourceCacheClearCount += 1
+                rebuildFonts()
+            } else if previous.pointSize != configuration.pointSize || configuration.mix != nil {
+                rebuildFonts()
+            }
+        }
+        restyleAll()
+    }
     nonisolated func textStorage(
         _ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
         range editedRange: NSRange, changeInLength delta: Int
