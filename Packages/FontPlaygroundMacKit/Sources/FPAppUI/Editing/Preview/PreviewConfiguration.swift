@@ -26,6 +26,8 @@ public struct PreviewConfiguration: Equatable {
     public var mode: PreviewMode
     public var pointSize: Int
     public var colourByFont: Bool
+    // Reapply a replaced output even when its URL, coverage and routing are unchanged.
+    var builtFileRevision = 0
     public init(mode: PreviewMode, pointSize: Int, colourByFont: Bool) {
         self.mode = mode; self.pointSize = pointSize; self.colourByFont = colourByFont
     }

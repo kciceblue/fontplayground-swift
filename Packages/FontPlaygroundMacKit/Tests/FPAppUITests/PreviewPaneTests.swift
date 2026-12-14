@@ -151,6 +151,53 @@ import Testing
         var count: Int { lock.withLock { value } }
         func increment() { lock.withLock { value += 1 } }
     }
+    @Test func sampleOnlyRefreshPublishesBuiltFileChangesToThePane() async throws {
+        let f = try PreviewFixtureFonts()
+        let m = f.model([f.a, f.b], text: "a漢")
+        let url = f.root.appending(path: "Output.ttf")
+        let a = try Data(contentsOf: URL(fileURLWithPath: f.a.path))
+        let c = try Data(contentsOf: URL(fileURLWithPath: f.c.path))
+        try a.write(to: url, options: .atomic)
+        m.builtFont = .init(url: url, displayName: "Built", spec: m.recipe.forgeSpec())
+        let editor = PreviewTextEditor.makeEditor(model: m)
+        let pane = PreviewPane(model: m)
+        let styler = try #require(editor.coordinator.styler)
+        #expect(styler.configuration.isBuilt && m.missingNote() != nil)
+        func observePane() -> ScanCounter {
+            let invalidations = ScanCounter()
+            withObservationTracking {
+                _ = pane.body
+            } onChange: {
+                invalidations.increment()
+            }
+            return invalidations
+        }
+
+        let replaced = observePane()
+        m.recipe.setSampleText("aΩ")
+        #expect(replaced.count == 0)
+        try c.write(to: url, options: .atomic)
+        editor.coordinator.refreshFromViewUpdate()
+        await shellEventually { replaced.count == 1 }
+        #expect(styler.configuration.isBuilt && styler.configuration.source(of: "Ω") == 0)
+        #expect(m.missingNote() == nil)
+
+        let removed = observePane()
+        try FileManager.default.removeItem(at: url)
+        m.recipe.setSampleText("a漢")
+        editor.coordinator.refreshFromViewUpdate()
+        await shellEventually { removed.count == 1 }
+        #expect(!styler.configuration.isBuilt && !m.previewConfiguration.isBuilt)
+        #expect(m.missingNote() == nil)
+
+        let restored = observePane()
+        try a.write(to: url, options: .atomic)
+        m.recipe.setSampleText("ab漢")
+        editor.coordinator.refreshFromViewUpdate()
+        await shellEventually { restored.count == 1 }
+        #expect(styler.configuration.isBuilt && m.previewConfiguration.isBuilt)
+        #expect(m.missingNote() != nil)
+    }
     @Test func missingNoteReusesAnalysisInMixModeAndFallsBackInTrialAndBuiltModes() throws {
         let fixtures = try PreviewFixtureFonts()
         let model = fixtures.model([fixtures.a, fixtures.b], text: "a漢")

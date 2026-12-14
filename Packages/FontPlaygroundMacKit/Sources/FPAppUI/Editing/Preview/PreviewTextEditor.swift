@@ -216,6 +216,7 @@ struct PreviewTextEditor: NSViewRepresentable {
             let hasNonSizeChange =
                 hasSampleChange
                 || styler.configuration.mode != nextConfiguration.mode
+                || styler.configuration.builtFileRevision != nextConfiguration.builtFileRevision
                 || styler.configuration.colourByFont != nextConfiguration.colourByFont
             if hasNonSizeChange {
                 refresh()

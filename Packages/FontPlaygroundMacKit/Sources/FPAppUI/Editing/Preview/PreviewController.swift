@@ -2,12 +2,20 @@ import AppKit
 import CoreText
 import FPCore
 import FPMacServices
+import Observation
 
-@MainActor final class PreviewController {
-    weak var textView: PreviewTextView?
+@MainActor @Observable final class PreviewController {
+    @ObservationIgnored weak var textView: PreviewTextView?
     // Keep only the active output. A new build can replace a file without changing its URL.
-    private var builtCache: (url: URL, font: RenderedFont, coverage: CharacterSet)?
-    private var failedURLs = Set<URL>()
+    @ObservationIgnored private var builtCache: (url: URL, font: RenderedFont, coverage: CharacterSet)?
+    @ObservationIgnored private var failedURLs = Set<URL>()
+    private(set) var builtFileRevision = 0
+
+    // A refresh inside the editor can discover a new file without any structural recipe edit.
+    // Publish after the current view update so the badge, missing note and editor refresh together.
+    private func builtFileChanged() {
+        Task { @MainActor [weak self] in self?.builtFileRevision &+= 1 }
+    }
     func replaceAllUndoably(with text: String) -> Bool {
         guard let view = textView else { return false }
         if view.hasMarkedText() { return view.deferPreset(text) }
@@ -19,14 +27,21 @@ import FPMacServices
     }
     func focus() { if let view = textView { view.window?.makeFirstResponder(view) } }
     func builtCoverage(for url: URL, renderer: any FontRendering) -> CharacterSet? {
-        if let cached = builtCache, cached.url == url, cached.font.isFileCurrent { return cached.coverage }
+        let previous = builtCache.flatMap { $0.url == url ? $0 : nil }
+        if let previous, previous.font.isFileCurrent { return previous.coverage }
         builtCache = nil
         do {
             let font = try renderer.builtFont(at: url, pointSize: 30)
             let coverage = CTFontCopyCharacterSet(font.ctFont) as CharacterSet
             builtCache = (url, font, coverage)
+            if let previous {
+                if previous.font.hasFileStamp || previous.coverage != coverage { builtFileChanged() }
+            } else if failedURLs.contains(url) {
+                builtFileChanged()
+            }
             return coverage
         } catch {
+            if previous != nil { builtFileChanged() }
             // Log once, but a restored file must become available again.
             if failedURLs.insert(url).inserted {
                 AppLog.app.error(
@@ -43,9 +58,15 @@ extension AppModel {
             guard trial == nil, built.spec == structuralAnalysis.forgeSpec else { return nil }
             return previewController.builtCoverage(for: built.url, renderer: renderer)
         }
-        return .make(
+        var configuration = PreviewConfiguration.make(
             recipe: structuralRecipe, mix: structuralAnalysis.mix, forgeSpec: structuralAnalysis.forgeSpec,
             trial: trial, built: builtFont, builtCoverage: coverage, pointSize: previewPointSize,
             colourByFont: colourByFont)
+        if builtFont != nil {
+            // Also observe while falling back to the mix, so a restored output brings its badge back.
+            let revision = previewController.builtFileRevision
+            if configuration.isBuilt { configuration.builtFileRevision = revision }
+        }
+        return configuration
     }
 }
