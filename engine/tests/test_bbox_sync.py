@@ -1141,6 +1141,12 @@ def test_prune_duplicate_notdefs_falls_back_to_final_subset(
             orig_final_subset(f, cps_arg)
 
         monkeypatch.setattr(M, "final_subset", spy_final_subset)
+        if trigger in ("gsub_ref", "gpos_ref", "gdef_other_ref"):
+
+            def unexpected_traversal(*args) -> None:
+                pytest.fail("The subsetter already walks components for layout fallback")
+
+            monkeypatch.setattr(M, "_include_components", unexpected_traversal)
         if trigger == "extra_codepoint":
             target_cps = cps("a")
         elif trigger == "uvs_ref":

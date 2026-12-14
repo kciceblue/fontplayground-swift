@@ -232,10 +232,6 @@ def prune_duplicate_notdefs(font: TTFont, codepoints) -> None:
     if not unencoded:
         _prune_gdef_glyph_class_def(font, unencoded)
         return
-    _include_components(font, reachable)
-    if not named_duplicates.isdisjoint(reachable):
-        final_subset(font, codepoints)
-        return
 
     # Unencoded substitution outputs need full GSUB closure, including their components.
     for tag in ("GSUB", "GPOS"):
@@ -249,6 +245,12 @@ def prune_duplicate_notdefs(font: TTFont, codepoints) -> None:
             if attr != "GlyphClassDef" and _ot_table_references_any(val, unencoded):
                 final_subset(font, codepoints)
                 return
+
+    # Layout fallbacks already traverse the component graph in the subsetter.
+    _include_components(font, reachable)
+    if not named_duplicates.isdisjoint(reachable):
+        final_subset(font, codepoints)
+        return
 
     _prune_gdef_glyph_class_def(font, unencoded)
     if drop := unencoded - reachable:
