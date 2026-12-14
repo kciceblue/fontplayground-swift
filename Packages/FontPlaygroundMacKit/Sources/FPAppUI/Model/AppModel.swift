@@ -218,9 +218,16 @@ private struct MissingNoteCacheKey: Equatable {
         settings = SettingsStore(defaults: services.defaults, probe: services.fileProbe)
         renderer = services.renderer; build = BuildController()
         announcements = AccessibilityAnnouncementCoordinator(system: services.system, clock: clock)
-        let rowFontCache = RowFontCache(renderer: services.renderer)
+        let picker = PickerModel(clock: clock)
+        self.picker = picker
+        let rowFontCache = RowFontCache(
+            renderer: services.renderer,
+            canLoad: { [weak picker] in
+                picker?.isOpen == true
+            })
         self.rowFontCache = rowFontCache
-        picker = PickerModel(clock: clock)
+        rowFontCache.onFailedFace = { [weak picker] in picker?.recordPreviewFailure($0) }
+        rowFontCache.onFailuresCleared = { [weak picker] in picker?.clearPreviewFailures() }
         picker.scanStarted = { [weak rowFontCache] in rowFontCache?.invalidateCatalog() }
         let empty = Recipe()
         let initialAnalysis = empty.analyze()

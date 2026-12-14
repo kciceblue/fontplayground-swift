@@ -134,10 +134,21 @@ import os
             query: appliedQuery.trimmingCharacters(in: .whitespacesAndNewlines), language: language, count: listed,
             unreadable: 0, locale: locale)
     }
+    private var failedPreviews: [FaceKey: String] = [:]
+    func recordPreviewFailure(_ face: FaceRecord) {
+        guard failedPreviews[face.key] == nil, index.families[face.family]?.contains(face) == true else { return }
+        failedPreviews[face.key] = PickerText.previewFailure(family: face.family, path: face.key.description)
+    }
+    func clearPreviewFailures() {
+        if !failedPreviews.isEmpty { failedPreviews.removeAll() }
+    }
     var statusHelp: String {
-        PickerText.statusHelp(
+        let catalogHelp = PickerText.statusHelp(
             unreadable: status.unreadable, hidden: status.hiddenCount, duplicates: status.duplicateCount, locale: locale
         )
+        guard !failedPreviews.isEmpty else { return catalogHelp }
+        let previewHelp = failedPreviews.keys.sorted().compactMap { failedPreviews[$0] }
+        return ([catalogHelp] + previewHelp).filter { !$0.isEmpty }.joined(separator: "\n")
     }
     var useTitle: String { PickerText.use(currentFace?.family) }
     var isUseEnabled: Bool { isOpen && query == appliedQuery && currentFace != nil }

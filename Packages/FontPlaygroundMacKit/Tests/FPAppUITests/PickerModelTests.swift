@@ -308,10 +308,10 @@ import Testing
         cache.updateViewport(visible: visible, margin: margin, sizes: [18])
         #expect(cache.pendingCount <= 4)
         try await pickerEventually(timeout: .seconds(10)) {
-            cache.font(for: visible[0], size: 18) != nil
-                && cache.font(for: visible[1], size: 18) != nil
-                && cache.font(for: margin[0], size: 18) != nil
-                && cache.font(for: margin[1], size: 18) != nil
+            cache.isCached(visible[0], size: 18)
+                && cache.isCached(visible[1], size: 18)
+                && cache.isCached(margin[0], size: 18)
+                && cache.isCached(margin[1], size: 18)
         }
         let order = renderer.loadedKeys
         let vis0 = try #require(order.firstIndex(of: visible[0].key))

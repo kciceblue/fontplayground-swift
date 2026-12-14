@@ -282,6 +282,34 @@ import Testing
         let cell = try #require(rig.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? FontRowCellView)
         #expect(cell.drewInOwnFace)
     }
+    @Test func outgoingCellsCannotRestartLoadsAndFailuresRemainInDiagnosticsUntilRescan() async throws {
+        let temp = try ShellTempDirectory()
+        let renderer = PickerTestRenderer(failurePath: F.l.path)
+        let app = AppModel(services: .testing(root: temp.url, defaults: temp.defaults, renderer: renderer))
+        app.catalogFaces = F.catalog
+        app.openPicker(.init(languageID: "latin"))
+        let cache = app.rowFontCache
+        defer { app.cancelPicker(); cache.removeAll() }
+        cache.updateViewport(visible: [F.l, F.z], margin: [], sizes: [14, 18])
+        try await pickerEventually { cache.isIdle }
+        let failure = PickerText.previewFailure(family: F.l.family, path: F.l.key.description)
+        #expect(app.picker.statusHelp == failure)
+        #expect(FontPickerView.showsDiagnosticTrigger(statusHelp: app.picker.statusHelp))
+        let calls = renderer.count
+
+        app.cancelPicker()
+        #expect(cache.font(for: F.z, size: 18) != nil)
+        #expect(cache.font(for: F.z, size: 22) == nil)
+        cache.updateViewport(visible: [F.z], margin: [], sizes: [22])
+        #expect(cache.isIdle && renderer.count == calls)
+        app.openPicker(.init(languageID: "latin"))
+        #expect(app.picker.statusHelp == failure)
+        #expect(cache.font(for: F.l, size: 18) == nil && cache.isIdle)
+        var scanning = CatalogStatus()
+        scanning.isScanning = true
+        app.catalogStatus = scanning
+        #expect(app.picker.statusHelp.isEmpty)
+    }
     @Test func appModelRetainsRowFontCacheAcrossReopenAndClearsOnRescan() async throws {
         let temp = try ShellTempDirectory()
         let renderer = PickerTestRenderer()
@@ -318,6 +346,7 @@ import Testing
         app.receiveSnapshot(ShellSnapshot.make(faces: [F.z], facesRevision: 1))
         #expect(app.rowFontCache.cachedCount == 0)
         app.receiveSnapshot(ShellSnapshot.make(faces: F.catalog, facesRevision: 2))
+        app.openPicker(.init(languageID: "latin"))
         #expect(app.rowFontCache.font(for: F.l, size: 18) == nil)
         try await pickerEventually { app.rowFontCache.font(for: F.l, size: 18) != nil }
         #expect(renderer.count > loadsAfterFirstOpen)

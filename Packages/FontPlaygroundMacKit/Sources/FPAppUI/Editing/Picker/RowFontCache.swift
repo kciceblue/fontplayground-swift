@@ -44,6 +44,7 @@ import os
     }
 
     private let renderer: any FontRendering
+    private let canLoad: () -> Bool
     private let maxConcurrentLoads: Int
     private let maxPending: Int
     private let entries: LRUCache<Key, CTFont>
@@ -58,6 +59,8 @@ import os
     private var notifyTask: Task<Void, Never>?
     private nonisolated static let signposter = OSSignposter(
         subsystem: "io.github.kciceblue.fontplayground", category: "Picker")
+    var onFailedFace: (FaceRecord) -> Void = { _ in }
+    var onFailuresCleared: () -> Void = {}
     var onInvalidated: () -> Void = {}
     var onFontsReady: (Set<FaceKey>) -> Void = { _ in }
     var pendingCount: Int { visiblePending.count + marginPending.count }
@@ -65,18 +68,25 @@ import os
     var isIdle: Bool { workerTasks.isEmpty && queued.isEmpty }
 
     init(
-        renderer: any FontRendering, capacity: Int = 512, maxConcurrentLoads: Int = 4, maxPending: Int = 128
+        renderer: any FontRendering, capacity: Int = 512, maxConcurrentLoads: Int = 4, maxPending: Int = 128,
+        canLoad: @escaping () -> Bool = { true }
     ) {
         self.renderer = renderer
+        self.canLoad = canLoad
         entries = LRUCache(capacity: max(1, capacity))
         self.maxConcurrentLoads = max(1, maxConcurrentLoads)
         self.maxPending = max(1, maxPending)
     }
 
+    func isCached(_ face: FaceRecord, size: CGFloat) -> Bool {
+        entries.contains(Key(face: face, size: size))
+    }
+
     func font(for face: FaceRecord, size: CGFloat) -> CTFont? {
         let key = Key(face: face, size: size)
         if let font = entries.value(for: key) { return font }
-        guard !failures.contains(key) else { return nil }
+        // Outgoing cells can still draw while the sidebar animates closed.
+        guard canLoad(), !failures.contains(key) else { return nil }
         enqueueVisible(Request(key: key, face: face))
         startWorkersIfNeeded()
         return nil
@@ -90,6 +100,7 @@ import os
 
     func updateViewport(visible: [FaceRecord], margin: [FaceRecord], sizes: [CGFloat]) {
         clearViewport()
+        guard canLoad() else { return }
         for size in sizes {
             for face in visible {
                 let key = Key(face: face, size: size)
@@ -203,6 +214,7 @@ import os
         case .failed(let key, let face, let message):
             inFlight.remove(key)
             failures.insert(key)
+            onFailedFace(face)
             NSLog("Picker font unavailable at %@#%d: %@", face.path, face.index, message)
         }
         guard !Task.isCancelled, let next = popNextRequest() else {
@@ -253,6 +265,7 @@ import os
         notifyTask = nil
         entries.removeAll()
         failures = []
+        onFailuresCleared()
         clearViewport()
         inFlight = []
         readyFaces = []

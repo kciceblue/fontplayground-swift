@@ -6866,6 +6866,24 @@
         }
       }
     },
+    "Couldn't load the font preview for %@ (%@).": {
+      "comment": "picker.preview.failure",
+      "generatesSymbol": false,
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't load the font preview for %@ (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法载入 %@ 的字体预览（%@）。"
+          }
+        }
+      }
+    },
     "Font Diagnostics": {
       "comment": "picker.diagnostics.title",
       "generatesSymbol": false,
