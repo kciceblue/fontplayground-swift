@@ -47,6 +47,7 @@ import os
         let key: Key
         let face: FaceRecord
         var previous: RenderedFont?
+        var previewText: String?
     }
     private enum LoadOutcome: Sendable {
         case loaded(Key, RenderedFont)
@@ -63,6 +64,7 @@ import os
     private var marginPending: [Request] = []
     private var queued: Set<Key> = []
     private var inFlight: Set<Key> = []
+    private var preview: (sample: String, sampleSize: CGFloat, familySize: CGFloat)?
     private var startScheduled = false
     private var workerTasks: [UUID: Task<Void, Never>] = [:]
     private var generation: UInt64 = 0
@@ -108,14 +110,19 @@ import os
     }
 
     func clearViewport() {
+        preview = nil
         visiblePending.removeAll(keepingCapacity: true)
         marginPending.removeAll(keepingCapacity: true)
         queued.removeAll(keepingCapacity: true)
     }
 
-    func updateViewport(visible: [FaceRecord], margin: [FaceRecord], sizes: [CGFloat]) {
+    func updateViewport(
+        visible: [FaceRecord], margin: [FaceRecord], sizes: [CGFloat],
+        preview: (sample: String, sampleSize: CGFloat, familySize: CGFloat)? = nil
+    ) {
         clearViewport()
         guard canLoad() else { return }
+        self.preview = preview
         for size in sizes {
             for face in visible {
                 let key = Key(face: face, size: size)
@@ -174,6 +181,10 @@ import os
                 continue
             }
             request.previous = entries.peek(request.key)?.font
+            if let preview {
+                if request.key.size == preview.sampleSize { request.previewText = preview.sample }
+                if request.key.size == preview.familySize { request.previewText = request.face.family }
+            }
             return request
         }
         return nil
@@ -221,6 +232,15 @@ import os
                 return .loaded(request.key, previous)
             }
             let rendered = try renderer.font(for: .init(face: request.face, pointSize: request.key.size))
+            // Descriptor creation alone leaves layout and glyph tables cold. Resolve the requested
+            // preview on this worker before the cell's first draw. Layout objects stay on this thread.
+            if let text = request.previewText, !Task.isCancelled {
+                let line = CTLineCreateWithAttributedString(
+                    NSAttributedString(
+                        string: text,
+                        attributes: [NSAttributedString.Key(kCTFontAttributeName as String): rendered.ctFont]))
+                _ = CTLineGetImageBounds(line, nil)
+            }
             return .loaded(request.key, rendered)
         } catch {
             return .failed(request.key, request.face, String(describing: error))
@@ -275,8 +295,12 @@ import os
 
     func invalidateCatalog() {
         removeAll()
-        // Coalesce invalidations from the same snapshot. A filtered-out change need not update
-        // the table, but visible rows still need to replace their cancelled loads.
+        refreshViewport()
+    }
+
+    /// An in-place reopen or filtered-out catalog change can leave the table cells intact.
+    /// Refresh them even if validation fails and there is no new font to announce.
+    private func refreshViewport() {
         let expected = generation
         Task { @MainActor [weak self] in
             guard let self, expected == self.generation else { return }
@@ -285,7 +309,7 @@ import os
     }
 
     func removeAll() {
-        beginSession()
+        resetRequests()
         entries.removeAll()
         failures = []
         onFailuresCleared()
@@ -293,6 +317,11 @@ import os
 
     /// Retain completed entries, but do not let a load from the old session validate the new one.
     func beginSession() {
+        resetRequests()
+        refreshViewport()
+    }
+
+    private func resetRequests() {
         generation &+= 1
         for task in workerTasks.values { task.cancel() }
         // Cancelled loads still occupy a worker slot until the renderer returns.

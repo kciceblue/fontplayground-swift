@@ -172,7 +172,13 @@ struct FontListView: NSViewRepresentable {
                 return
             }
             let visibleIndices = visibleRange.location..<min(previousRows.count, NSMaxRange(visibleRange))
-            let visibleFaces = visibleIndices.compactMap { previousRows[$0].familyRow?.face }
+            var needsDetail = false
+            func record(at index: Int) -> FaceRecord? {
+                guard let row = previousRows[index].familyRow else { return nil }
+                if !row.nativeName.isEmpty { needsDetail = true }
+                return row.face
+            }
+            let visibleFaces = visibleIndices.compactMap { record(at: $0) }
 
             let expandedRange = table.rows(in: visibleRect.insetBy(dx: 0, dy: -visibleRect.height))
             var marginFaces: [FaceRecord] = []
@@ -188,16 +194,20 @@ struct FontListView: NSViewRepresentable {
                     let belowIndex = belowIterator.next()
                     let aboveIndex = aboveIterator.next()
                     if belowIndex == nil && aboveIndex == nil { break }
-                    if let belowIndex, let face = previousRows[belowIndex].familyRow?.face {
+                    if let belowIndex, let face = record(at: belowIndex) {
                         marginFaces.append(face)
                     }
-                    if let aboveIndex, let face = previousRows[aboveIndex].familyRow?.face {
+                    if let aboveIndex, let face = record(at: aboveIndex) {
                         marginFaces.append(face)
                     }
                 }
             }
+            // The detail face is only used for native names. Tags use the system font.
+            var sizes = [metrics.sample, metrics.family]
+            if needsDetail { sizes.append(metrics.detail) }
             cache.updateViewport(
-                visible: visibleFaces, margin: marginFaces, sizes: [metrics.sample, metrics.family, metrics.detail])
+                visible: visibleFaces, margin: marginFaces, sizes: sizes,
+                preview: (model.language.pickerSample, metrics.sample, metrics.family))
         }
 
     }

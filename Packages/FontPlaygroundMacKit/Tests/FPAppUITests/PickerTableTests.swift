@@ -336,6 +336,33 @@ import Testing
         #expect(cache.font(for: face, size: 18) == nil && renderer.fontCalls == 3)
         #expect(app.picker.statusHelp == PickerText.previewFailure(family: face.family, path: face.key.description))
     }
+    @Test func reopeningInPlaceInvalidatesVisibleCellsEvenWhenTheFileIsGone() async throws {
+        let f = try PreviewFixtureFonts()
+        let app = AppModel(services: .testing(root: f.root, defaults: f.temp.defaults, renderer: f.renderer))
+        let face = f.a
+        app.catalogFaces = [face]
+        app.openPicker(.init(languageID: "any"))
+        let rig = PickerTableRig(model: app.picker, cache: app.rowFontCache)
+        defer { app.cancelPicker(); rig.cache.removeAll(); rig.window.close() }
+        rig.draw()
+        try await pickerEventually { rig.cache.isIdle && rig.cache.isCached(face, size: 18) }
+        rig.draw()
+        let index = try #require(app.picker.rows.firstIndex { $0.familyRow?.face.key == face.key })
+        let cell = try #require(rig.table.view(atColumn: 0, row: index, makeIfNecessary: false) as? FontRowCellView)
+        #expect(cell.drewInOwnFace)
+        try FileManager.default.removeItem(atPath: face.path)
+        let invalidate = rig.cache.onInvalidated
+        var redrawn = false
+        rig.cache.onInvalidated = {
+            cell.needsDisplay = false
+            invalidate()
+            redrawn = cell.needsDisplay
+        }
+        app.openPicker(.init(languageID: "any"))
+        try await pickerEventually { redrawn && rig.cache.isIdle && !app.picker.statusHelp.isEmpty }
+        rig.draw()
+        #expect(!cell.drewInOwnFace && !rig.cache.isCached(face, size: 18))
+    }
     @Test func staleMetadataCannotHideCachedFailure() async throws {
         let temp = try ShellTempDirectory(), renderer = PickerTestRenderer(failurePath: F.l.path)
         let app = AppModel(services: .testing(root: temp.url, defaults: temp.defaults, renderer: renderer))

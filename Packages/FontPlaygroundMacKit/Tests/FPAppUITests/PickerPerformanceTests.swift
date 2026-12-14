@@ -97,9 +97,15 @@ import Testing
         repeat {
             let start = ContinuousClock.now
             rig.scroll.contentView.scroll(to: CGPoint(x: 0, y: min(y, end)))
-            rig.scroll.reflectScrolledClipView(rig.scroll.contentView); rig.draw()
-            samples.append(milliseconds(start))
+            rig.scroll.reflectScrolledClipView(rig.scroll.contentView)
+            let moved = milliseconds(start)
+            rig.draw()
+            let elapsed = milliseconds(start)
+            samples.append(elapsed)
             let visible = rig.table.rows(in: rig.table.visibleRect)
+            if elapsed > 16.7 * factor {
+                print("WP503 step \(step), rows \(visible), scroll \(moved) ms, draw \(elapsed - moved) ms")
+            }
             if visible.location != NSNotFound {
                 for index in visible.location..<min(rig.model.rows.count, NSMaxRange(visible)) {
                     guard let face = rig.model.rows[index].familyRow?.face else { continue }
