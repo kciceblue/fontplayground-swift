@@ -29,6 +29,9 @@ public enum BuildText {
         localized: "Installing your font…", bundle: .module, comment: "build.installingStatus")
     public static let savingStatus = String(
         localized: "Saving your font…", bundle: .module, comment: "build.savingStatus")
+    public static let saveUnconfirmed = String(
+        localized: "Check the destination folder to see if the font was saved.", bundle: .module,
+        comment: "build.saveUnconfirmed")
     public static let engineMissing = String(
         localized: "Font Playground can't find its font engine. Reinstall the app.", bundle: .module,
         comment: "build.engineMissing")

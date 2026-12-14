@@ -233,13 +233,12 @@ import Observation
                     try writeFile(data, url, permit)
                 }.value
                 guard self.current(id) else { return }
-                self.savedURL = url; self.state = .saved; self.attention()
-                app.announcements.announce(
-                    BuildText.savedStatus(ShellText.shortPath(url.path, home: NSHomeDirectory())),
-                    priority: .medium, channel: .buildStatus)
+                self.didSave(url)
             } catch {
                 guard self.current(id) else { return }
-                if permit.isCancelled || error is CancellationError {
+                if case .failed(let failure) = permit.status {
+                    self.fail(BuildText.saveError(failure.localizedDescription))
+                } else if permit.isCancelled || error is CancellationError {
                     self.state = .cancelled
                     app.announcements.announce(BuildText.cancelled, priority: .medium, channel: .buildStatus)
                 } else {
@@ -247,6 +246,12 @@ import Observation
                 }
             }
         }
+    }
+    private func didSave(_ url: URL) {
+        savedURL = url; state = .saved; attention()
+        app?.announcements.announce(
+            BuildText.savedStatus(ShellText.shortPath(url.path, home: NSHomeDirectory())),
+            priority: .medium, channel: .buildStatus)
     }
     func build() {
         guard mayStart else { return }
@@ -376,8 +381,8 @@ import Observation
     }
     public func cancelAndWait() async {
         guard let task else { return }
-        let id = runID, output = outputURL
-        savePermit?.cancel()
+        let id = runID, output = outputURL, permit = savePermit
+        permit?.cancel()
         cancel(); Self.cancelOffMainThread(task)
         await withCheckedContinuation { continuation in
             let race = BuildWaitRace(continuation)
@@ -392,8 +397,18 @@ import Observation
         if current(id) {
             runID = UUID(); self.task = nil; pendingOperation = false
             if isBusy {
-                state = .cancelled
-                app?.announcements.announce(BuildText.cancelled, priority: .medium, channel: .buildStatus)
+                // A slow directory sync can outlast the deadline after the file is already visible.
+                switch permit?.status {
+                case .published(let path):
+                    didSave(URL(fileURLWithPath: path))
+                case .publishing:
+                    fail(BuildText.saveUnconfirmed)
+                case .failed(let error):
+                    fail(BuildText.saveError(error.localizedDescription))
+                default:
+                    state = .cancelled
+                    app?.announcements.announce(BuildText.cancelled, priority: .medium, channel: .buildStatus)
+                }
             }
             if let output, let app { BuildOutputs.delete(output, builds: app.services.paths.builds) }
             outputURL = nil; endActivity()

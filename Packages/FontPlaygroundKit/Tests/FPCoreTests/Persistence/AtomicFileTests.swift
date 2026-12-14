@@ -25,6 +25,20 @@ struct AtomicFileTests {
             #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["existing.fontrecipe"])
         }
     }
+    @Test func publicationRemainsCommittedAcrossLateCancellation() throws {
+        try withTemporaryDirectory { directory in
+            let path = directory.appendingPathComponent("Done.ttf")
+            let permit = AtomicFile.WritePermit()
+            try AtomicFile.write(Data("finished".utf8), to: path.path, permit: permit)
+            permit.cancel()
+            guard case .published(let savedPath) = permit.status else {
+                Issue.record("A completed rename must survive late cancellation")
+                return
+            }
+            #expect(savedPath == path.path && !permit.isCancelled)
+            #expect(try Data(contentsOf: path) == Data("finished".utf8))
+        }
+    }
     @Test func cancelledWriteCannotReplaceANewerFileOrLeaveTemporaryData() throws {
         try withTemporaryDirectory { directory in
             let path = directory.appendingPathComponent("new.ttf")
@@ -38,7 +52,8 @@ struct AtomicFileTests {
             #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["new.ttf"])
         }
     }
-    @Test func cancellationUnlinksStagedDataWhileTheWriterIsStillBlocked() throws {
+    @Test(arguments: [true, false])
+    func cancellationCleansUpStagedDataWhileTheWriterIsStillBlocked(blockCleanup: Bool) throws {
         try withTemporaryDirectory { directory in
             let path = directory.appendingPathComponent("Saved.ttf")
             let original = Data("original".utf8)
@@ -48,11 +63,17 @@ struct AtomicFileTests {
             let permit = AtomicFile.WritePermit(publicationLock: publication)
             let writer = DispatchGroup()
             let files = FileManager.default
-            // Keep the writer away from rename and its cleanup defer until cancellation has removed the file.
+            // Block publication until the independent cancellation cleanup has run.
             try publication.withLock {
                 DispatchQueue.global().async(group: writer) {
-                    #expect(throws: CancellationError.self) {
-                        try AtomicFile.write(replacement, to: path.path, permit: permit)
+                    if blockCleanup {
+                        #expect(throws: POSIXError.self) {
+                            try AtomicFile.write(replacement, to: path.path, permit: permit)
+                        }
+                    } else {
+                        #expect(throws: CancellationError.self) {
+                            try AtomicFile.write(replacement, to: path.path, permit: permit)
+                        }
                     }
                 }
                 let deadline = ContinuousClock.now + .seconds(5)
@@ -63,18 +84,33 @@ struct AtomicFileTests {
                     }
                     if staged == nil { Thread.sleep(forTimeInterval: 0.005) }
                 } while staged == nil && ContinuousClock.now < deadline
-                permit.cancel()
                 let temporary = try #require(staged)
+                if blockCleanup {
+                    // Unlink must fail for a directory, even under a privileged test runner.
+                    try files.removeItem(at: temporary)
+                    try files.createDirectory(at: temporary, withIntermediateDirectories: false)
+                }
+                permit.cancel()
                 let cleanupDeadline = ContinuousClock.now + .seconds(5)
                 while files.fileExists(atPath: temporary.path), ContinuousClock.now < cleanupDeadline {
+                    if case .failed = permit.status { break }
                     Thread.sleep(forTimeInterval: 0.005)
                 }
-                #expect(!files.fileExists(atPath: temporary.path))
+                if blockCleanup {
+                    guard case .failed = permit.status else {
+                        Issue.record("Persistent cleanup failure was lost")
+                        return
+                    }
+                } else {
+                    #expect(!files.fileExists(atPath: temporary.path))
+                }
                 #expect(writer.wait(timeout: .now()) == .timedOut)
             }
             #expect(writer.wait(timeout: .now() + 5) == .success)
             #expect(try Data(contentsOf: path) == original)
-            #expect(try files.contentsOfDirectory(atPath: directory.path) == ["Saved.ttf"])
+            if !blockCleanup {
+                #expect(try files.contentsOfDirectory(atPath: directory.path) == ["Saved.ttf"])
+            }
         }
     }
     @Test func createsMissingParentFolders() throws {

@@ -281,6 +281,7 @@ final class ShellFileWriter: @unchecked Sendable {
     private var writes: [URL: Int] = [:]
     private var failure: (any Error)?
     private var hook: (@Sendable (URL) -> Void)?
+    private var completed: (@Sendable () -> Void)?
     var error: (any Error)? {
         get { lock.withLock { failure } }
         set { lock.withLock { failure = newValue } }
@@ -288,6 +289,10 @@ final class ShellFileWriter: @unchecked Sendable {
     var beforeWrite: (@Sendable (URL) -> Void)? {
         get { lock.withLock { hook } }
         set { lock.withLock { hook = newValue } }
+    }
+    var afterWrite: (@Sendable () -> Void)? {
+        get { lock.withLock { completed } }
+        set { lock.withLock { completed = newValue } }
     }
     func count(_ url: URL) -> Int { lock.withLock { writes[url, default: 0] } }
     func write(_ data: Data, to url: URL, permit: AtomicFile.WritePermit?) throws {
@@ -298,6 +303,7 @@ final class ShellFileWriter: @unchecked Sendable {
             if let failure { throw failure }
             try AtomicFile.write(data, to: url.path, permit: permit)
         }
+        if permit != nil { afterWrite?() }
     }
 }
 final class ShellSweepRecorder: @unchecked Sendable {

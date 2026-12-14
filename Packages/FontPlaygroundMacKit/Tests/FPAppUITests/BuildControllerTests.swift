@@ -374,6 +374,23 @@ extension BuildFlowIntegration {
             #expect(r.build.lastErrorDetail == nil)
             #expect(try Data(contentsOf: url) == original)
         }
+        @Test func quitAfterRenameReportsTheSavedCopyEvenWhenTheWriterIsBlocked() async throws {
+            let r = try BuildTestRig(); defer { r.cleanup() }
+            try await r.forge()
+            let gate = BlockingFileWriteGate()
+            defer { gate.release() }
+            r.writer.afterWrite = { gate.recordAndWait(isMainThread: Thread.isMainThread) }
+            let url = r.temp.url.appendingPathComponent("Committed.ttf")
+            r.panels.saveAnswers = [url]
+            r.build.saveCopy()
+            await shellEventually { gate.started }
+            #expect(r.build.state == .saving && FileManager.default.fileExists(atPath: url.path))
+            r.model.beginTermination()
+            await r.build.cancelAndWait()
+            #expect(r.build.state == .saved && r.build.savedURL == url)
+            #expect(r.build.lastErrorDetail == nil)
+            #expect(!r.system.announcements.contains { $0.message == BuildText.cancelled })
+        }
         @Test func saveCopyRunsOffMainActorAndIgnoresStaleCompletionAfterReset() async throws {
             let r = try BuildTestRig(); defer { r.cleanup() }
             try await r.forge()
