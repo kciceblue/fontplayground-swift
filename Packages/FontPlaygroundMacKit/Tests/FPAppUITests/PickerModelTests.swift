@@ -303,7 +303,7 @@ import Testing
         let margin = [F.make("Margin A"), F.make("Margin B")]
 
         cache.updateViewport(visible: stale, margin: margin, sizes: [18])
-        #expect(cache.pendingCount <= 4)
+        #expect(cache.pendingCount == 4 && renderer.count == 0)
 
         cache.updateViewport(visible: visible, margin: margin, sizes: [18])
         #expect(cache.pendingCount <= 4)
@@ -318,9 +318,8 @@ import Testing
         let vis1 = try #require(order.firstIndex(of: visible[1].key))
         let mar0 = try #require(order.firstIndex(of: margin[0].key))
         #expect(vis0 < mar0 && vis1 < mar0)
-        // Stale faces beyond the first in-flight worker were pruned from the pending queue.
-        let loadedStale = stale.filter { order.contains($0.key) }.count
-        #expect(loadedStale <= 1)
+        // Synchronous scrolling replaced the entire viewport before the next actor turn.
+        #expect(stale.allSatisfy { !order.contains($0.key) })
     }
     @Test func staleRowCannotSupplyAReplacementAtTheSameKey() async throws {
         let renderer = PickerTestRenderer()

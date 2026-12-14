@@ -615,7 +615,7 @@ Table configuration:
 
 **Fonts for rows.** `AppModel` retains one main-actor `RowFontCache` across picker sessions. Closing the picker drops queued rows and keeps completed fonts. On reopening, workers recheck each requested file-backed font against its original file stamp before reuse. A changed or missing file goes through the renderer again. A scan start or changed catalog clears it, discards late completions and restarts visible loads even if the rows stay the same. Cache keys include the byte-exact path, face index, point size, file revision and rendering metadata so a delayed row cannot populate a replacement's entry. The 512-entry cache evicts the least recently used font. Each failed request logs once and keeps the placeholder until invalidation. Font Diagnostics lists each failed face once, including after reopening. Cells still visible during the closing transition can read cached fonts without starting more loads.
 
-- `font(for:size:)` returns a hit immediately. On a miss it queues a request and returns nil. Up to four detached workers load through `FontRendering`. No font creation runs synchronously in a cell.
+- `font(for:size:)` returns a hit immediately. On a miss it queues a request and returns nil. The next main-actor turn starts up to four detached workers to load through `FontRendering`. Multiple viewport changes during a draw share this scheduled start. No font creation runs synchronously in a cell.
 - `updateViewport(visible:margin:sizes:)` replaces pending requests on scroll or reload. Prioritize visible samples, then other visible requests, then nearby rows. Keep at most 128 pending requests.
 - `onFontsReady` batches face keys on the main actor. Set `needsDisplay` on existing visible cells without a partial table reload.
 

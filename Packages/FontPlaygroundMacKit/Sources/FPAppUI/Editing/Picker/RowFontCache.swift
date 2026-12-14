@@ -63,6 +63,7 @@ import os
     private var marginPending: [Request] = []
     private var queued: Set<Key> = []
     private var inFlight: Set<Key> = []
+    private var startScheduled = false
     private var workerTasks: [UUID: Task<Void, Never>] = [:]
     private var generation: UInt64 = 0
     private var readyFaces: Set<FaceKey> = []
@@ -102,7 +103,7 @@ import os
         // Outgoing cells can still draw while the sidebar animates closed.
         guard canLoad(), !failures.contains(key) else { return nil }
         enqueueVisible(Request(key: key, face: face))
-        startWorkersIfNeeded()
+        scheduleWorkers()
         return nil
     }
 
@@ -134,7 +135,7 @@ import os
             }
         }
         trimPendingToCap()
-        startWorkersIfNeeded()
+        scheduleWorkers()
     }
 
     private func enqueueVisible(_ request: Request) {
@@ -176,6 +177,19 @@ import os
             return request
         }
         return nil
+    }
+
+    // Bounds notifications and cell draws can enqueue several overlapping viewports in one
+    // turn. Let the main actor finish drawing before starting CoreText descriptor work.
+    private func scheduleWorkers() {
+        guard !startScheduled, !queued.isEmpty, workerTasks.count < maxConcurrentLoads else { return }
+        startScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.startScheduled = false
+            guard self.canLoad() else { self.clearViewport(); return }
+            self.startWorkersIfNeeded()
+        }
     }
 
     private func startWorkersIfNeeded() {
