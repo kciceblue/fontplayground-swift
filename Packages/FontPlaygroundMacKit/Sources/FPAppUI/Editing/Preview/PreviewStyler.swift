@@ -23,7 +23,7 @@ import os
     private var missing: [NSAttributedString.Key: Any] = [:]
     private var cachedParagraphs: [ParagraphRuns]?
     private var cachedLength = 0
-    private var materialFonts: [RenderedFont] = []
+    private var displayedFonts: [RenderedFont] = []
     private var failedPaths = Set<String>()
     private(set) var restyledRanges: [NSRange] = []
     private(set) var fontRebuildCount = 0
@@ -46,12 +46,12 @@ import os
         restyleAll()
     }
     func resetRestyleLog() { restyledRanges = [] }
-    private var materialFontsAreCurrent: Bool {
-        guard let mix = configuration.mix else { return true }
-        return materialFonts.count == mix.fonts.count && materialFonts.allSatisfy(\.isFileCurrent)
+    private var displayedFontsAreCurrent: Bool {
+        let expectedCount = configuration.isBuilt ? 1 : (configuration.mix?.fonts.count ?? 0)
+        return displayedFonts.count == expectedCount && displayedFonts.allSatisfy(\.isFileCurrent)
     }
-    func revalidateMaterialFonts() {
-        guard !materialFontsAreCurrent else { return }
+    func revalidateDisplayedFonts() {
+        guard !displayedFontsAreCurrent else { return }
         rebuildFonts()
         reapplyAttributes()
     }
@@ -71,14 +71,14 @@ import os
             return
         }
         if previous.mode == configuration.mode && previous.pointSize == configuration.pointSize {
-            // Colour by Font only colours a mix; in .empty and .built a colour-only change draws nothing new.
-            guard configuration.mix != nil else { return }
-            // A missing font may have reappeared. Recheck each rendered file before retaining its CTFont.
-            guard materialFontsAreCurrent else {
+            // A colour update can also flush a zoom back to its starting size. Check the actual drawing,
+            // even for a built output replaced with another font covering the same characters.
+            guard displayedFontsAreCurrent else {
                 rebuildFonts()
                 reapplyAttributes()
                 return
             }
+            guard configuration.mix != nil else { return }
             updateDisplayAttributes()
             reapplyDisplayAttributes()
             return
@@ -107,12 +107,12 @@ import os
                 rebuildFonts()
             } else if previous.mode != configuration.mode || previous.pointSize != configuration.pointSize {
                 rebuildFonts()
-            } else if configuration.mix != nil && materialFontsAreCurrent {
-                updateDisplayAttributes()
-            } else if configuration.mix != nil {
+            } else if !displayedFontsAreCurrent {
                 rebuildFonts()
+            } else if configuration.mix != nil {
+                updateDisplayAttributes()
             }
-        } else if !materialFontsAreCurrent {
+        } else if !displayedFontsAreCurrent {
             rebuildFonts()
         }
         restyleAll()
@@ -149,7 +149,7 @@ import os
     }
     private func rebuildFonts() {
         fontRebuildCount += 1
-        materialFonts.removeAll(keepingCapacity: true)
+        displayedFonts.removeAll(keepingCapacity: true)
         let size = CGFloat(configuration.pointSize)
         let fonts: [CTFont]
         let baseIndex: Int
@@ -160,7 +160,7 @@ import os
                 do {
                     let rendered = try cache[request] ?? renderer.font(for: request)
                     cache[request] = rendered
-                    materialFonts.append(rendered)
+                    displayedFonts.append(rendered)
                     return rendered.ctFont
                 } catch {
                     return missingFont(size: size * font.scale, path: font.face.path, error: error)
@@ -168,7 +168,11 @@ import os
             }
             baseIndex = min(max(0, mix.baseIndex), fonts.count - 1)
         } else if case .built(let built, _) = configuration.mode {
-            do { fonts = [try renderer.builtFont(at: built.url, pointSize: size).ctFont] } catch {
+            do {
+                let rendered = try renderer.builtFont(at: built.url, pointSize: size)
+                displayedFonts.append(rendered)
+                fonts = [rendered.ctFont]
+            } catch {
                 fonts = [missingFont(size: size, path: built.url.path, error: error)]
             }
             baseIndex = 0

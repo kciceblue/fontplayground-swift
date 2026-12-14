@@ -276,8 +276,8 @@ struct PreviewTextEditor: NSViewRepresentable {
                 styler.apply(nextConfiguration)
                 needsCaretUpdate = true
             } else if hadPendingZoom {
-                // A coalesced zoom can return to the starting size while a material changes on disk.
-                styler.revalidateMaterialFonts()
+                // A coalesced zoom can return to the starting size while the displayed file changes on disk.
+                styler.revalidateDisplayedFonts()
             }
             if view.pointSize != model.previewPointSize {
                 view.pointSize = model.previewPointSize

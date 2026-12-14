@@ -514,6 +514,58 @@ import Testing
         }
         #expect(v.string == "漢\nc\n漢" && m.recipe.sampleText == v.string)
     }
+    @Test func roundTripZoomRevalidatesBuiltOutputAndCoverage() async throws {
+        let f = try PreviewFixtureFonts()
+        let m = f.model([f.a, f.b], text: "a漢Ω")
+        let output = f.root.appending(path: "Built.ttf")
+        let first = try Data(contentsOf: URL(fileURLWithPath: f.a.path))
+        let second = try Data(contentsOf: URL(fileURLWithPath: f.c.path))
+        try first.write(to: output, options: .atomic)
+        m.builtFont = .init(url: output, displayName: "Built", spec: m.recipe.forgeSpec())
+        let e = PreviewTextEditor.makeEditor(model: m)
+        let styler = try #require(e.coordinator.styler)
+        let size = m.previewPointSize
+        let initial = styler.fontRebuildCount
+        #expect(styler.configuration.isBuilt)
+        #expect(styler.configuration.source(of: "Ω") == nil)
+        #expect(previewURL(previewFont(e.textView, at: 0))?.path == output.path)
+
+        e.textView.onZoom(size + 1)
+        e.textView.onZoom(size)
+        await e.coordinator.pointSizeRefreshTask?.value
+        #expect(styler.fontRebuildCount == initial)
+
+        // Identical coverage and URL still need a new font after atomic replacement.
+        e.textView.onZoom(size + 1)
+        try first.write(to: output, options: .atomic)
+        e.textView.onZoom(size)
+        await e.coordinator.pointSizeRefreshTask?.value
+        #expect(styler.fontRebuildCount == initial + 1)
+
+        e.textView.onZoom(size + 1)
+        try second.write(to: output, options: .atomic)
+        e.textView.onZoom(size)
+        await e.coordinator.pointSizeRefreshTask?.value
+        #expect(styler.configuration.isBuilt)
+        #expect(styler.configuration.source(of: "Ω") == 0)
+        #expect(m.previewConfiguration.missingScalars(in: e.textView.string) == ["漢"])
+        #expect(e.textView.textStorage?.attribute(.backgroundColor, at: 2, effectiveRange: nil) == nil)
+
+        e.textView.onZoom(size + 1)
+        try FileManager.default.removeItem(at: output)
+        e.textView.onZoom(size)
+        await e.coordinator.pointSizeRefreshTask?.value
+        #expect(!styler.configuration.isBuilt)
+        #expect(previewURL(previewFont(e.textView, at: 1))?.path == f.b.path)
+
+        e.textView.onZoom(size + 1)
+        try first.write(to: output, options: .atomic)
+        e.textView.onZoom(size)
+        await e.coordinator.pointSizeRefreshTask?.value
+        #expect(styler.configuration.isBuilt)
+        #expect(styler.configuration.source(of: "Ω") == nil)
+        #expect(previewURL(previewFont(e.textView, at: 1))?.path == output.path)
+    }
     @Test(arguments: [false, true])
     func roundTripZoomDetectsRemovedMaterialWithoutRebuildingCurrentFonts(replaceSample: Bool) async throws {
         let f = try PreviewFixtureFonts()

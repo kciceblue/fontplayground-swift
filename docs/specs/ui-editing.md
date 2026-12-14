@@ -942,7 +942,7 @@ struct PreviewConfiguration: Equatable {
 
 `AppModel` passes the current analysis's mix and forge spec. Editor refreshes, zoom changes and delayed missing-character notes reuse that spec for the comparison. Callers without an analysis can omit it and the factory computes it on demand.
 
-Built coverage comes from `CTFontCopyCharacterSet` on the built `CTFont` (`renderer`'s font for the built URL), cached per URL in `PreviewController.builtCoverage(for:renderer:)`. If the built font can't be created (the file is gone), that returns nil, the pane falls back to `.mix`, and it logs once per URL. `PreviewConfiguration` stays a plain value. `PreviewStyler` caches `source(of:)` per scalar for its current mode and clears the cache in `apply(_:)` when the mode changes; size and Colour by Font don't change sources (`preview.py:115-125`).
+Built coverage comes from `CTFontCopyCharacterSet` on the built `CTFont` (`renderer`'s font for the built URL), cached for the active URL and file stamp in `PreviewController.builtCoverage(for:renderer:)`. If the built font can't be created (the file is gone), that returns nil, the pane falls back to `.mix`, and it logs once per URL. Recheck restored files. A replacement with new coverage invalidates routing, and a replacement with unchanged coverage still invalidates the displayed font on a zoom back to the starting size. `PreviewConfiguration` stays a plain value. `PreviewStyler` caches `source(of:)` per scalar for its current mode and clears the cache in `apply(_:)` when the mode changes; size and Colour by Font don't change sources (`preview.py:115-125`).
 
 **Runs** (`PreviewRuns`, pure; port of `preview.py:89-113,128-133`):
 
@@ -1034,7 +1034,7 @@ Pending caret speech is cancelled when the preview mode changes, the editor lose
     /// One undoable edit when a text view is attached; otherwise returns false and the caller sets recipe.sampleText.
     func replaceAllUndoably(with text: String) -> Bool
     func focus()                                 // makes the text view first responder when it has a window
-    func builtCoverage(for url: URL, renderer: any FontRendering) -> CharacterSet?   // cached per URL
+    func builtCoverage(for url: URL, renderer: any FontRendering) -> CharacterSet?   // cached by URL and file stamp
 }
 extension PreviewTextEditor {
     /// Builds the scroll view, the TextKit 2 text view, the styler and the coordinator exactly as makeNSView does.
