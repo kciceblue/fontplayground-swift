@@ -346,7 +346,8 @@ import Testing
         try await pickerEventually { cache.isIdle }
         #expect(cache.font(for: new, size: 18) != nil && renderer.count == 2)
     }
-    @Test func pendingQueryPausesUseAndFeedbackUntilRestored() async throws {
+    @Test(arguments: [true, false])
+    func pendingQueryPausesUseAndFeedbackUntilRestored(typed: Bool) async throws {
         let clock = ManualClock()
         let model = PickerModel(clock: clock)
         defer { model.cancel() }
@@ -361,7 +362,7 @@ import Testing
         #expect(!model.isUseEnabled && model.filterAnnouncement == nil)
         try await pickerEventually { clock.waiting == [.milliseconds(60)] }
         clock.advance(by: .milliseconds(20))
-        model.setTypedQuery("")
+        if typed { model.setTypedQuery("") } else { model.query = "" }
         #expect(model.isUseEnabled && model.currentFace == F.l && changes == 1)
         try await pickerEventually { clock.waiting == [.milliseconds(120)] }
         #expect(candidates.isEmpty)

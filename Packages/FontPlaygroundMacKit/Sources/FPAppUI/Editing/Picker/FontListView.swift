@@ -16,6 +16,7 @@ struct FontListView: NSViewRepresentable {
         let model: PickerModel
         let cache: RowFontCache
         let table = PickerTableView()
+        private var firstClick: (index: Int, row: PickerRow)?
         private var previousRows: [PickerRow] = []
         private var previousRowsVersion: UInt64?
         private var previousLanguage: String?
@@ -36,6 +37,7 @@ struct FontListView: NSViewRepresentable {
             table.setAccessibilityLabel(PickerText.tableLabel)
             let column = NSTableColumn(identifier: .init("font")); column.resizingMask = .autoresizingMask
             table.addTableColumn(column); table.target = self; table.doubleAction = #selector(doubleClick)
+            table.onFirstClick = { [weak self] row in self?.recordFirstClick(row: row) }
             scroll.documentView = table
             scroll.contentView.postsBoundsChangedNotifications = true
             notification = PickerObservationToken(
@@ -45,21 +47,26 @@ struct FontListView: NSViewRepresentable {
                 ) { [weak self] _ in
                     MainActor.assumeIsolated { self?.prefetch() }
                 })
-            cache.onFontsReady = { [weak self] keys in
-                guard let self, self.model.isOpen, !keys.isEmpty else { return }
-                let visible = self.table.rows(in: self.table.visibleRect)
-                guard visible.location != NSNotFound else { return }
-                for index in visible.location..<min(self.previousRows.count, NSMaxRange(visible)) {
-                    if let face = self.previousRows[index].familyRow?.face, keys.contains(face.key),
-                        let cell = self.table.view(atColumn: 0, row: index, makeIfNecessary: false) as? FontRowCellView
-                    {
-                        cell.needsDisplay = true
-                    }
-                }
+            cache.onFontsReady = { [weak self] keys in self?.redrawVisibleRows(matching: keys) }
+            cache.onInvalidated = { [weak self] in
+                self?.prefetch()
+                self?.redrawVisibleRows()
             }
             model.visibleRowCount = { [weak table] in table?.visibleRowCount ?? 1 }
-            model.scanStarted = { [weak cache] in cache?.removeAll() }
+            model.scanStarted = { [weak cache] in cache?.invalidateCatalog() }
             update(textScale: textScale); return scroll
+        }
+        private func redrawVisibleRows(matching keys: Set<FaceKey>? = nil) {
+            guard model.isOpen else { return }
+            let visible = table.rows(in: table.visibleRect)
+            guard previousRows.indices.contains(visible.location) else { return }
+            for index in visible.location..<min(previousRows.count, NSMaxRange(visible)) {
+                if let face = previousRows[index].familyRow?.face, keys?.contains(face.key) != false,
+                    let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? FontRowCellView
+                {
+                    cell.needsDisplay = true
+                }
+            }
         }
         func update(textScale: CGFloat = 1) {
             // SwiftUI can coalesce a filter change and its reversal. Compare snapshots only when
@@ -141,13 +148,18 @@ struct FontListView: NSViewRepresentable {
             guard !synchronizing, previousRows.indices.contains(table.selectedRow) else { return }
             model.select(previousRows[table.selectedRow].id)
         }
+        private func recordFirstClick(row: Int) {
+            firstClick = previousRows.indices.contains(row) ? (row, previousRows[row]) : nil
+        }
         @objc private func doubleClick() { handleDoubleClick(row: table.clickedRow) }
         func handleDoubleClick(row: Int) {
-            guard previousRows.indices.contains(row), previousRows[row].isSelectable else { return }
-            let clicked = previousRows[row]
+            defer { firstClick = nil }
+            guard let click = firstClick, click.index == row, click.row.isSelectable,
+                previousRows.indices.contains(row), previousRows[row] == click.row
+            else { return }
             model.flushPendingQuery()
-            guard model.rows.contains(clicked) else { return }
-            model.select(clicked.id)
+            guard model.rows.indices.contains(row), model.rows[row] == click.row else { return }
+            model.select(click.row.id)
             model.choose()
         }
         private func prefetch() {
@@ -193,6 +205,13 @@ struct FontListView: NSViewRepresentable {
 
 @MainActor final class PickerTableView: NSTableView {
     weak var model: PickerModel?
+    var onFirstClick: (Int) -> Void = { _ in }
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 1 {
+            onFirstClick(row(at: convert(event.locationInWindow, from: nil)))
+        }
+        super.mouseDown(with: event)
+    }
     private(set) var reloadCount = 0
     private(set) var partialReloadCount = 0
     override func reloadData() {

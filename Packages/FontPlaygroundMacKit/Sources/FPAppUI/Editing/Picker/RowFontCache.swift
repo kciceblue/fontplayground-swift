@@ -58,6 +58,7 @@ import os
     private var notifyTask: Task<Void, Never>?
     private nonisolated static let signposter = OSSignposter(
         subsystem: "io.github.kciceblue.fontplayground", category: "Picker")
+    var onInvalidated: () -> Void = {}
     var onFontsReady: (Set<FaceKey>) -> Void = { _ in }
     var pendingCount: Int { visiblePending.count + marginPending.count }
     var cachedCount: Int { entries.count }
@@ -230,6 +231,17 @@ import os
             if !ready.isEmpty {
                 self.onFontsReady(ready)
             }
+        }
+    }
+
+    func invalidateCatalog() {
+        removeAll()
+        // Coalesce invalidations from the same snapshot. A filtered-out change need not update
+        // the table, but visible rows still need to replace their cancelled loads.
+        let expected = generation
+        Task { @MainActor [weak self] in
+            guard let self, expected == self.generation else { return }
+            self.onInvalidated()
         }
     }
 

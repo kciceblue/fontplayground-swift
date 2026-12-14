@@ -81,7 +81,7 @@ private struct MissingNoteCacheKey: Equatable {
             if !applyingSnapshotFaces { appliedFacesRevision = 0 }
             if oldValue != catalogFaces {
                 // Installs and removals can replace a face at the same key without starting a scan.
-                rowFontCache.removeAll()
+                rowFontCache.invalidateCatalog()
                 faceCatalog = FaceCatalog(catalogFaces)
                 faceCatalogBuildCount += 1
             }
@@ -91,7 +91,7 @@ private struct MissingNoteCacheKey: Equatable {
     public internal(set) var catalogStatus = CatalogStatus() {
         didSet {
             if !oldValue.isScanning && catalogStatus.isScanning {
-                rowFontCache.removeAll()
+                rowFontCache.invalidateCatalog()
             }
         }
     }
@@ -221,7 +221,7 @@ private struct MissingNoteCacheKey: Equatable {
         let rowFontCache = RowFontCache(renderer: services.renderer)
         self.rowFontCache = rowFontCache
         picker = PickerModel(clock: clock)
-        picker.scanStarted = { [weak rowFontCache] in rowFontCache?.removeAll() }
+        picker.scanStarted = { [weak rowFontCache] in rowFontCache?.invalidateCatalog() }
         let empty = Recipe()
         let initialAnalysis = empty.analyze()
         recipeStorage = empty

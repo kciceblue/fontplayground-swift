@@ -40,6 +40,9 @@ import os
                 appliedQuery = query
                 rebuild()
                 notifyFilterStatus()
+            } else if oldValue != query {
+                scheduleCandidate()
+                notifyFilterStatus()
             }
         }
     }

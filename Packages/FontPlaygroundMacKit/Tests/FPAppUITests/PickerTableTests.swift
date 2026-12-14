@@ -29,8 +29,9 @@ import Testing
         rig.model.onUse = { chosen = $0 }; rig.table.keyDown(with: pickerKey(36, "\r"))
         #expect(chosen == F.l)
         rig.model.open(F.context("latin"), catalog: F.catalog, status: .init()); rig.coordinator.update()
+        rig.table.onFirstClick(2)
         rig.coordinator.handleDoubleClick(row: 2); #expect(chosen == F.z)
-        chosen = nil; rig.coordinator.handleDoubleClick(row: 0); #expect(chosen == nil)
+        chosen = nil; rig.table.onFirstClick(0); rig.coordinator.handleDoubleClick(row: 0); #expect(chosen == nil)
         model.onUse = { chosen = $0 }
         let host = NSHostingView(rootView: SearchFieldView(model: model))
         host.frame = NSRect(x: 0, y: 640, width: 360, height: 28); rig.window.contentView?.addSubview(host)
@@ -51,9 +52,26 @@ import Testing
         var chosen: FaceRecord?
         rig.model.onUse = { chosen = $0 }
         rig.model.setTypedQuery("zeta")
+        rig.table.onFirstClick(1)
         rig.coordinator.handleDoubleClick(row: 1)
         #expect(chosen == nil && rig.model.isOpen && rig.model.currentFace == F.z)
         rig.coordinator.update()
+        rig.table.onFirstClick(1)
+        rig.coordinator.handleDoubleClick(row: 1)
+        #expect(chosen == F.z)
+    }
+    @Test func filteringBetweenClicksDoesNotUseTheReplacementRow() {
+        let rig = PickerTableRig(model: F.model("latin"))
+        defer { rig.cache.removeAll(); rig.window.close() }
+        var chosen: FaceRecord?
+        rig.model.onUse = { chosen = $0 }
+        rig.model.setTypedQuery("zeta")
+        rig.table.onFirstClick(1)
+        rig.model.flushPendingQuery()
+        rig.coordinator.update()
+        rig.coordinator.handleDoubleClick(row: 1)
+        #expect(chosen == nil && rig.model.isOpen && rig.model.currentFace == F.z)
+        rig.table.onFirstClick(1)
         rig.coordinator.handleDoubleClick(row: 1)
         #expect(chosen == F.z)
     }
@@ -65,6 +83,7 @@ import Testing
         rig.model.query = "no matches"
         #expect(rig.coordinator.tableView(rig.table, viewFor: rig.table.tableColumns[0], row: 40) != nil)
         var used = false; rig.model.onUse = { _ in used = true }
+        rig.table.onFirstClick(40)
         rig.coordinator.handleDoubleClick(row: 40); #expect(!used)
         rig.coordinator.update(); #expect(rig.table.numberOfRows == 0)
     }
@@ -241,6 +260,27 @@ import Testing
         #expect(cellBefore === cellAfter)
         rig.draw()
         #expect(cellAfter.drewInOwnFace)
+    }
+    @Test func changingAFilteredOutFaceRestartsVisibleLoadsWithoutATableUpdate() async throws {
+        let temp = try ShellTempDirectory()
+        let renderer = PickerTestRenderer()
+        let app = AppModel(services: .testing(root: temp.url, defaults: temp.defaults, renderer: renderer))
+        app.catalogFaces = F.catalog
+        app.openPicker(.init(languageID: "latin"))
+        app.picker.query = "Zeta"
+        let rig = PickerTableRig(model: app.picker, cache: app.rowFontCache)
+        defer { app.cancelPicker(); rig.cache.removeAll(); rig.window.close() }
+        rig.draw()
+        try await pickerEventually { rig.cache.isIdle && rig.cache.cachedCount > 0 }
+        let loads = renderer.count
+        let version = app.picker.rowsVersion
+        app.catalogFaces.append(F.make("Another Latin"))
+        app.picker.catalogChanged(app.catalogFaces, status: app.catalogStatus)
+        #expect(app.picker.rowsVersion == version)
+        try await pickerEventually { renderer.count > loads && rig.cache.isIdle && rig.cache.cachedCount > 0 }
+        rig.draw()
+        let cell = try #require(rig.table.view(atColumn: 0, row: 1, makeIfNecessary: false) as? FontRowCellView)
+        #expect(cell.drewInOwnFace)
     }
     @Test func appModelRetainsRowFontCacheAcrossReopenAndClearsOnRescan() async throws {
         let temp = try ShellTempDirectory()
