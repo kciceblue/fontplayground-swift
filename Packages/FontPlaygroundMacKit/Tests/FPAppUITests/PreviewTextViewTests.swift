@@ -176,8 +176,9 @@ import Testing
         #expect(e.coordinator.syncedSampleTextRevision == m.sampleTextRevision)
         #expect(e.coordinator.recipeUpdates == [preset.text])
     }
-    @Test(arguments: [false, true])
-    func consecutiveCompositionsRespectTheLatestSample(newerSample: Bool) async throws {
+    enum SampleArrival: CaseIterable, Sendable { case none, beforeRefresh, afterRefresh }
+    @Test(arguments: SampleArrival.allCases)
+    func consecutiveCompositionsRespectTheLatestSample(arrival: SampleArrival) async throws {
         let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab")
         let e = PreviewTextEditor.makeEditor(model: m, recordHistory: true)
         let v = e.textView
@@ -192,12 +193,13 @@ import Testing
         let first = v.string
         v.setSelectedRange(NSRange(location: (first as NSString).length, length: 0))
         v.setMarkedText("k", selectedRange: caret, replacementRange: insertion)
-        if newerSample { m.recipe.setSampleText("newer") }
+        if arrival == .beforeRefresh { m.recipe.setSampleText("newer") }
         e.coordinator.refresh()
         #expect(v.hasMarkedText())
         await Task.yield()
+        if arrival == .afterRefresh { m.recipe.setSampleText("newer") }
         v.insertText("漢", replacementRange: v.markedRange())
-        let expected = newerSample ? "newer" : first + "漢"
+        let expected = arrival == .none ? first + "漢" : "newer"
         await shellEventually { v.string == expected && m.recipe.sampleText == expected }
         #expect(m.recipe.sampleText == expected && v.string == expected)
         #expect(e.coordinator.syncedSampleTextRevision == m.sampleTextRevision)

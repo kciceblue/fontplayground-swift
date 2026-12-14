@@ -104,10 +104,13 @@ struct PreviewTextEditor: NSViewRepresentable {
             // Ignore repeated notifications for this IME commit only. A new edit (including a
             // preset chosen before the queued refresh) must supersede the deferred sample.
             if let pending = deferredSample {
-                if let first = pending.firstCommit, !text.utf8.elementsEqual(first.utf8) {
+                let revision = model.sampleTextRevision
+                if pending.revision == revision, let first = pending.firstCommit,
+                    !text.utf8.elementsEqual(first.utf8)
+                {
                     deferredSample = nil
                 } else {
-                    let revision = pending.revision
+                    // A document can change between SwiftUI updates, including during a second composition.
                     deferredSample = (revision, text)
                     Task { @MainActor [weak self] in
                         guard let self, self.deferredSample?.revision == revision,
