@@ -75,6 +75,7 @@ struct PreviewTextEditor: NSViewRepresentable {
         var styler: PreviewStyler!
         private let undo = UndoManager()
         private var isApplyingModelText = false
+        private var deferredDuringComposition = false
         var syncedSampleTextRevision = 0
         var recordsHistory = false
         private(set) var recipeUpdates: [String] = []
@@ -101,7 +102,8 @@ struct PreviewTextEditor: NSViewRepresentable {
             guard !isApplyingModelText, let view = textView, !view.hasMarkedText() else { return }
             // AppKit may send textDidChange synchronously from unmarkText. A document or sample
             // loaded during composition takes precedence over the old editor contents.
-            if syncedSampleTextRevision != model.sampleTextRevision {
+            if deferredDuringComposition {
+                deferredDuringComposition = false
                 Task { @MainActor [weak self] in
                     guard let self, self.syncedSampleTextRevision != self.model.sampleTextRevision else { return }
                     self.refresh()
@@ -143,7 +145,8 @@ struct PreviewTextEditor: NSViewRepresentable {
             let nextConfiguration = model.previewConfiguration
             let configurationChanged = styler.configuration != nextConfiguration
             var pendingModelText: String?
-            if syncedSampleTextRevision != model.sampleTextRevision, !view.hasMarkedText() {
+            deferredDuringComposition = syncedSampleTextRevision != model.sampleTextRevision && view.hasMarkedText()
+            if syncedSampleTextRevision != model.sampleTextRevision, !deferredDuringComposition {
                 sampleTextSyncCount += 1
                 let modelText = model.previewSampleText
                 if !view.string.utf8.elementsEqual(modelText.utf8) {

@@ -148,7 +148,16 @@ import Testing
         #expect(previewURL(previewFont(v, at: 1))?.path == f.a.path)
         #expect(previewURL(previewFont(v, at: 2))?.path == f.b.path)
     }
-    @Test func externalSampleTextUpdateDefersUntilMarkedTextEnds() throws {
+    @Test func presetSelectionSupersedesAnUnrenderedSampleOutsideComposition() throws {
+        let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab")
+        let editor = PreviewTextEditor.makeEditor(model: m)
+        m.recipe.setSampleText("external")
+        m.applySample(id: "korean")
+        let preset = try #require(Samples.presets.first { $0.id == "korean" })
+        #expect(m.recipe.sampleText == preset.text && editor.textView.string == preset.text)
+        #expect(editor.coordinator.syncedSampleTextRevision == m.sampleTextRevision)
+    }
+    @Test func externalSampleTextUpdateDefersUntilMarkedTextEnds() async throws {
         let f = try PreviewFixtureFonts(), m = f.model([f.a, f.b], text: "ab"),
             e = PreviewTextEditor.makeEditor(model: m, recordHistory: true), v = e.textView
         v.setSelectedRange(NSRange(location: 2, length: 0))
@@ -167,7 +176,7 @@ import Testing
 
         v.unmarkText()
         #expect(!v.hasMarkedText())
-        e.coordinator.refresh()
+        await shellEventually { v.string == "external" }
 
         #expect(v.string == "external" && m.recipe.sampleText == "external")
         #expect(e.coordinator.recipeUpdates.isEmpty)
