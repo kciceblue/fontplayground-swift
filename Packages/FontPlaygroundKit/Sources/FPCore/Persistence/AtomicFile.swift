@@ -12,6 +12,8 @@ public enum AtomicFile {
     public final class WritePermit: @unchecked Sendable {
         private let publicationLock: NSLock
         private let stateLock = NSLock()
+        private let cleanupQueue: DispatchQueue
+        private let cleanupGroup = DispatchGroup()
         public enum Status: Sendable {
             case pending, cancelled, publishing, published(String), failed(any Error)
         }
@@ -30,25 +32,37 @@ public enum AtomicFile {
             }
         }
 
-        public init(publicationLock: NSLock = NSLock()) { self.publicationLock = publicationLock }
+        public convenience init(publicationLock: NSLock = NSLock()) {
+            self.init(publicationLock: publicationLock, cleanupQueue: .global(qos: .userInitiated))
+        }
+        package init(publicationLock: NSLock, cleanupQueue: DispatchQueue) {
+            self.publicationLock = publicationLock
+            self.cleanupQueue = cleanupQueue
+        }
 
         /// Never wait for disk I/O on the caller. An already claimed rename is irreversible.
         public func cancel() {
-            let staged = stateLock.withLock { () -> String? in
+            stateLock.withLock {
                 switch state {
                 case .pending: state = .cancelled
                 case .failed: break  // A failed writer can still be blocked closing its handle.
-                default: return nil
+                default: return
                 }
-                defer { temporary = nil }
-                return temporary
-            }
-            // A save can be stuck in write or fsync past the quit deadline. Unlink its staging
-            // file independently. The open descriptor remains valid until the writer closes it.
-            if let staged {
-                DispatchQueue.global(qos: .userInitiated).async {
+                guard let staged = temporary else { return }
+                temporary = nil
+                // Queue cleanup before releasing the state lock. The writer can now tell whether
+                // a second unlink can still resolve its cleanup failure.
+                cleanupQueue.async(group: cleanupGroup) {
                     self.recordCleanup(AtomicFile.removeStagedFile(staged))
                 }
+            }
+        }
+
+        /// Only a failed removal can need a second result. The quit deadline reads status directly.
+        public func waitForCleanupIfNeeded() async {
+            guard stateLock.withLock({ cleanupError != nil }) else { return }
+            await withCheckedContinuation { continuation in
+                cleanupGroup.notify(queue: .global(qos: .userInitiated)) { continuation.resume() }
             }
         }
 

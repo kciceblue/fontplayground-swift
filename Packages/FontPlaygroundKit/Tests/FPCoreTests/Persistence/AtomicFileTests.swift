@@ -52,7 +52,7 @@ struct AtomicFileTests {
             #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["new.ttf"])
         }
     }
-    enum Removal: CaseIterable, Sendable { case succeeds, transientFailure, persistentFailure }
+    enum Removal: CaseIterable, Sendable { case succeeds, transientFailure, writerFailsFirst, persistentFailure }
     @Test(arguments: Removal.allCases)
     func cancellationCleansUpStagedDataWhileTheWriterIsStillBlocked(removal: Removal) throws {
         try withTemporaryDirectory { directory in
@@ -61,13 +61,17 @@ struct AtomicFileTests {
             let replacement = Data("replacement".utf8)
             try AtomicFile.write(original, to: path.path)
             let publication = NSLock()
-            let permit = AtomicFile.WritePermit(publicationLock: publication)
+            let queue = DispatchQueue(label: "test.save.cleanup")
+            let release = DispatchSemaphore(value: 0)
+            defer { release.signal() }
+            if removal == .writerFailsFirst { queue.async { _ = release.wait(timeout: .now() + 15) } }
+            let permit = AtomicFile.WritePermit(publicationLock: publication, cleanupQueue: queue)
             let writer = DispatchGroup()
             let files = FileManager.default
             // Block publication until the independent cancellation cleanup has run.
             try publication.withLock {
                 DispatchQueue.global().async(group: writer) {
-                    if removal == .persistentFailure {
+                    if removal == .persistentFailure || removal == .writerFailsFirst {
                         #expect(throws: POSIXError.self) {
                             try AtomicFile.write(replacement, to: path.path, permit: permit)
                         }
@@ -92,6 +96,7 @@ struct AtomicFileTests {
                     try files.createDirectory(at: temporary, withIntermediateDirectories: false)
                 }
                 permit.cancel()
+                if removal == .writerFailsFirst { return }
                 let cleanupDeadline = ContinuousClock.now + .seconds(5)
                 while files.fileExists(atPath: temporary.path), ContinuousClock.now < cleanupDeadline {
                     if case .failed = permit.status { break }
@@ -113,6 +118,24 @@ struct AtomicFileTests {
             }
             #expect(writer.wait(timeout: .now() + 5) == .success)
             #expect(try Data(contentsOf: path) == original)
+            if removal == .writerFailsFirst {
+                guard case .failed = permit.status else {
+                    Issue.record("Expected the writer's initial unlink to fail")
+                    return
+                }
+                let items = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                let temporary = try #require(items.first { $0.pathExtension == "tmp" })
+                try files.removeItem(at: temporary)
+                try replacement.write(to: temporary)
+                let settled = DispatchSemaphore(value: 0)
+                Task.detached {
+                    await permit.waitForCleanupIfNeeded()
+                    settled.signal()
+                }
+                #expect(settled.wait(timeout: .now() + 0.02) == .timedOut)
+                release.signal()
+                #expect(settled.wait(timeout: .now() + 5) == .success)
+            }
             if removal != .persistentFailure {
                 #expect(try files.contentsOfDirectory(atPath: directory.path) == ["Saved.ttf"])
                 guard case .cancelled = permit.status else {

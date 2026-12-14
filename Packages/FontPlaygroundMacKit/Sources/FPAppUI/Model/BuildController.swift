@@ -233,6 +233,8 @@ import Observation
                 self.didSave(url)
             } catch {
                 guard self.current(id) else { return }
+                await permit.waitForCleanupIfNeeded()
+                guard self.current(id) else { return }
                 if case .failed(let failure) = permit.status {
                     self.reportSaveFailure(failure)
                 } else if permit.isCancelled || error is CancellationError {
