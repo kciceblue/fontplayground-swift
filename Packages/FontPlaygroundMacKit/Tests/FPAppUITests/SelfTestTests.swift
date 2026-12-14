@@ -129,6 +129,19 @@ struct SelfTestTests {
         #expect(test.output.lines.contains { $0.contains("no helper child process was seen") })
     }
 
+    @Test func tooling14FirstProgressStillRequiresACleanCancellation() async throws {
+        for (mode, expected) in [
+            (SelfTestFakeEngine.Mode.noCancelProgress, "cancel forge stopped before progress"),
+            (.leftoverOutput, "cancelled forge left its output file"),
+        ] {
+            let test = try SelfTestFixture(mode: mode, endDelay: 0)
+            defer { test.remove() }
+            let result = await test.run()
+            #expect(result.exitCode == 1 && result.summary.failedSteps == ["cancel"])
+            #expect(test.output.lines.contains { $0.contains(expected) })
+        }
+    }
+
     @Test func injectedFailureFailsThatStep() async throws {
         let test = try SelfTestFixture(); defer { test.remove() }
         var dependencies = test.dependencies
@@ -479,7 +492,7 @@ private final class SelfTestCapturedLines: @unchecked Sendable {
 }
 
 private final class SelfTestFakeEngine: EngineRunning, @unchecked Sendable {
-    enum Mode: Sendable { case healthy, failure, hang, slowHello }
+    enum Mode: Sendable { case healthy, failure, hang, slowHello, noCancelProgress, leftoverOutput }
     let faces: [FaceRecord], mode: Mode, endDelay: Double
     private let lock = NSLock()
     private var count = 0
@@ -525,7 +538,7 @@ private final class SelfTestFakeEngine: EngineRunning, @unchecked Sendable {
                 stream.finish(
                     throwing: EngineError.helperFailed(
                         .init(code: .unsupportedFont, stage: .validate, message: "fake failure")))
-            } else if call == 1 && mode == .healthy {
+            } else if call == 1 && mode != .hang {
                 do {
                     try AtomicFile.write(Data([1]), to: request.outputPath)
                     stream.yield(.progress(.init(stage: .done, fraction: 1)))
@@ -536,9 +549,22 @@ private final class SelfTestFakeEngine: EngineRunning, @unchecked Sendable {
                                 totalGlyphs: 3)))
                     stream.finish()
                 } catch { stream.finish(throwing: error) }
+            } else if mode == .noCancelProgress {
+                stream.finish()
             } else {
+                if mode == .leftoverOutput {
+                    do {
+                        try AtomicFile.write(Data([1]), to: request.outputPath)
+                    } catch {
+                        stream.finish(throwing: error)
+                        return
+                    }
+                }
                 stream.onTermination = { [self] _ in lock.withLock { cancelled = .now } }
-                stream.yield(.progress(.init(stage: .prepare, fraction: 0.1)))
+                // A burst of sub-stage events must still trigger just one cancellation check.
+                for step in 1...4 {
+                    stream.yield(.progress(.init(stage: .prepare, fraction: Double(step) / 10)))
+                }
             }
         }
     }

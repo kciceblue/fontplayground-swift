@@ -72,7 +72,7 @@ struct AtomicFileTests {
             try publication.withLock {
                 DispatchQueue.global().async(group: writer) {
                     if removal == .persistentFailure || removal == .writerFailsFirst {
-                        #expect(throws: POSIXError.self) {
+                        #expect(throws: AtomicFile.WriteAndCleanupError.self) {
                             try AtomicFile.write(replacement, to: path.path, permit: permit)
                         }
                     } else {
@@ -136,7 +136,15 @@ struct AtomicFileTests {
                 release.signal()
                 #expect(settled.wait(timeout: .now() + 5) == .success)
             }
-            if removal != .persistentFailure {
+            if removal == .persistentFailure {
+                guard case .failed(let error) = permit.status else {
+                    Issue.record("Cancellation hid the persistent cleanup failure")
+                    return
+                }
+                let pair = try #require(error as? AtomicFile.WriteAndCleanupError)
+                #expect(pair.cause is CancellationError)
+                #expect(pair.localizedDescription == pair.cleanup.localizedDescription)
+            } else {
                 #expect(try files.contentsOfDirectory(atPath: directory.path) == ["Saved.ttf"])
                 guard case .cancelled = permit.status else {
                     Issue.record("Successful cleanup should restore the cancellation outcome")
@@ -201,6 +209,26 @@ struct AtomicFileTests {
             }
             let pair = try #require(error as? AtomicFile.WriteAndCleanupError)
             #expect(pair.cause is POSIXError && pair.localizedDescription == pair.cause.localizedDescription)
+
+            // No cancellation has arrived yet. Settlement must claim the retry itself, so
+            // a late quit cannot enqueue new work after an empty group has already notified.
+            let items = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            let staged = try #require(items.first { $0.pathExtension == "tmp" })
+            try files.removeItem(at: staged)
+            try replacement.write(to: staged, options: .atomic)
+            let settled = DispatchSemaphore(value: 0)
+            Task.detached {
+                await permit.waitForCleanupIfNeeded()
+                settled.signal()
+            }
+            #expect(settled.wait(timeout: .now() + 5) == .success)
+            #expect(!files.fileExists(atPath: staged.path))
+            permit.cancel()
+            guard case .failed(let originalError) = permit.status else {
+                Issue.record("A successful retry hid the publication failure")
+                return
+            }
+            #expect((originalError as? POSIXError)?.code == (pair.cause as? POSIXError)?.code)
             #expect(try Data(contentsOf: file) == original)
         }
     }

@@ -247,10 +247,16 @@ import Observation
         }
     }
     private func reportSaveFailure(_ error: any Error) {
-        let cleanup = (error as? AtomicFile.WriteAndCleanupError).map {
-            BuildText.cleanupError($0.cleanup.localizedDescription)
+        guard let failure = error as? AtomicFile.WriteAndCleanupError else {
+            fail(BuildText.saveError(error.localizedDescription))
+            return
         }
-        fail(BuildText.saveError(error.localizedDescription), detail: cleanup)
+        let cleanup = BuildText.cleanupError(failure.cleanup.localizedDescription)
+        if failure.cause is CancellationError {
+            fail(cleanup)
+        } else {
+            fail(BuildText.saveError(failure.cause.localizedDescription), detail: cleanup)
+        }
     }
     private func didSave(_ url: URL) {
         savedURL = url; state = .saved; attention()

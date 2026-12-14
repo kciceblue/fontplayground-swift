@@ -4,7 +4,13 @@ public enum AtomicFile {
     public struct WriteAndCleanupError: LocalizedError {
         public let cause: any Error
         public let cleanup: POSIXError
-        public var errorDescription: String? { cause.localizedDescription }
+        public init(cause: any Error, cleanup: POSIXError) {
+            self.cause = cause
+            self.cleanup = cleanup
+        }
+        public var errorDescription: String? {
+            cause is CancellationError ? cleanup.localizedDescription : cause.localizedDescription
+        }
     }
 
     /// One permit per save. The controller shares a publication lock across its background
@@ -25,7 +31,7 @@ public enum AtomicFile {
             stateLock.withLock {
                 guard let cleanupError else { return state }
                 switch state {
-                case .cancelled: return .failed(cleanupError)
+                case .cancelled: return .failed(WriteAndCleanupError(cause: CancellationError(), cleanup: cleanupError))
                 case .failed(let cause): return .failed(WriteAndCleanupError(cause: cause, cleanup: cleanupError))
                 default: return state
                 }
@@ -48,19 +54,29 @@ public enum AtomicFile {
                 case .failed: break  // A failed writer can still be blocked closing its handle.
                 default: return
                 }
-                guard let staged = temporary else { return }
-                temporary = nil
-                // Queue cleanup before releasing the state lock. The writer can now tell whether
-                // a second unlink can still resolve its cleanup failure.
-                cleanupQueue.async(group: cleanupGroup) {
-                    self.recordCleanup(AtomicFile.removeStagedFile(staged))
-                }
+                scheduleCleanupLocked()
             }
         }
 
-        /// Only a failed removal can need a second result. The quit deadline reads status directly.
+        // Both cancellation and settlement claim the same optional path under the state lock.
+        // No further retry can enter the group after settlement has claimed it.
+        private func scheduleCleanupLocked() {
+            guard let staged = temporary else { return }
+            temporary = nil
+            cleanupQueue.async(group: cleanupGroup) {
+                self.recordCleanup(AtomicFile.removeStagedFile(staged))
+            }
+        }
+
+        /// Called after the writer returns. If its unlink failed, start or join the single retry
+        /// before registering the notification. The quit deadline reads status directly.
         public func waitForCleanupIfNeeded() async {
-            guard stateLock.withLock({ cleanupError != nil }) else { return }
+            let needsWait = stateLock.withLock {
+                guard cleanupError != nil else { return false }
+                scheduleCleanupLocked()
+                return true
+            }
+            guard needsWait else { return }
             await withCheckedContinuation { continuation in
                 cleanupGroup.notify(queue: .global(qos: .userInitiated)) { continuation.resume() }
             }
@@ -68,8 +84,10 @@ public enum AtomicFile {
 
         fileprivate func track(_ path: String) throws {
             try stateLock.withLock {
-                guard case .pending = state, temporary == nil else { throw CancellationError() }
+                guard temporary == nil else { throw CancellationError() }
+                // Retain the path for an unlink retry if cancellation raced creation.
                 temporary = path
+                guard case .pending = state else { throw CancellationError() }
             }
         }
 
@@ -186,7 +204,6 @@ public enum AtomicFile {
                 let cleanupError = removeStagedFile(temporary.path)
                 permit?.recordCleanup(cleanupError)
                 if let cleanupError {
-                    if error is CancellationError { throw cleanupError }
                     throw WriteAndCleanupError(cause: error, cleanup: cleanupError)
                 }
             }

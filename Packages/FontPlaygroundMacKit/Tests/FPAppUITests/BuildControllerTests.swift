@@ -400,6 +400,20 @@ extension BuildFlowIntegration {
             }
             #expect(r.build.notice == nil && r.bar.status != BuildText.fileGone)
         }
+        @Test func cancelledSaveWithFailedCleanupIdentifiesTheTemporaryFile() async throws {
+            let r = try BuildTestRig(); defer { r.cleanup() }
+            try await r.forge()
+            let removal = POSIXError(.EACCES)
+            r.writer.error = AtomicFile.WriteAndCleanupError(cause: CancellationError(), cleanup: removal)
+            let url = r.temp.url.appendingPathComponent("Blocked.ttf")
+            r.panels.saveAnswers = [url]
+            r.build.saveCopy()
+            await r.failed()
+            let message = BuildText.cleanupError(removal.localizedDescription)
+            #expect(r.build.state == .failed(message: message))
+            #expect(r.build.lastErrorDetail?.contains(message) == true)
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
         @Test func quitAfterRenameReportsTheSavedCopyEvenWhenTheWriterIsBlocked() async throws {
             let r = try BuildTestRig(); defer { r.cleanup() }
             try await r.forge()
